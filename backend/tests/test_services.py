@@ -1,0 +1,133 @@
+"""Tests for pure email sanitization/triage logic and Sarvam fallbacks."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from backend.app import db
+from backend.app.models import TriageBucket
+from backend.app.services.sanitizer import sanitize_email_body
+from backend.app.services.sarvam_client import SarvamClient
+from backend.app.services.triage import assign_bucket, bucket_priority_rank
+
+
+def test_sanitize_removes_html_scripts_styles_and_tracking_attributes() -> None:
+    body = (
+        "<p>Hello&nbsp;Anand</p><script>steal()</script>"
+        "<style>.hidden{display:none}</style><img width='1' height='1' src='tracker'>"
+        "<p> Your bill is due tomorrow. </p>"
+    )
+
+    assert sanitize_email_body(body) == "Hello Anand Your bill is due tomorrow."
+
+
+def test_sanitize_normalizes_whitespace_and_respects_character_limit() -> None:
+    assert sanitize_email_body("<b>one</b>   <i>two</i>", max_chars=6) == "one tw"
+    assert sanitize_email_body("visible text", max_chars=0) == ""
+
+
+@pytest.mark.parametrize(
+    ("p_urgent", "p_noise", "confidence", "expected"),
+    [
+        (1.0, 0.0, 0.54, TriageBucket.UNCERTAIN),
+        (0.65, 0.9, 0.55, TriageBucket.URGENT),
+        (0.1, 0.70, 0.55, TriageBucket.NOISE),
+        (0.2, 0.3, 0.8, TriageBucket.FYI),
+    ],
+)
+def test_assign_bucket_uses_confidence_gate_and_thresholds(
+    p_urgent: float,
+    p_noise: float,
+    confidence: float,
+    expected: TriageBucket,
+) -> None:
+    thresholds = SimpleNamespace(
+        PRISM_MIN_CONFIDENCE=0.55,
+        PRISM_URGENT_THRESHOLD=0.65,
+        PRISM_NOISE_THRESHOLD=0.70,
+    )
+
+    assert assign_bucket(p_urgent, p_noise, confidence, thresholds) is expected
+
+
+def test_bucket_priority_rank() -> None:
+    assert [bucket_priority_rank(bucket) for bucket in TriageBucket] == [1, 2, 3, 4]
+
+
+def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
+    sarvam = SarvamClient(api_key="")
+
+    assert sarvam.classify_email_prism("sender", "subject", "body") == {
+        "p_urgent": 0.0,
+        "p_noise": 0.0,
+        "confidence": 0.0,
+    }
+    assert sarvam.summarize_email_105b("sender", "subject", "First sentence. Second sentence.") == {
+        "summary": "First sentence. Second sentence.",
+        "action_item": None,
+        "deadline": None,
+    }
+    assert sarvam.synthesize_speech_bulbul("hello") == b""
+    assert sarvam.transcribe_command_saaras(b"audio", "sample.wav") == ""
+
+
+def test_sarvam_methods_parse_sdk_responses() -> None:
+    class FakeDecisions:
+        @staticmethod
+        def create(**kwargs):
+            assert kwargs["model"] == "sarvam-prism"
+            return SimpleNamespace(
+                answers={
+                    "bucket": SimpleNamespace(
+                        probabilities={"urgent": 0.72, "noise": 0.08, "fyi": 0.20},
+                        confidence=0.58,
+                    )
+                }
+            )
+
+    class FakeChat:
+        @staticmethod
+        def completions(**kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"summary":"Bill due tomorrow.","action_item":"Pay it.","deadline":"tomorrow"}'
+                        )
+                    )
+                ]
+            )
+
+    fake_client = SimpleNamespace(decisions=FakeDecisions(), chat=FakeChat())
+    sarvam = SarvamClient(api_key="test-key", client=fake_client)
+
+    assert sarvam.classify_email_prism("sender", "subject", "body") == {
+        "p_urgent": 0.72,
+        "p_noise": 0.08,
+        "confidence": 0.58,
+    }
+    assert sarvam.summarize_email_105b("sender", "subject", "body") == {
+        "summary": "Bill due tomorrow.",
+        "action_item": "Pay it.",
+        "deadline": "tomorrow",
+    }
+
+
+def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeCollection:
+        def __init__(self) -> None:
+            self.indexes: list[tuple[str, bool]] = []
+
+        async def create_index(self, field: str, unique: bool = False) -> None:
+            self.indexes.append((field, unique))
+
+    emails = FakeCollection()
+    sessions = FakeCollection()
+    monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
+    monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
+
+    asyncio.run(db.init_indexes())
+
+    assert emails.indexes == [("id", True), ("queue_rank", False)]
+    assert sessions.indexes == [("session_id", True)]

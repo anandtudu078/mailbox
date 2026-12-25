@@ -21,6 +21,36 @@ class Settings(BaseModel):
     prism_noise_threshold: float = 0.70
     prism_min_confidence: float = 0.55
 
+    @property
+    def SARVAM_API_KEY(self) -> str:
+        """Expose the environment-style name used by service integrations."""
+        return self.sarvam_api_key
+
+    @property
+    def MONGO_URI(self) -> str:
+        """Return the configured MongoDB connection URI."""
+        return self.mongo_uri
+
+    @property
+    def MONGO_DB_NAME(self) -> str:
+        """Return the configured MongoDB database name."""
+        return self.mongo_db_name
+
+    @property
+    def PRISM_URGENT_THRESHOLD(self) -> float:
+        """Return the probability threshold for urgent messages."""
+        return self.prism_urgent_threshold
+
+    @property
+    def PRISM_NOISE_THRESHOLD(self) -> float:
+        """Return the probability threshold for promotional noise."""
+        return self.prism_noise_threshold
+
+    @property
+    def PRISM_MIN_CONFIDENCE(self) -> float:
+        """Return the minimum confidence required for automatic triage."""
+        return self.prism_min_confidence
+
 
 def load_settings() -> Settings:
     """Build settings from environment variables, falling back to defaults."""

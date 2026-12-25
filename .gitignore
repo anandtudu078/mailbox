@@ -1,0 +1,22 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python & isolated venv
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.py[cod]
+.pytest_cache/
+
+# Next.js (for Phase 3)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# IDE & OS
+.idea/
+.DS_Store
+Thumbs.db
