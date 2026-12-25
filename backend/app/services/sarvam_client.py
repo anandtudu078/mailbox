@@ -6,7 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from ..config import settings
+from ..config import normalize_api_key, settings
 
 
 logger = logging.getLogger(__name__)
@@ -16,7 +16,8 @@ class SarvamClient:
     """Call Sarvam models when configured, with safe local fallbacks."""
 
     def __init__(self, api_key: str | None = None, client: Any | None = None) -> None:
-        self.api_key = settings.SARVAM_API_KEY if api_key is None else api_key
+        configured_key = settings.SARVAM_API_KEY if api_key is None else api_key
+        self.api_key = normalize_api_key(configured_key)
         self._client = client
 
         if self._client is None and self.api_key:
@@ -73,7 +74,7 @@ class SarvamClient:
                 "confidence": _bounded_float(_field(answer, "confidence")),
             }
         except Exception as exc:
-            logger.warning("Sarvam Prism classification failed: %s", exc)
+            _log_api_failure("Sarvam Prism classification", exc)
             return fallback
 
     def summarize_email_105b(
@@ -112,7 +113,7 @@ class SarvamClient:
             if content.strip():
                 return {"summary": _crisp_text(content), "action_item": None, "deadline": None}
         except Exception as exc:
-            logger.warning("Sarvam email summarization failed: %s", exc)
+            _log_api_failure("Sarvam email summarization", exc)
 
         return _summary_fallback(subject, body_clean)
 
@@ -132,6 +133,48 @@ def _field(value: Any, name: str) -> Any:
     if isinstance(value, Mapping):
         return value[name]
     return getattr(value, name)
+
+
+def _log_api_failure(operation: str, exc: Exception) -> None:
+    """Log authentication rejection distinctly without exposing the API key."""
+    if _is_invalid_api_key_error(exc):
+        logger.warning(
+            "Sarvam rejected SARVAM_API_KEY (403 invalid_api_key_error); "
+            "replace it with a valid key from dashboard.sarvam.ai."
+        )
+        return
+    logger.warning("%s failed: %s", operation, exc)
+
+
+def _is_invalid_api_key_error(exc: Exception) -> bool:
+    """Identify Sarvam's documented 403 invalid-key response."""
+    if str(getattr(exc, "status_code", "")) != "403":
+        return False
+
+    if _error_code(getattr(exc, "body", None)) == "invalid_api_key_error":
+        return True
+
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            if _error_code(response.json()) == "invalid_api_key_error":
+                return True
+        except (AttributeError, TypeError, ValueError):
+            pass
+    return getattr(exc, "code", None) == "invalid_api_key_error"
+
+
+def _error_code(body: Any) -> str | None:
+    """Extract an API error code from common JSON error response shapes."""
+    if not isinstance(body, Mapping):
+        return None
+    code = body.get("code")
+    if isinstance(code, str):
+        return code
+    error = body.get("error")
+    if isinstance(error, Mapping) and isinstance(error.get("code"), str):
+        return error["code"]
+    return None
 
 
 def _bounded_float(value: Any) -> float:

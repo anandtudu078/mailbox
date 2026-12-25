@@ -1,5 +1,6 @@
 """Application settings loaded from the backend environment file."""
 
+import logging
 import os
 from pathlib import Path
 
@@ -8,7 +9,16 @@ from pydantic import BaseModel
 
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
-load_dotenv(ENV_FILE)
+logger = logging.getLogger(__name__)
+load_dotenv(dotenv_path=ENV_FILE)
+
+
+def normalize_api_key(value: str | None) -> str:
+    """Trim whitespace and optional matching quotes around an API key."""
+    api_key = (value or "").strip()
+    if len(api_key) >= 2 and api_key[0] == api_key[-1] and api_key[0] in {"'", '"'}:
+        api_key = api_key[1:-1].strip()
+    return api_key
 
 
 class Settings(BaseModel):
@@ -54,8 +64,16 @@ class Settings(BaseModel):
 
 def load_settings() -> Settings:
     """Build settings from environment variables, falling back to defaults."""
+    api_key = normalize_api_key(os.getenv("SARVAM_API_KEY"))
+    if api_key:
+        logger.info("SARVAM_API_KEY loaded: present and non-empty (value hidden)")
+    else:
+        logger.warning(
+            "SARVAM_API_KEY is missing or blank after trimming; check backend/.env (value hidden)"
+        )
+
     return Settings(
-        sarvam_api_key=os.getenv("SARVAM_API_KEY", ""),
+        sarvam_api_key=api_key,
         mongo_uri=os.getenv("MONGO_URI", ""),
         mongo_db_name=os.getenv("MONGO_DB_NAME", "mailbox"),
         prism_urgent_threshold=os.getenv("PRISM_URGENT_THRESHOLD", "0.65"),

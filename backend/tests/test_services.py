@@ -1,6 +1,7 @@
 """Tests for pure email sanitization/triage logic and Sarvam fallbacks."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -70,6 +71,36 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
     }
     assert sarvam.synthesize_speech_bulbul("hello") == b""
     assert sarvam.transcribe_command_saaras(b"audio", "sample.wav") == ""
+
+
+def test_sarvam_strips_key_and_logs_rejected_credentials(caplog: pytest.LogCaptureFixture) -> None:
+    class InvalidKeyError(Exception):
+        status_code = 403
+        body = {"code": "invalid_api_key_error"}
+
+    class FakeDecisions:
+        @staticmethod
+        def create(**_kwargs):
+            raise InvalidKeyError("invalid credentials")
+
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            raise InvalidKeyError("invalid credentials")
+
+    sarvam = SarvamClient(
+        api_key='  "test-key"\r\n',
+        client=SimpleNamespace(decisions=FakeDecisions(), chat=FakeChat()),
+    )
+    assert sarvam.api_key == "test-key"
+
+    with caplog.at_level(logging.WARNING, logger="backend.app.services.sarvam_client"):
+        assert sarvam.classify_email_prism("sender", "subject", "body")["confidence"] == 0.0
+        assert sarvam.summarize_email_105b("sender", "subject", "body")["action_item"] is None
+
+    assert "403 invalid_api_key_error" in caplog.text
+    assert "dashboard.sarvam.ai" in caplog.text
+    assert "test-key" not in caplog.text
 
 
 def test_sarvam_methods_parse_sdk_responses() -> None:
