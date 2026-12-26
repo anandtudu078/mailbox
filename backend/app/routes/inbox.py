@@ -75,6 +75,28 @@ class EmailTranslationRequest(BaseModel):
     ]
 
 
+class DraftReplyRequest(BaseModel):
+    """User intent and language for an email-specific reply draft."""
+
+    email_id: str = Field(min_length=1, max_length=512)
+    session_id: str = Field(min_length=1, max_length=64)
+    spoken_intent: str = Field(min_length=1, max_length=2000)
+    language: Literal[
+        "hi-IN",
+        "en-IN",
+        "bn-IN",
+        "gu-IN",
+        "kn-IN",
+        "ml-IN",
+        "mr-IN",
+        "od-IN",
+        "or-IN",
+        "pa-IN",
+        "ta-IN",
+        "te-IN",
+    ]
+
+
 async def _classify_and_summarize(
     *,
     email_id: str,
@@ -657,6 +679,55 @@ async def clear_inbox(session_id: str = Query(..., min_length=1)) -> dict[str, i
         logger.warning("Could not clear inbox for session (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Inbox storage is unavailable") from exc
     return {"deleted_count": int(result.deleted_count)}
+
+
+@router.post("/inbox/draft-reply")
+async def draft_email_reply(payload: DraftReplyRequest) -> dict[str, str]:
+    """Generate a grounded reply for an email in the caller's session."""
+    email_id = payload.email_id.strip()
+    session_id = payload.session_id.strip()
+    spoken_intent = payload.spoken_intent.strip()
+    if not email_id or not session_id or not spoken_intent:
+        raise HTTPException(status_code=422, detail="Email, session, and reply intent are required")
+
+    try:
+        document = await db.get_emails_collection().find_one(
+            {"id": email_id, "session_id": session_id}
+        )
+    except Exception as exc:
+        logger.warning("Could not load email for reply drafting (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
+    if document is None:
+        raise HTTPException(status_code=404, detail="Email not found")
+    try:
+        email = EmailRecord.model_validate(document)
+    except ValidationError as exc:
+        logger.warning("Stored email is invalid for reply drafting")
+        raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
+
+    try:
+        body = await run_in_threadpool(
+            sarvam_client.draft_reply_105b,
+            email.sender,
+            email.subject,
+            email.summary,
+            spoken_intent,
+            payload.language,
+        )
+    except SarvamConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+    except SarvamAPIError as exc:
+        logger.warning("Sarvam 105B reply drafting failed")
+        raise HTTPException(status_code=502, detail="Reply drafting service failed") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Reply intent or language is invalid") from exc
+    except Exception as exc:
+        logger.warning("Sarvam reply drafting failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Reply drafting service failed") from exc
+
+    subject = email.subject.strip()
+    reply_subject = subject if subject.casefold().startswith("re:") else f"Re: {subject}"
+    return {"subject": reply_subject, "body": body}
 
 
 @router.post("/inbox/{email_id}/translate")

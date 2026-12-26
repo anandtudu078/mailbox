@@ -94,6 +94,8 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         sarvam.translate_text("Hello", "hi-IN")
     with pytest.raises(SarvamConfigurationError):
         sarvam.dictate_reply(b"audio", "reply.wav")
+    with pytest.raises(SarvamConfigurationError):
+        sarvam.draft_reply_105b("sender", "subject", "summary", "send a reply", "en-IN")
 
 
 def test_sarvam_speech_methods_decode_audio_and_transcribe_upload() -> None:
@@ -199,6 +201,41 @@ def test_sarvam_methods_parse_sdk_responses() -> None:
         "action_item": "Pay it.",
         "deadline": "tomorrow",
     }
+
+
+def test_sarvam_drafts_grounded_reply_with_105b() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeChat:
+        @staticmethod
+        def completions(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="Thank you. I’ll send the deck by 5 PM.")
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+
+    body = sarvam.draft_reply_105b(
+        "Recruiter <recruiter@example.test>",
+        "Interview follow-up",
+        "The recruiter asked for the presentation deck.",
+        "Tell them I'll send the deck by 5 PM.",
+        "en-IN",
+    )
+
+    assert body == "Thank you. I’ll send the deck by 5 PM."
+    assert calls[0]["model"] == "sarvam-105b"
+    prompt = str(calls[0]["messages"][0]["content"])
+    assert "strictly to the user's spoken intent" in prompt
+    assert "Do not invent facts or commitments" in prompt
+    assert "Tell them I'll send the deck by 5 PM." in prompt
+    assert "Interview follow-up" in prompt
+    assert "en-IN" in prompt
 
 
 def test_sarvam_translation_and_dictate_reply_use_expected_models() -> None:

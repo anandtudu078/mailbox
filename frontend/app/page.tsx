@@ -48,6 +48,11 @@ interface DictateResponse {
   text: string;
 }
 
+interface ReplyDraftResponse {
+  subject: string;
+  body: string;
+}
+
 const TRANSLATION_LANGUAGES = [
   { code: "hi-IN", label: "Hindi" },
   { code: "bn-IN", label: "Bengali" },
@@ -157,6 +162,12 @@ export default function InboxPage() {
   const [dictatingIds, setDictatingIds] = useState<Record<string, boolean>>({});
   const [replyTexts, setReplyTexts] = useState<Record<string, string>>({});
   const [replyRecordingId, setReplyRecordingId] = useState<string | null>(null);
+  const [replyModalEmailId, setReplyModalEmailId] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, ReplyDraftResponse>>({});
+  const [draftLanguages, setDraftLanguages] = useState<Record<string, string>>({});
+  const [draftingReply, setDraftingReply] = useState(false);
+  const [replyError, setReplyError] = useState("");
+  const [replyCopiedEmailId, setReplyCopiedEmailId] = useState<string | null>(null);
   const [confirmationCodeCopied, setConfirmationCodeCopied] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -183,6 +194,7 @@ export default function InboxPage() {
   const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
   const focusEmail = activeEmail ?? emails[0] ?? null;
+  const replyModalEmail = emails.find((email) => email.id === replyModalEmailId) ?? null;
   const filteredEmails = useMemo(
     () => activeFilter === "ALL" ? emails : emails.filter((email) => email.bucket === activeFilter),
     [activeFilter, emails],
@@ -199,7 +211,7 @@ export default function InboxPage() {
     : "";
   const turnTakingState: "Idle" | "Speaking" | "Listening" | "Thinking" = recording
     ? "Listening"
-    : voiceBusy || speechBusy || Object.values(translatingIds).some(Boolean)
+    : voiceBusy || speechBusy || draftingReply || Object.values(dictatingIds).some(Boolean) || Object.values(translatingIds).some(Boolean)
       ? "Thinking"
       : isPlaying ? "Speaking" : "Idle";
   const voiceAuraState = turnTakingState.toLowerCase();
@@ -351,6 +363,10 @@ export default function InboxPage() {
       setTranslations({});
       setTargetLanguages({});
       setReplyTexts({});
+      setReplyDrafts({});
+      setReplyModalEmailId(null);
+      setReplyError("");
+      setReplyCopiedEmailId(null);
       setFlaggedActionId(null);
       setVoiceResult(null);
       setActiveFilter("ALL");
@@ -511,12 +527,17 @@ export default function InboxPage() {
       const isEditable = target instanceof HTMLElement && (
         target.isContentEditable || target.matches("input, textarea, select, [role='textbox']")
       );
-      if (isEditable) return;
-
-      if (event.key === "Escape" && focusMode) {
-        setFocusMode(false);
-        return;
+      if (event.key === "Escape") {
+        if (replyModalEmailId) {
+          setReplyModalEmailId(null);
+          return;
+        }
+        if (focusMode) {
+          setFocusMode(false);
+          return;
+        }
       }
+      if (isEditable) return;
       if (event.key.toLowerCase() === "f" && focusMode && activeEmail) {
         event.preventDefault();
         void toggleEmailFlag(activeEmail).catch((flagError: unknown) => {
@@ -540,7 +561,7 @@ export default function InboxPage() {
 
     window.addEventListener("keydown", handlePlaybackShortcut);
     return () => window.removeEventListener("keydown", handlePlaybackShortcut);
-  }, [activeEmail, currentEmailId, emails, focusMode, isPlaying]);
+  }, [activeEmail, currentEmailId, emails, focusMode, isPlaying, replyModalEmailId]);
 
   async function copyForwardingAddress() {
     if (!sessionId) return;
@@ -561,6 +582,56 @@ export default function InboxPage() {
       window.setTimeout(() => setConfirmationCodeCopied(false), 1800);
     } catch {
       setError("Could not copy the confirmation code. Please copy it manually.");
+    }
+  }
+
+  function openReplyComposer(email: EmailRecord) {
+    setReplyModalEmailId(email.id);
+    setReplyError("");
+  }
+
+  async function draftReply(email: EmailRecord) {
+    if (!sessionId) return;
+    const spokenIntent = replyTexts[email.id]?.trim() ?? "";
+    if (!spokenIntent) {
+      setReplyError("Add a short reply note or use the microphone to speak your intent.");
+      return;
+    }
+    setDraftingReply(true);
+    setReplyError("");
+    try {
+      const response = await fetch(`${API_BASE}/inbox/draft-reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email_id: email.id,
+          session_id: sessionId,
+          spoken_intent: spokenIntent,
+          language: draftLanguages[email.id] ?? "en-IN",
+        }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      const result = (await response.json()) as ReplyDraftResponse;
+      setReplyDrafts((current) => ({ ...current, [email.id]: result }));
+      setReplyCopiedEmailId(null);
+    } catch (draftError) {
+      setReplyError(draftError instanceof Error ? draftError.message : "Could not draft this reply.");
+    } finally {
+      setDraftingReply(false);
+    }
+  }
+
+  async function copyDraftReply(email: EmailRecord) {
+    const draft = replyDrafts[email.id];
+    if (!draft) return;
+    try {
+      await navigator.clipboard.writeText(`Subject: ${draft.subject}\n\n${draft.body}`);
+      setReplyCopiedEmailId(email.id);
+      window.setTimeout(() => {
+        setReplyCopiedEmailId((current) => current === email.id ? null : current);
+      }, 1800);
+    } catch {
+      setReplyError("Could not copy the reply. Please select and copy it manually.");
     }
   }
 
@@ -751,7 +822,7 @@ export default function InboxPage() {
   async function uploadDictateReply(email: EmailRecord, recording: Blob | File) {
     if (!sessionId) return;
     setDictatingIds((current) => ({ ...current, [email.id]: true }));
-    setError("");
+    setReplyError("");
     try {
       const file = recording instanceof File
         ? recording
@@ -767,8 +838,13 @@ export default function InboxPage() {
       if (!response.ok) throw new Error(await responseError(response));
       const result = (await response.json()) as DictateResponse;
       setReplyTexts((current) => ({ ...current, [email.id]: result.text }));
+      setReplyDrafts((current) => {
+        const next = { ...current };
+        delete next[email.id];
+        return next;
+      });
     } catch (dictateError) {
-      setError(dictateError instanceof Error ? dictateError.message : "Could not clean this reply recording.");
+      setReplyError(dictateError instanceof Error ? dictateError.message : "Could not clean this reply recording.");
     } finally {
       setDictatingIds((current) => ({ ...current, [email.id]: false }));
     }
@@ -783,10 +859,10 @@ export default function InboxPage() {
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setError("Audio recording is not supported by this browser.");
+      setReplyError("Audio recording is not supported by this browser.");
       return;
     }
-    setError("");
+    setReplyError("");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       replyStreamRef.current = stream;
@@ -804,14 +880,14 @@ export default function InboxPage() {
         setReplyRecordingId(null);
         const recording = new Blob(replyChunksRef.current, { type: recorder.mimeType || "audio/webm" });
         if (recording.size > 0) void uploadDictateReply(email, recording);
-        else setError("No reply audio was recorded. Try again.");
+        else setReplyError("No reply audio was recorded. Try again.");
       };
       recorder.start();
       setReplyRecordingId(email.id);
     } catch (recordError) {
       replyStreamRef.current?.getTracks().forEach((track) => track.stop());
       replyStreamRef.current = null;
-      setError(recordError instanceof Error ? recordError.message : "Microphone permission was denied.");
+      setReplyError(recordError instanceof Error ? recordError.message : "Microphone permission was denied.");
     }
   }
 
@@ -1278,6 +1354,14 @@ export default function InboxPage() {
                     <button className="focus-flag-button" onClick={() => void toggleEmailFlag(focusEmail).catch((flagError: unknown) => setError(flagError instanceof Error ? flagError.message : "Could not update this email's flag."))} type="button">
                       {focusEmail.flagged ? "Unflag" : "Flag email"}
                     </button>
+                    <button
+                      className="reply-open-button"
+                      disabled={focusEmail.status === "processing" || focusEmail.status === "failed"}
+                      onClick={() => openReplyComposer(focusEmail)}
+                      type="button"
+                    >
+                      Reply
+                    </button>
                   </div>
                   <div className="focus-shortcuts mt-6" aria-label="Focus mode keyboard shortcuts">
                     <span><kbd>Space</kbd> play/pause</span>
@@ -1360,60 +1444,15 @@ export default function InboxPage() {
                         >
                           {translatingIds[email.id] ? "Translating…" : "Translate"}
                         </button>
-                        <label className="sr-only" htmlFor={`reply-language-${index}`}>Reply audio language</label>
-                        <select
-                          className="rounded-lg border border-[#dce4dc] bg-white px-2.5 py-2 text-sm text-[#33423a]"
-                          disabled={Boolean(dictatingIds[email.id]) || replyRecordingId === email.id}
-                          id={`reply-language-${index}`}
-                          onChange={(event) => setReplyLanguages((current) => ({
-                            ...current,
-                            [email.id]: event.target.value,
-                          }))}
-                          value={replyLanguages[email.id] ?? "hi-IN"}
-                        >
-                          <option value="hi-IN">Hindi audio</option>
-                          <option value="en-IN">English audio</option>
-                        </select>
                         <button
-                          className={`rounded-lg px-3 py-2 text-sm font-semibold text-white transition disabled:cursor-wait disabled:opacity-60 ${replyRecordingId === email.id ? "bg-rose-600 hover:bg-rose-700" : "bg-[#243b30] hover:bg-[#172a21]"}`}
-                          disabled={Boolean(dictatingIds[email.id]) || (replyRecordingId !== null && replyRecordingId !== email.id) || recording}
-                          onClick={() => void recordReply(email)}
+                          className="reply-open-button"
+                          disabled={email.status === "processing" || email.status === "failed"}
+                          onClick={() => openReplyComposer(email)}
                           type="button"
                         >
-                          {dictatingIds[email.id]
-                            ? "Cleaning reply…"
-                            : replyRecordingId === email.id
-                              ? "Stop dictation"
-                              : "Dictate Reply"}
+                          Reply
                         </button>
-                        <label className={`cursor-pointer rounded-lg border border-[#dce4dc] bg-white px-3 py-2 text-sm font-semibold text-[#53645a] hover:bg-[#f5f7f3] ${(dictatingIds[email.id] || replyRecordingId !== null || recording) ? "pointer-events-none opacity-50" : ""}`}>
-                          Upload audio
-                          <input
-                            accept="audio/*"
-                            className="sr-only"
-                            disabled={Boolean(dictatingIds[email.id]) || replyRecordingId !== null || recording}
-                            onChange={(event) => {
-                              const file = event.target.files?.[0];
-                              if (file) void uploadDictateReply(email, file);
-                              event.currentTarget.value = "";
-                            }}
-                            type="file"
-                          />
-                        </label>
                       </div>
-                      <label className="mt-4 block text-sm font-semibold text-[#33423a]" htmlFor={`reply-text-${index}`}>
-                        Reply draft
-                      </label>
-                      <textarea
-                        className="mt-1 min-h-24 w-full resize-y rounded-xl border border-[#dce4dc] bg-[#fcfdfb] px-3 py-2 text-sm leading-6 text-[#33423a] outline-none focus:border-[#73aa8d] focus:ring-2 focus:ring-[#d9efe1]"
-                        id={`reply-text-${index}`}
-                        onChange={(event) => setReplyTexts((current) => ({
-                          ...current,
-                          [email.id]: event.target.value,
-                        }))}
-                        placeholder="Use Dictate Reply or upload a voice note to start a reply draft."
-                        value={replyTexts[email.id] ?? ""}
-                      />
                     </div>
                     <button
                       className="flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-not-allowed disabled:opacity-45"
@@ -1439,6 +1478,150 @@ export default function InboxPage() {
           Mailbox · Voice-first triage for the messages that matter
         </footer>
       </div>
+      {replyModalEmail && (
+        <div
+          className="reply-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setReplyModalEmailId(null);
+          }}
+        >
+          <section
+            aria-labelledby="reply-composer-title"
+            aria-modal="true"
+            className="reply-composer"
+            role="dialog"
+          >
+            <div className="reply-composer-heading">
+              <div className="min-w-0">
+                <p className="reply-eyebrow">VOICE-TO-DRAFT REPLY</p>
+                <h2 id="reply-composer-title">Reply to this email</h2>
+                <p className="reply-email-context" title={replyModalEmail.subject}>
+                  {replyModalEmail.sender} · {replyModalEmail.subject}
+                </p>
+              </div>
+              <button
+                aria-label="Close reply composer"
+                className="reply-close-button"
+                onClick={() => setReplyModalEmailId(null)}
+                type="button"
+              >
+                ×
+              </button>
+            </div>
+            <p className="reply-private-note">Your note becomes a copy-ready draft. Mailbox will not send it.</p>
+            <label className="reply-field-label" htmlFor="reply-intent">What should your reply say?</label>
+            <textarea
+              autoFocus
+              className="reply-intent-field"
+              id="reply-intent"
+              onChange={(event) => {
+                const spokenIntent = event.target.value;
+                setReplyTexts((current) => ({ ...current, [replyModalEmail.id]: spokenIntent }));
+                setReplyDrafts((current) => {
+                  const next = { ...current };
+                  delete next[replyModalEmail.id];
+                  return next;
+                });
+                setReplyError("");
+              }}
+              placeholder="e.g. Tell them I'll send the deck by 5 PM"
+              value={replyTexts[replyModalEmail.id] ?? ""}
+            />
+            <div className="reply-language-row">
+              <label>
+                <span className="reply-field-label">Draft language</span>
+                <select
+                  className="reply-select"
+                  onChange={(event) => {
+                    setDraftLanguages((current) => ({ ...current, [replyModalEmail.id]: event.target.value }));
+                    setReplyDrafts((current) => {
+                      const next = { ...current };
+                      delete next[replyModalEmail.id];
+                      return next;
+                    });
+                  }}
+                  value={draftLanguages[replyModalEmail.id] ?? "en-IN"}
+                >
+                  {TRANSLATION_LANGUAGES.map((language) => (
+                    <option key={language.code} value={language.code}>{language.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="reply-field-label">Dictation language</span>
+                <select
+                  className="reply-select"
+                  disabled={Boolean(dictatingIds[replyModalEmail.id]) || replyRecordingId === replyModalEmail.id}
+                  onChange={(event) => setReplyLanguages((current) => ({ ...current, [replyModalEmail.id]: event.target.value }))}
+                  value={replyLanguages[replyModalEmail.id] ?? "hi-IN"}
+                >
+                  <option value="hi-IN">Hindi</option>
+                  <option value="en-IN">English</option>
+                </select>
+              </label>
+            </div>
+            <div className="reply-composer-actions">
+              <button
+                aria-label={replyRecordingId === replyModalEmail.id ? "Stop reply recording" : "Dictate reply intent"}
+                className={`reply-voice-button ${replyRecordingId === replyModalEmail.id ? "is-recording" : ""}`}
+                disabled={Boolean(dictatingIds[replyModalEmail.id]) || recording || (replyRecordingId !== null && replyRecordingId !== replyModalEmail.id)}
+                onClick={() => void recordReply(replyModalEmail)}
+                type="button"
+              >
+                <span aria-hidden="true">{replyRecordingId === replyModalEmail.id ? "■" : "🎙"}</span>
+                {dictatingIds[replyModalEmail.id]
+                  ? "Transcribing…"
+                  : replyRecordingId === replyModalEmail.id
+                    ? "Stop recording"
+                    : "Speak"}
+              </button>
+              <label className={`reply-upload-button ${(dictatingIds[replyModalEmail.id] || replyRecordingId !== null || recording) ? "is-disabled" : ""}`}>
+                Upload audio
+                <input
+                  accept="audio/*"
+                  className="sr-only"
+                  disabled={Boolean(dictatingIds[replyModalEmail.id]) || replyRecordingId !== null || recording}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) void uploadDictateReply(replyModalEmail, file);
+                    event.currentTarget.value = "";
+                  }}
+                  type="file"
+                />
+              </label>
+              <button
+                className="reply-generate-button"
+                disabled={!replyTexts[replyModalEmail.id]?.trim() || draftingReply || Boolean(dictatingIds[replyModalEmail.id]) || replyRecordingId !== null}
+                onClick={() => void draftReply(replyModalEmail)}
+                type="button"
+              >
+                {draftingReply ? "Drafting…" : "Draft reply"}
+              </button>
+            </div>
+            {replyError && <p className="reply-error" role="alert">{replyError}</p>}
+            {replyDrafts[replyModalEmail.id] && (
+              <section className="reply-result" aria-label="Generated reply" aria-live="polite">
+                <div>
+                  <p className="reply-field-label">Subject</p>
+                  <p className="reply-result-subject">{replyDrafts[replyModalEmail.id].subject}</p>
+                </div>
+                <div>
+                  <p className="reply-field-label">Message</p>
+                  <p className="reply-result-body">{replyDrafts[replyModalEmail.id].body}</p>
+                </div>
+                <button
+                  className="reply-copy-button"
+                  onClick={() => void copyDraftReply(replyModalEmail)}
+                  type="button"
+                >
+                  <span aria-hidden="true">{replyCopiedEmailId === replyModalEmail.id ? "✓" : "⧉"}</span>
+                  {replyCopiedEmailId === replyModalEmail.id ? "Copied" : "Copy Reply"}
+                </button>
+              </section>
+            )}
+          </section>
+        </div>
+      )}
       {activeEmail && (
         <div className="player-shell fixed inset-x-0 bottom-0 z-40 border-t border-[#dce4dc] bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:px-6">
           <div className="player-progress-track absolute inset-x-0 top-0" role="progressbar" aria-label="Audio progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(playbackProgress)}>

@@ -622,6 +622,95 @@ def test_email_translation_translates_summary_and_optional_action_item(
     assert calls == [(email["summary"], "hi-IN"), ("Review the invitation.", "hi-IN")]
 
 
+def test_draft_reply_uses_email_context_and_session_scope(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="draft-session",
+        message_id="draft-email",
+        subject="Interview follow-up",
+        text="The recruiter asked for the presentation deck.",
+    )
+    calls: list[tuple[str, str, str, str, str]] = []
+
+    def draft_reply(
+        sender: str,
+        subject: str,
+        summary: str,
+        spoken_intent: str,
+        language: str,
+    ) -> str:
+        calls.append((sender, subject, summary, spoken_intent, language))
+        return "Thank you. I’ll send the deck by 5 PM."
+
+    monkeypatch.setattr(inbox.sarvam_client, "draft_reply_105b", draft_reply)
+    response = client.post(
+        "/inbox/draft-reply",
+        json={
+            "email_id": stored["id"],
+            "session_id": "draft-session",
+            "spoken_intent": "Tell them I'll send the deck by 5 PM.",
+            "language": "en-IN",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "subject": "Re: Interview follow-up",
+        "body": "Thank you. I’ll send the deck by 5 PM.",
+    }
+    assert calls == [
+        (
+            stored["sender"],
+            stored["subject"],
+            stored["summary"],
+            "Tell them I'll send the deck by 5 PM.",
+            "en-IN",
+        )
+    ]
+    assert client.post(
+        "/inbox/draft-reply",
+        json={
+            "email_id": stored["id"],
+            "session_id": "another-session",
+            "spoken_intent": "Say thanks.",
+            "language": "en-IN",
+        },
+    ).status_code == 404
+
+
+def test_draft_reply_returns_explicit_validation_and_provider_errors(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    email_id = ingest_test_email(client, message_id="draft-errors-test")["id"]
+    payload = {
+        "email_id": email_id,
+        "session_id": "default",
+        "spoken_intent": "   ",
+        "language": "en-IN",
+    }
+    assert client.post("/inbox/draft-reply", json=payload).status_code == 422
+
+    payload["spoken_intent"] = "Thank them."
+
+    def missing_key(*_args: Any) -> str:
+        raise SarvamConfigurationError("SARVAM_API_KEY is missing")
+
+    monkeypatch.setattr(inbox.sarvam_client, "draft_reply_105b", missing_key)
+    assert client.post("/inbox/draft-reply", json=payload).status_code == 503
+
+    def provider_failure(*_args: Any) -> str:
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(inbox.sarvam_client, "draft_reply_105b", provider_failure)
+    assert client.post("/inbox/draft-reply", json=payload).status_code == 502
+
+
 def test_translate_and_dictate_routes_return_explicit_errors_and_clean_text(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
