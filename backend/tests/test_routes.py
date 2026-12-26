@@ -330,7 +330,7 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     assert emails.documents[0]["status"] == "ready"
     assert emails.documents[0]["body_clean"] == "Read this update"
     assert emails.documents[0]["spoken_summaries"][
-        "v5_translate_then_summary:en-IN"
+        "v6_real_summary_fallback:en-IN"
     ] == emails.documents[0]["spoken_summary"]
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
@@ -727,7 +727,7 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         "hinglish",
         "URGENT",
     )
-    assert emails.documents[0]["spoken_summaries"]["v5_translate_then_summary:hinglish"] == response.json()["summary"]
+    assert emails.documents[0]["spoken_summaries"]["v6_real_summary_fallback:hinglish"] == response.json()["summary"]
     assert client.post(
         f"/inbox/{stored['id']}/briefing?session_id=another-session",
         json={"language": "hi-IN"},
@@ -1108,7 +1108,7 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     ]
     assert calls == [("A short localized summary.", "hi-IN")]
     assert "RAW BODY MUST NOT BE SPOKEN" not in calls[0][0]
-    assert emails.documents[0]["spoken_summaries"]["v5_translate_then_summary:hi-IN"] == "A short localized summary."
+    assert emails.documents[0]["spoken_summaries"]["v6_real_summary_fallback:hi-IN"] == "A short localized summary."
 
 
 def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
@@ -1208,7 +1208,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v5_translate_then_summary_bulbul_v4_flash_")
+        key.startswith("v6_real_summary_fallback_bulbul_v4_flash_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )

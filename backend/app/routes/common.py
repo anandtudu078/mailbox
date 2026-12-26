@@ -108,8 +108,8 @@ async def ensure_spoken_summary(
     if spoken_summary:
         return spoken_summary
 
-    sender = str(document.get("sender") or "Someone")
-    subject = str(document.get("subject") or "a new message")
+    sender = str(document.get("sender") or "")
+    subject = str(document.get("subject") or "")
     body_clean = str(document.get("body_clean") or "")
     priority = str(document.get("bucket") or "FYI").upper()
     try:
@@ -127,7 +127,7 @@ async def ensure_spoken_summary(
     except Exception as exc:
         logger.warning("Could not generate missing spoken summary (%s)", type(exc).__name__)
 
-    spoken_summary = spoken_summary or fallback_spoken_summary(sender, subject)
+    spoken_summary = spoken_summary or fallback_spoken_summary(sender, subject, body_clean)
     document.update(
         {
             "spoken_summary": spoken_summary,
@@ -189,8 +189,8 @@ async def generate_spoken_briefing(
             "deadline": details.get("deadline"),
         }
 
-    sender = str(document.get("sender") or "Someone")
-    subject = str(document.get("subject") or "a new message")
+    sender = str(document.get("sender") or "")
+    subject = str(document.get("subject") or "")
     body_clean = str(document.get("body_clean") or "")
     priority = str(document.get("bucket") or "FYI").upper()
     full_email_context = (
@@ -236,6 +236,9 @@ async def generate_spoken_briefing(
                 translated_content,
                 normalized_language,
                 priority,
+                fallback_sender=sender,
+                fallback_subject=subject,
+                fallback_body_clean=body_clean,
             )
         else:
             generated = await sarvam_client.summarize_email_105b_async(
@@ -245,6 +248,9 @@ async def generate_spoken_briefing(
                 normalized_language,
                 priority,
                 http_client,
+                fallback_sender=sender,
+                fallback_subject=subject,
+                fallback_body_clean=body_clean,
             )
     except Exception as exc:
         logger.exception(
@@ -259,7 +265,7 @@ async def generate_spoken_briefing(
     if not spoken_summary:
         if normalized_language != "en-IN":
             raise SarvamAPIError("Sarvam returned no localized spoken summary")
-        spoken_summary = fallback_spoken_summary(sender, subject)
+        spoken_summary = fallback_spoken_summary(sender, subject, body_clean)
     details = {
         "spoken_summary": spoken_summary,
         "action_item": generated.get("action_item"),

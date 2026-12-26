@@ -15,7 +15,7 @@ from ..config import normalize_api_key, settings
 
 
 logger = logging.getLogger(__name__)
-SPOKEN_SUMMARY_VERSION = "v5_translate_then_summary"
+SPOKEN_SUMMARY_VERSION = "v6_real_summary_fallback"
 _SARVAM_API_BASE_URL = "https://api.sarvam.ai"
 _MAYURA_LANGUAGES = frozenset(
     {
@@ -104,19 +104,6 @@ _SUMMARY_LANGUAGE_CODES = {
     "ml-in": "ml-IN",
     "pa-in": "pa-IN",
     "od-in": "od-IN",
-}
-_LOCALIZED_SUMMARY_FALLBACKS = {
-    "hi-in": "एक नया ईमेल आया है। समय मिले तो इसे देख लें।",
-    "hinglish": "Ek naya email aaya hai. Time mile toh ek baar dekh lena.",
-    "bn-in": "একটি নতুন ইমেল এসেছে। সময় হলে একবার দেখে নেবেন।",
-    "ta-in": "ஒரு புதிய மின்னஞ்சல் வந்துள்ளது. நேரம் கிடைக்கும்போது பார்த்துக்கொள்ளுங்கள்.",
-    "te-in": "ఒక కొత్త ఇమెయిల్ వచ్చింది. సమయం దొరికినప్పుడు ఒకసారి చూడండి.",
-    "mr-in": "एक नवीन ईमेल आला आहे. वेळ मिळाल्यावर एकदा पाहा.",
-    "gu-in": "એક નવો ઇમેઇલ આવ્યો છે. સમય મળે ત્યારે એક વાર જોઈ લેજો.",
-    "kn-in": "ಒಂದು ಹೊಸ ಇಮೇಲ್ ಬಂದಿದೆ. ಸಮಯ ಸಿಕ್ಕಾಗ ಒಮ್ಮೆ ನೋಡಿ.",
-    "ml-in": "ഒരു പുതിയ ഇമെയിൽ വന്നിട്ടുണ്ട്. സമയം കിട്ടുമ്പോൾ ഒന്ന് നോക്കൂ.",
-    "pa-in": "ਇੱਕ ਨਵੀਂ ਈਮੇਲ ਆਈ ਹੈ। ਸਮਾਂ ਮਿਲੇ ਤਾਂ ਇੱਕ ਵਾਰ ਦੇਖ ਲਓ।",
-    "od-in": "ଏକ ନୂଆ ଇମେଲ୍ ଆସିଛି। ସମୟ ମିଳିଲେ ଥରେ ଦେଖନ୍ତୁ।",
 }
 _BULBUL_PROFILES = {
     language: ("bulbul:v4-flash", language, "shubh_enhi_ads")
@@ -220,21 +207,28 @@ class SarvamClient:
         body_clean: str,
         language: str = "en",
         priority: str = "FYI",
+        *,
+        fallback_sender: str | None = None,
+        fallback_subject: str | None = None,
+        fallback_body_clean: str | None = None,
     ) -> dict[str, str | None]:
         """Return a warm, concise spoken summary and explicit action/deadline details.
 
-        Empty localized responses are retried and then use a translated or
-        locale-native fallback rather than caching English speech under that locale.
+        Empty or failed responses are retried and then summarize the actual email
+        content in English before translating that specific summary with Mayura.
         """
         language_key, messages = _summary_messages(
             sender, subject, body_clean, language, priority
         )
+        source_sender = sender if fallback_sender is None else fallback_sender
+        source_subject = subject if fallback_subject is None else fallback_subject
+        source_body_clean = body_clean if fallback_body_clean is None else fallback_body_clean
         if not self.api_key or self._client is None:
             if language_key != "en-in":
                 raise SarvamConfigurationError(
                     "SARVAM_API_KEY is required for a localized spoken summary"
                 )
-            return _summary_fallback(sender, subject)
+            return _summary_fallback(source_sender, source_subject, source_body_clean)
 
         try:
             for attempt in range(1, 3):
@@ -244,6 +238,9 @@ class SarvamClient:
                     temperature=0.35,
                     max_tokens=512,
                 )
+                message_content = _message_content(response)
+                if not message_content:
+                    _log_empty_summary_response(response, response, attempt)
                 parsed = _parse_summary(_completion_content(response))
                 if parsed is not None and parsed["summary"]:
                     return _summary_result(
@@ -251,44 +248,47 @@ class SarvamClient:
                         parsed["action_item"],
                         parsed["deadline"],
                     )
-                _log_empty_summary_response(response, response, attempt)
-        except SarvamServiceError:
-            raise
+                if message_content:
+                    _log_empty_summary_response(response, response, attempt)
         except Exception as exc:
             _log_api_failure("Sarvam email summarization", exc)
             if language_key != "en-in":
-                raise SarvamAPIError("Sarvam localized email summarization failed") from exc
-            return _summary_fallback(sender, subject)
+                return self._localized_summary_fallback_sync(
+                    source_sender, source_subject, source_body_clean, language_key
+                )
+            return _summary_fallback(source_sender, source_subject, source_body_clean)
 
         if language_key != "en-in":
-            return self._localized_summary_fallback_sync(sender, subject, language_key)
-        return _summary_fallback(sender, subject)
+            return self._localized_summary_fallback_sync(
+                source_sender, source_subject, source_body_clean, language_key
+            )
+        return _summary_fallback(source_sender, source_subject, source_body_clean)
 
     def _localized_summary_fallback_sync(
         self,
         sender: str,
         subject: str,
+        body_clean: str,
         language_key: str,
     ) -> dict[str, str | None]:
-        """Translate a short safe heads-up, then use a native-script fallback."""
-        fallback = fallback_spoken_summary(sender, subject)
+        """Translate a content-specific English email summary with Mayura."""
+        fallback = fallback_spoken_summary(sender, subject, body_clean)
         target_language = _SUMMARY_LANGUAGE_CODES.get(language_key)
-        if target_language is not None:
-            try:
-                translated = self.translate_text(fallback, target_language)
-                if translated.strip():
-                    return _summary_result(translated, None, None)
-            except Exception:
-                logger.exception(
-                    "Sarvam Mayura fallback translation failed language=%s; "
-                    "using locale-native summary fallback",
-                    language_key,
-                )
-
-        localized = _LOCALIZED_SUMMARY_FALLBACKS.get(language_key)
-        if localized:
-            return _summary_result(localized, None, None)
-        return _summary_fallback(sender, subject)
+        if target_language is None:
+            raise SarvamAPIError("No Mayura locale is configured for the requested summary")
+        try:
+            translated = prepare_spoken_summary(self.translate_text(fallback, target_language))
+            if translated:
+                return _summary_result(translated, None, None)
+            raise SarvamAPIError("Sarvam returned no translated fallback summary")
+        except Exception as exc:
+            logger.exception(
+                "Sarvam Mayura fallback translation failed language=%s",
+                language_key,
+            )
+            raise SarvamAPIError(
+                "Could not translate the content-specific email summary"
+            ) from exc
 
     async def summarize_email_105b_async(
         self,
@@ -298,17 +298,24 @@ class SarvamClient:
         language: str,
         priority: str,
         http_client: httpx.AsyncClient,
+        *,
+        fallback_sender: str | None = None,
+        fallback_subject: str | None = None,
+        fallback_body_clean: str | None = None,
     ) -> dict[str, str | None]:
         """Summarize through the shared pool, retrying empty localized responses."""
         language_key, messages = _summary_messages(
             sender, subject, body_clean, language, priority
         )
+        source_sender = sender if fallback_sender is None else fallback_sender
+        source_subject = subject if fallback_subject is None else fallback_subject
+        source_body_clean = body_clean if fallback_body_clean is None else fallback_body_clean
         if not self.api_key:
             if language_key != "en-in":
                 raise SarvamConfigurationError(
                     "SARVAM_API_KEY is required for a localized spoken summary"
                 )
-            return _summary_fallback(sender, subject)
+            return _summary_fallback(source_sender, source_subject, source_body_clean)
 
         try:
             for attempt in range(1, 3):
@@ -324,54 +331,58 @@ class SarvamClient:
                 )
                 response.raise_for_status()
                 response_payload = response.json()
+                message_content = _message_content(response_payload)
+                if not message_content:
+                    _log_empty_summary_response(response, response_payload, attempt)
                 parsed = _parse_summary(_completion_content(response_payload))
                 if parsed is not None and parsed["summary"]:
                     return _summary_result(
                         parsed["summary"], parsed["action_item"], parsed["deadline"]
                     )
-                _log_empty_summary_response(response, response_payload, attempt)
-        except SarvamServiceError:
-            raise
+                if message_content:
+                    _log_empty_summary_response(response, response_payload, attempt)
         except Exception as exc:
             _log_api_failure("Sarvam async email summarization", exc)
             if language_key != "en-in":
-                raise SarvamAPIError("Sarvam localized email summarization failed") from exc
-            return _summary_fallback(sender, subject)
+                return await self._localized_summary_fallback(
+                    source_sender, source_subject, source_body_clean, language_key, http_client
+                )
+            return _summary_fallback(source_sender, source_subject, source_body_clean)
 
         if language_key != "en-in":
             return await self._localized_summary_fallback(
-                sender, subject, language_key, http_client
+                source_sender, source_subject, source_body_clean, language_key, http_client
             )
-        return _summary_fallback(sender, subject)
+        return _summary_fallback(source_sender, source_subject, source_body_clean)
 
     async def _localized_summary_fallback(
         self,
         sender: str,
         subject: str,
+        body_clean: str,
         language_key: str,
         http_client: httpx.AsyncClient,
     ) -> dict[str, str | None]:
-        """Translate a short safe heads-up, then use a native-script fallback."""
-        fallback = fallback_spoken_summary(sender, subject)
+        """Translate a content-specific English email summary with Mayura."""
+        fallback = fallback_spoken_summary(sender, subject, body_clean)
         target_language = _SUMMARY_LANGUAGE_CODES.get(language_key)
-        if target_language is not None:
-            try:
-                translated = await self.translate_text_async(
-                    fallback, target_language, http_client
-                )
-                if translated.strip():
-                    return _summary_result(translated, None, None)
-            except Exception:
-                logger.exception(
-                    "Sarvam Mayura fallback translation failed language=%s; "
-                    "using locale-native summary fallback",
-                    language_key,
-                )
-
-        localized = _LOCALIZED_SUMMARY_FALLBACKS.get(language_key)
-        if localized:
-            return _summary_result(localized, None, None)
-        return _summary_fallback(sender, subject)
+        if target_language is None:
+            raise SarvamAPIError("No Mayura locale is configured for the requested summary")
+        try:
+            translated = prepare_spoken_summary(
+                await self.translate_text_async(fallback, target_language, http_client)
+            )
+            if translated:
+                return _summary_result(translated, None, None)
+            raise SarvamAPIError("Sarvam returned no translated fallback summary")
+        except Exception as exc:
+            logger.exception(
+                "Sarvam Mayura fallback translation failed language=%s",
+                language_key,
+            )
+            raise SarvamAPIError(
+                "Could not translate the content-specific email summary"
+            ) from exc
 
     async def translate_text_async(
         self,
@@ -759,6 +770,15 @@ def _completion_content(response: Any) -> str:
     return _text_content(_optional_field(response, "output_text"))
 
 
+def _message_content(response: Any) -> str:
+    """Extract the provider's primary message content for empty-response diagnostics."""
+    choices = _optional_field(response, "choices")
+    if not choices:
+        return ""
+    message = _optional_field(choices[0], "message")
+    return _text_content(_optional_field(message, "content"))
+
+
 def _optional_field(value: Any, name: str) -> Any:
     """Read an optional response field from either a mapping or SDK model."""
     if isinstance(value, Mapping):
@@ -788,7 +808,7 @@ def _log_empty_summary_response(response: Any, payload: Any, attempt: int) -> No
     choice = choices[0] if choices else None
     message = _optional_field(choice, "message")
     logger.warning(
-        "Sarvam 105B returned no parsed summary attempt=%d status=%s "
+        "Sarvam 105B returned empty or unusable summary response attempt=%d status=%s "
         "choices[0].message=%r content=%r reasoning_content=%r finish_reason=%r",
         attempt,
         _optional_field(response, "status_code"),
@@ -937,9 +957,15 @@ def _crisp_text(text: str, max_chars: int = 250) -> str:
     return concise
 
 
-def _summary_fallback(sender: str, subject: str) -> dict[str, str | None]:
-    """Build a short spoken heads-up without ever using the raw email body."""
-    return _summary_result(fallback_spoken_summary(sender, subject), None, None)
+def _summary_fallback(
+    sender: str,
+    subject: str,
+    body_clean: str,
+) -> dict[str, str | None]:
+    """Build a concise spoken fallback from the actual email content."""
+    return _summary_result(
+        fallback_spoken_summary(sender, subject, body_clean), None, None
+    )
 
 
 def _summary_result(
@@ -957,15 +983,33 @@ def _summary_result(
     }
 
 
-def fallback_spoken_summary(sender: str, subject: str) -> str:
-    """Build a concise sender/subject heads-up without using email body text."""
+def fallback_spoken_summary(sender: str, subject: str, body_clean: str = "") -> str:
+    """Build an extractive summary from the sender, subject, and body gist."""
     readable_sender = sender.split("<", 1)[0].strip().strip('"')
     if "@" in readable_sender and "<" not in sender:
         readable_sender = readable_sender.rsplit("@", 1)[0]
     readable_sender = readable_sender.replace(".", " ").replace("_", " ")
-    readable_sender = readable_sender or "Someone"
-    readable_subject = subject.strip() or "a new message"
-    return _crisp_text(f"{readable_sender} sent an email about {readable_subject}.")
+    readable_sender = _crisp_text(readable_sender, max_chars=50)
+    readable_subject = _crisp_text(subject, max_chars=45).rstrip(".!?।॥")
+    body_gist = _crisp_text(body_clean, max_chars=120)
+
+    if readable_sender and readable_subject and body_gist:
+        fallback = f"{readable_sender} sent an email about {readable_subject}: {body_gist}"
+    elif readable_sender and body_gist:
+        fallback = f"{readable_sender} sent an email: {body_gist}"
+    elif readable_subject and body_gist:
+        fallback = f"The email about {readable_subject} says: {body_gist}"
+    elif readable_sender and readable_subject:
+        fallback = f"{readable_sender} sent an email about {readable_subject}."
+    elif body_gist:
+        fallback = body_gist
+    elif readable_subject:
+        fallback = f"The email is about {readable_subject}."
+    elif readable_sender:
+        fallback = f"Email from {readable_sender}."
+    else:
+        raise ValueError("Cannot summarize an email with no sender, subject, or body")
+    return _crisp_text(fallback)
 
 
 def prepare_spoken_summary(text: str) -> str:

@@ -164,7 +164,7 @@ async def _classify_and_summarize(
     )
     spoken_summary = (
         prepare_spoken_summary(str(summary_result.get("spoken_summary") or ""))
-        or fallback_spoken_summary(sender, subject)
+        or fallback_spoken_summary(sender, subject, summary_input)
     )
     return EmailRecord(
         id=email_id,

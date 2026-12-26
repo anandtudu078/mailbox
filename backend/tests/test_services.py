@@ -88,8 +88,8 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         "confidence": 0.0,
     }
     assert sarvam.summarize_email_105b("sender", "subject", "First sentence. Second sentence.") == {
-        "summary": "sender sent an email about subject.",
-        "spoken_summary": "sender sent an email about subject.",
+        "summary": "sender sent an email about subject: First sentence. Second sentence.",
+        "spoken_summary": "sender sent an email about subject: First sentence. Second sentence.",
         "action_item": None,
         "deadline": None,
     }
@@ -314,8 +314,8 @@ def test_empty_model_summary_falls_back_to_sender_and_subject() -> None:
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
 
     assert sarvam.summarize_email_105b("Alex", "Invoice review", "A very long raw body") == {
-        "summary": "Alex sent an email about Invoice review.",
-        "spoken_summary": "Alex sent an email about Invoice review.",
+        "summary": "Alex sent an email about Invoice review: A very long raw body",
+        "spoken_summary": "Alex sent an email about Invoice review: A very long raw body",
         "action_item": None,
         "deadline": None,
     }
@@ -424,7 +424,9 @@ def test_sarvam_never_uses_legacy_summary_field_as_tts_source() -> None:
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
     result = sarvam.summarize_email_105b("Alex", "Invoice review", "complete raw body")
 
-    assert result["spoken_summary"] == "Alex sent an email about Invoice review."
+    assert result["spoken_summary"] == (
+        "Alex sent an email about Invoice review: complete raw body"
+    )
     assert "complete legacy raw email body" not in result["spoken_summary"]
 
 
@@ -735,20 +737,19 @@ def test_async_summary_retries_empty_content_and_parses_prefixed_fenced_json(
     assert len(calls) == 2
     assert all(call["max_tokens"] >= 512 for call in calls)
     assert "status=200" in caplog.text
+    assert "choices[0].message=" in caplog.text
+    assert "content=None" in caplog.text
+    assert "provider diagnostic detail" in caplog.text
     assert "reasoning_content" in caplog.text
     assert "finish_reason" in caplog.text
 
 
 @pytest.mark.parametrize(
-    ("translated_fallback", "expected_summary"),
-    [
-        ("भर्ती टीम ने पुष्टि मांगी है।", "भर्ती टीम ने पुष्टि मांगी है।"),
-        ("", "एक नया ईमेल आया है। समय मिले तो इसे देख लें।"),
-    ],
+    ("translated_fallback",),
+    [("भर्ती टीम ने पुष्टि मांगी है।",)],
 )
 def test_async_summary_returns_localized_fallback_after_two_empty_responses(
     translated_fallback: str,
-    expected_summary: str,
 ) -> None:
     calls: list[tuple[str, dict[str, object]]] = []
 
@@ -786,16 +787,24 @@ def test_async_summary_returns_localized_fallback_after_two_empty_responses(
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace())
     result = asyncio.run(
         sarvam.summarize_email_105b_async(
-            "Recruiter", "Interview", "पूरा ईमेल", "hi-IN", "URGENT", FakeHTTPPool()
+            "", "", "अनुवादित पूरा ईमेल", "hi-IN", "URGENT", FakeHTTPPool(),
+            fallback_sender="Recruiter",
+            fallback_subject="Interview",
+            fallback_body_clean="Please confirm the interview time today.",
         )
     )
 
-    assert result["spoken_summary"] == expected_summary
-    assert result["summary"] == expected_summary
+    assert result["spoken_summary"] == translated_fallback
+    assert result["summary"] == translated_fallback
     assert result["action_item"] is None
     assert result["deadline"] is None
     assert len([url for url, _ in calls if url.endswith("/completions")]) == 2
     assert len([url for url, _ in calls if url.endswith("/text/translate")]) == 1
+    translation_request = next(payload for url, payload in calls if url.endswith("/text/translate"))
+    assert translation_request["input"] == (
+        "Recruiter sent an email about Interview: Please confirm the interview time today."
+    )
+    assert translation_request["target_language_code"] == "hi-IN"
     assert all(payload["max_tokens"] >= 512 for _, payload in calls if "max_tokens" in payload)
 
 
@@ -817,10 +826,13 @@ def test_sync_summary_returns_locale_native_fallback_after_empty_responses() -> 
                 ]
             )
 
+    translation_requests: list[dict[str, object]] = []
+
     class FakeText:
         @staticmethod
-        def translate(**_kwargs: object) -> None:
-            raise RuntimeError("Mayura unavailable")
+        def translate(**kwargs: object) -> SimpleNamespace:
+            translation_requests.append(kwargs)
+            return SimpleNamespace(translated_text="भर्ती टीम ने समय की पुष्टि मांगी है।")
 
     sarvam = SarvamClient(
         api_key="test-key",
@@ -831,9 +843,48 @@ def test_sync_summary_returns_locale_native_fallback_after_empty_responses() -> 
     )
     result = sarvam.summarize_email_105b("Recruiter", "Interview", "पूरा ईमेल", "hi-IN")
 
-    assert result["spoken_summary"] == "एक नया ईमेल आया है। समय मिले तो इसे देख लें।"
+    assert result["spoken_summary"] == "भर्ती टीम ने समय की पुष्टि मांगी है।"
     assert len(calls) == 2
     assert all(call["max_tokens"] >= 512 for call in calls)
+    assert translation_requests[0]["input"] == "Recruiter sent an email about Interview: पूरा ईमेल"
+    assert translation_requests[0]["target_language_code"] == "hi-IN"
+
+
+def test_sync_summary_translates_email_gist_when_105b_request_fails() -> None:
+    translation_requests: list[dict[str, object]] = []
+
+    class FakeCompletions:
+        def __call__(self, **_kwargs: object) -> None:
+            raise RuntimeError("105B unavailable")
+
+    class FakeText:
+        @staticmethod
+        def translate(**kwargs: object) -> SimpleNamespace:
+            translation_requests.append(kwargs)
+            return SimpleNamespace(
+                translated_text="Google ने खाते की जानकारी साझा होने की सूचना दी है।"
+            )
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            text=FakeText(),
+        ),
+    )
+    result = sarvam.summarize_email_105b(
+        "", "", "अनुवादित पूरा ईमेल", "hi-IN",
+        fallback_sender="Google",
+        fallback_subject="Account activity",
+        fallback_body_clean="You shared some Google Account data with wan.video.",
+    )
+
+    assert result["spoken_summary"] == "Google ने खाते की जानकारी साझा होने की सूचना दी है।"
+    assert translation_requests[0]["input"] == (
+        "Google sent an email about Account activity: "
+        "You shared some Google Account data with wan.video."
+    )
+    assert translation_requests[0]["target_language_code"] == "hi-IN"
 
 
 def test_localized_briefing_translates_full_email_before_summary_and_caches_by_version_and_locale(
@@ -873,8 +924,24 @@ def test_localized_briefing_translates_full_email_before_summary_and_caches_by_v
             translated_content: str,
             language: str,
             priority: str,
+            *,
+            fallback_sender: str | None = None,
+            fallback_subject: str | None = None,
+            fallback_body_clean: str | None = None,
         ) -> dict[str, str | None]:
-            operations.append(("summarize", sender, subject, translated_content, language, priority))
+            operations.append(
+                (
+                    "summarize",
+                    sender,
+                    subject,
+                    translated_content,
+                    language,
+                    priority,
+                    fallback_sender or "",
+                    fallback_subject or "",
+                    fallback_body_clean or "",
+                )
+            )
             return {
                 "spoken_summary": f"Localized summary in {language}.",
                 "action_item": "Confirm today",
@@ -901,11 +968,15 @@ def test_localized_briefing_translates_full_email_before_summary_and_caches_by_v
         f"Translated mr-IN: {operations[0][1]}",
         "mr-IN",
         "URGENT",
+        "Recruiter",
+        "Interview confirmation",
+        "The full body starts here.\n\n"
+        "Prism-extracted attachment text:\nDeadline details are in the attachment.",
     )
     assert [operation[0] for operation in operations].count("translate") == 2
-    assert document["spoken_summaries"]["v5_translate_then_summary:mr-IN"] == marathi["spoken_summary"]
-    assert document["spoken_summaries"]["v5_translate_then_summary:hi-IN"] == hindi["spoken_summary"]
-    assert document["summary_version"] == "v5_translate_then_summary"
+    assert document["spoken_summaries"]["v6_real_summary_fallback:mr-IN"] == marathi["spoken_summary"]
+    assert document["spoken_summaries"]["v6_real_summary_fallback:hi-IN"] == hindi["spoken_summary"]
+    assert document["summary_version"] == "v6_real_summary_fallback"
     assert document["spoken_summary"] == english["spoken_summary"]
 
 
@@ -943,8 +1014,15 @@ def test_localized_briefing_falls_back_to_direct_105b_when_mayura_fails(
             body: str,
             language: str,
             priority: str,
+            *,
+            fallback_sender: str | None = None,
+            fallback_subject: str | None = None,
+            fallback_body_clean: str | None = None,
         ) -> dict[str, str | None]:
             calls.append((sender, subject, body, language, priority))
+            assert fallback_sender == "Placement Office"
+            assert fallback_subject == "Submit the form tonight"
+            assert fallback_body_clean == "The placement form is due tonight at 11:59 PM."
             return {
                 "spoken_summary": "प्लेसमेंट ऑफिस ने आज रात फॉर्म जमा करने को कहा है।",
                 "action_item": "फॉर्म जमा करें",
