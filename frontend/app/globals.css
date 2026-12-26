@@ -2095,6 +2095,173 @@ button {
   50% { opacity: 1; transform: scale(1.08); }
 }
 
+.courier-aura-stage.is-holiday {
+  width: min(8rem, 100%);
+  height: 7rem;
+}
+
+.courier-aura-stage.is-holiday > .voice-orb {
+  margin-right: 0;
+}
+
+.mailbox-shell[data-theme="holiday"] .holiday-courier {
+  display: none;
+}
+
+.courier-route {
+  position: relative;
+  z-index: 1;
+  height: 6.25rem;
+  margin: -1rem 0 1.4rem;
+  overflow: hidden;
+  border: 1px solid rgb(244 212 151 / 12%);
+  border-radius: 1.15rem;
+  background:
+    radial-gradient(ellipse at 86% 60%, rgb(255 194 91 / 10%), transparent 20rem),
+    linear-gradient(180deg, rgb(255 255 255 / 2%), rgb(255 255 255 / 1%));
+  box-shadow: inset 0 1px rgb(255 255 255 / 3%), 0 12px 30px rgb(0 0 0 / 10%);
+  pointer-events: none;
+}
+
+.courier-route-rail {
+  position: absolute;
+  right: 2.5%;
+  bottom: 1.05rem;
+  left: 2.5%;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, rgb(238 199 128 / 15%) 8%, rgb(238 199 128 / 34%) 86%, rgb(255 204 112 / 72%));
+  box-shadow: 0 0 12px rgb(255 198 101 / 17%);
+}
+
+.courier-pending-envelope {
+  position: absolute;
+  z-index: 1;
+  bottom: 1.05rem;
+  width: 1.8rem;
+  height: 1.35rem;
+  filter: drop-shadow(0 0 8px rgb(255 201 103 / 74%));
+  transform: translateX(-50%);
+  animation: courier-pending-glow 1.2s ease-in-out infinite alternate;
+}
+
+.courier-pending-envelope svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.courier-walker {
+  position: absolute;
+  z-index: 2;
+  bottom: 0.28rem;
+  width: 3.8rem;
+  height: 5.35rem;
+  filter: drop-shadow(0 5px 6px rgb(0 0 0 / 25%));
+  transform: translateX(-50%);
+  transition: left 720ms cubic-bezier(0.22, 0.8, 0.25, 1);
+}
+
+.courier-walker svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.courier-walker[data-phase="to-pickup"],
+.courier-walker[data-phase="to-dock"] {
+  animation: courier-walk-bob 280ms ease-in-out infinite alternate;
+}
+
+.courier-walker[data-phase="collecting"] {
+  animation: courier-scoop 380ms ease-out both;
+}
+
+.courier-walker[data-phase="idle"] {
+  animation: courier-walker-idle 4.8s ease-in-out infinite;
+}
+
+.courier-carried-envelope {
+  filter: drop-shadow(0 0 5px rgb(255 215 136 / 65%));
+  animation: courier-envelope-carry 320ms ease-out both;
+}
+
+.courier-dock {
+  position: absolute;
+  z-index: 3;
+  right: 1.4%;
+  bottom: 0.38rem;
+  width: 4.1rem;
+  height: 3.85rem;
+  filter: drop-shadow(0 0 8px rgb(255 191 93 / 20%));
+  transform-origin: 50% 85%;
+}
+
+.courier-dock svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.courier-dock.is-storing {
+  animation: courier-dock-store 420ms ease-out both;
+}
+
+.courier-dock .courier-unread-badge {
+  top: -0.05rem;
+  right: -0.05rem;
+  min-width: 1.2rem;
+  height: 1.2rem;
+}
+
+.courier-drop-layer {
+  z-index: 5;
+}
+
+.courier-drop-envelope {
+  animation: courier-envelope-to-rail 900ms cubic-bezier(0.28, 0.65, 0.32, 1) both;
+}
+
+@keyframes courier-envelope-to-rail {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(-13deg) scale(0.72); }
+  12% { opacity: 1; }
+  48% { opacity: 1; transform: translate3d(var(--drop-arc-x), var(--drop-arc-y), 0) rotate(7deg) scale(1); }
+  78% { opacity: 1; transform: translate3d(var(--drop-settle-x), var(--drop-settle-y), 0) rotate(-5deg) scale(0.92); }
+  100% { opacity: 1; transform: translate3d(var(--drop-delta-x), var(--drop-delta-y), 0) rotate(0) scale(0.92); }
+}
+
+@keyframes courier-pending-glow {
+  from { filter: drop-shadow(0 0 5px rgb(255 201 103 / 43%)); }
+  to { filter: drop-shadow(0 0 11px rgb(255 218 143 / 90%)); }
+}
+
+@keyframes courier-walk-bob {
+  from { transform: translate(-50%, 0) rotate(-1deg); }
+  to { transform: translate(-50%, -2px) rotate(1deg); }
+}
+
+@keyframes courier-walker-idle {
+  0%, 100% { transform: translate(-50%, 0) rotate(0); }
+  50% { transform: translate(-50%, -2px) rotate(-0.7deg); }
+}
+
+@keyframes courier-scoop {
+  0%, 100% { transform: translateX(-50%) scale(1); }
+  45% { transform: translateX(-50%) translateY(3px) scale(1.08, .9); }
+}
+
+@keyframes courier-envelope-carry {
+  from { opacity: 0; transform: translateY(6px) rotate(-12deg) scale(.6); }
+  to { opacity: 1; transform: translateY(0) rotate(0) scale(1); }
+}
+
+@keyframes courier-dock-store {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.1, .9); filter: drop-shadow(0 0 16px rgb(255 201 103 / 82%)); }
+}
+
 @media (max-width: 760px) {
   .mailbox-shell[data-theme="holiday"] .hero-panel {
     flex-direction: column;
@@ -2109,14 +2276,22 @@ button {
 @media (max-width: 640px) {
   .theme-toggle { order: -1; }
   .courier-aura-stage.is-holiday {
-    width: min(22rem, 100%);
-    height: 11.75rem;
+    width: min(8rem, 100%);
+    height: 7rem;
   }
 
-  .holiday-courier {
-    width: min(16rem, calc(100vw - 5.5rem));
-    height: auto;
-    aspect-ratio: 10 / 7;
+  .courier-route {
+    height: 5.7rem;
+  }
+
+  .courier-walker {
+    width: 3.25rem;
+    height: 4.7rem;
+  }
+
+  .courier-dock {
+    width: 3.55rem;
+    height: 3.4rem;
   }
 }
 
@@ -2131,6 +2306,9 @@ button {
   .mailbox-shell[data-theme="holiday"] .courier-hat-tail,
   .mailbox-shell[data-theme="holiday"] .courier-head,
   .mailbox-shell[data-theme="holiday"] .courier-wave-arm,
+  .courier-pending-envelope,
+  .courier-walker,
+  .courier-dock,
   .courier-drop-envelope,
   .courier-sack-ripple,
   .mailbox-shell .queue-card.is-courier-landing {

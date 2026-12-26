@@ -64,6 +64,19 @@ interface CourierDropFlight {
   settleY: number;
   deltaX: number;
   deltaY: number;
+  landingX: number;
+}
+
+interface CourierPickup {
+  emailId: string;
+  x: number;
+}
+
+interface CourierWalker {
+  emailId: string;
+  x: number;
+  targetX: number;
+  phase: "idle" | "dispatch" | "to-pickup" | "collecting" | "to-dock" | "depositing";
 }
 
 const TRANSLATION_LANGUAGES = [
@@ -176,6 +189,8 @@ export default function InboxPage() {
   const [inboxZero, setInboxZero] = useState(false);
   const [courierDropQueue, setCourierDropQueue] = useState<string[]>([]);
   const [courierDropFlight, setCourierDropFlight] = useState<CourierDropFlight | null>(null);
+  const [courierPendingPickups, setCourierPendingPickups] = useState<CourierPickup[]>([]);
+  const [courierWalker, setCourierWalker] = useState<CourierWalker | null>(null);
   const [courierHiddenEmailIds, setCourierHiddenEmailIds] = useState<string[]>([]);
   const [courierCatching, setCourierCatching] = useState(false);
   const [courierLandingCount, setCourierLandingCount] = useState(0);
@@ -259,7 +274,7 @@ export default function InboxPage() {
     [emails],
   );
   const briefingDurationSeconds = readyBriefingEmails.length * 12;
-  const courierUnreadCount = inboxZero ? 0 : readyBriefingEmails.filter((email) =>
+  const courierUnreadCount = inboxZero ? 0 : emails.filter((email) =>
     !briefingClearedIds.includes(email.id) && !courierHiddenEmailIds.includes(email.id),
   ).length;
   const readingWordCount = readyBriefingEmails.reduce((wordCount, email) => {
@@ -507,8 +522,11 @@ export default function InboxPage() {
       courierQueuedIdsRef.current.clear();
       setCourierDropQueue([]);
       setCourierDropFlight(null);
+      setCourierPendingPickups([]);
+      setCourierWalker(null);
       setCourierHiddenEmailIds([]);
       setCourierCatching(false);
+      setCourierLandingCount(0);
       setCourierLandedEmailId(null);
       knownEmailIdsRef.current = new Set();
       setPrivacyToast(result.deleted_count > 0
@@ -550,57 +568,111 @@ export default function InboxPage() {
 
   const activeCourierDropId = courierDropQueue[0] ?? null;
   useEffect(() => {
-    if (!activeCourierDropId) {
-      if (courierDropFlight) setCourierDropFlight(null);
-      return;
-    }
-
     if (theme !== "holiday" || reducedMotion) {
       courierQueuedIdsRef.current.clear();
       setCourierDropQueue([]);
-      setCourierHiddenEmailIds([]);
       setCourierDropFlight(null);
+      setCourierPendingPickups([]);
+      setCourierWalker(null);
+      setCourierHiddenEmailIds([]);
       setCourierCatching(false);
       return;
     }
 
-    if (courierDropFlight?.emailId !== activeCourierDropId) {
-      const bounds = holidayCourierRef.current?.getBoundingClientRect();
-      const sackX = bounds ? bounds.left + bounds.width * 0.76 : window.innerWidth * 0.66;
-      const sackY = bounds ? bounds.top + bounds.height * 0.76 : 230;
-      const startX = window.innerWidth * (0.12 + Math.random() * 0.76);
-      const startY = -48;
-      const deltaX = sackX - 18 - startX;
-      const deltaY = sackY - 12 - startY;
-      setCourierDropFlight({
-        emailId: activeCourierDropId,
-        startX,
-        startY,
-        arcX: deltaX * 0.48 + (Math.random() - 0.5) * 54,
-        arcY: deltaY * 0.47 - Math.min(92, window.innerHeight * 0.09),
-        settleX: deltaX * 0.88,
-        settleY: deltaY * 0.82,
-        deltaX,
-        deltaY,
-      });
+    if (!activeCourierDropId || courierDropFlight || courierPendingPickups.length >= 4) return;
+
+    const bounds = holidayCourierRef.current?.getBoundingClientRect();
+    const landingX = 8 + Math.random() * 67;
+    const targetX = bounds ? bounds.left + bounds.width * landingX / 100 : window.innerWidth * landingX / 100;
+    const targetY = bounds ? bounds.bottom - 43 : window.innerHeight * 0.74;
+    const startX = window.innerWidth * (0.06 + Math.random() * 0.88);
+    const startY = -48;
+    const deltaX = targetX - startX;
+    const deltaY = targetY - startY;
+    setCourierDropFlight({
+      emailId: activeCourierDropId,
+      startX,
+      startY,
+      arcX: deltaX * 0.48 + (Math.random() - 0.5) * 54,
+      arcY: deltaY * 0.47 - Math.min(92, window.innerHeight * 0.09),
+      settleX: deltaX * 0.88,
+      settleY: deltaY * 0.82,
+      deltaX,
+      deltaY,
+      landingX,
+    });
+    setCourierDropQueue((current) => current[0] === activeCourierDropId
+      ? current.slice(1)
+      : current.filter((emailId) => emailId !== activeCourierDropId));
+  }, [activeCourierDropId, courierDropFlight, courierPendingPickups.length, reducedMotion, theme]);
+
+  useEffect(() => {
+    if (!courierDropFlight) return;
+    const flight = courierDropFlight;
+    const timeout = window.setTimeout(() => {
+      setCourierPendingPickups((current) => [...current, { emailId: flight.emailId, x: flight.landingX }]);
+      setCourierDropFlight(null);
+    }, 900);
+    return () => window.clearTimeout(timeout);
+  }, [courierDropFlight]);
+
+  useEffect(() => {
+    if (theme !== "holiday" || reducedMotion) return;
+    const nextPickup = courierPendingPickups[0];
+    if (!courierWalker || courierWalker.phase === "idle") {
+      if (nextPickup) {
+        setCourierWalker({
+          emailId: nextPickup.emailId,
+          x: courierWalker?.x ?? 93,
+          targetX: nextPickup.x,
+          phase: "dispatch",
+        });
+      }
       return;
     }
 
-    const timeout = window.setTimeout(() => {
-      const landedEmailId = activeCourierDropId;
-      courierQueuedIdsRef.current.delete(landedEmailId);
-      setCourierDropQueue((current) => current[0] === landedEmailId
-        ? current.slice(1)
-        : current.filter((emailId) => emailId !== landedEmailId));
-      setCourierHiddenEmailIds((current) => current.filter((emailId) => emailId !== landedEmailId));
-      setCourierDropFlight(null);
-      setCourierLandedEmailId(landedEmailId);
-      setCourierLandingCount((count) => count + 1);
-      setCourierCatching(true);
-      playInterfaceChime("arrival");
-    }, 800);
+    let timeout: number;
+    if (courierWalker.phase === "dispatch") {
+      timeout = window.setTimeout(() => {
+        setCourierWalker((current) => current?.emailId === courierWalker.emailId
+          ? { ...current, x: current.targetX, phase: "to-pickup" }
+          : current);
+      }, 50);
+    } else if (courierWalker.phase === "to-pickup") {
+      timeout = window.setTimeout(() => {
+        setCourierWalker((current) => current?.emailId === courierWalker.emailId
+          ? { ...current, phase: "collecting" }
+          : current);
+        setCourierCatching(true);
+      }, 740);
+    } else if (courierWalker.phase === "collecting") {
+      timeout = window.setTimeout(() => {
+        setCourierWalker((current) => current?.emailId === courierWalker.emailId
+          ? { ...current, x: 93, phase: "to-dock" }
+          : current);
+        setCourierCatching(false);
+      }, 380);
+    } else if (courierWalker.phase === "to-dock") {
+      timeout = window.setTimeout(() => {
+        setCourierWalker((current) => current?.emailId === courierWalker.emailId
+          ? { ...current, phase: "depositing" }
+          : current);
+      }, 740);
+    } else {
+      timeout = window.setTimeout(() => {
+        const depositedEmailId = courierWalker.emailId;
+        courierQueuedIdsRef.current.delete(depositedEmailId);
+        setCourierPendingPickups((current) => current.filter((pickup) => pickup.emailId !== depositedEmailId));
+        setCourierHiddenEmailIds((current) => current.filter((emailId) => emailId !== depositedEmailId));
+        setCourierLandedEmailId(depositedEmailId);
+        setCourierLandingCount((count) => count + 1);
+        setCourierCatching(true);
+        playInterfaceChime("arrival");
+        setCourierWalker({ emailId: "", x: 93, targetX: 93, phase: "idle" });
+      }, 320);
+    }
     return () => window.clearTimeout(timeout);
-  }, [activeCourierDropId, courierDropFlight?.emailId, playInterfaceChime, reducedMotion, theme]);
+  }, [courierPendingPickups, courierWalker, playInterfaceChime, reducedMotion, theme]);
 
   useEffect(() => {
     if (!courierCatching) return;
@@ -1363,7 +1435,7 @@ export default function InboxPage() {
               data-state={courierState}
             >
               {theme === "holiday" && (
-                <div ref={holidayCourierRef} className="holiday-courier" role="img" aria-label={`Holiday courier sack with ${courierUnreadCount} unread ${courierUnreadCount === 1 ? "email" : "emails"}`}>
+                <div className="holiday-courier" role="img" aria-label={`Holiday courier sack with ${courierUnreadCount} unread ${courierUnreadCount === 1 ? "email" : "emails"}`}>
                   <svg viewBox="0 0 300 210" aria-hidden="true">
                     <defs>
                       <radialGradient id="courier-moon-halo">
@@ -1633,6 +1705,66 @@ export default function InboxPage() {
             </div>
           </div>
         </section>
+
+        {theme === "holiday" && (
+          <div ref={holidayCourierRef} className="courier-route" aria-hidden="true">
+            <div className="courier-route-rail" />
+            {courierPendingPickups
+              .filter((pickup) => !(courierWalker?.emailId === pickup.emailId
+                && ["collecting", "to-dock", "depositing"].includes(courierWalker.phase)))
+              .map((pickup) => (
+                <div className="courier-pending-envelope" key={pickup.emailId} style={{ left: `${pickup.x}%` }}>
+                  <svg viewBox="0 0 36 26" focusable="false">
+                    <rect x="1.5" y="2.5" width="33" height="21" rx="4" fill="#fff4d8" stroke="#d5a653" strokeWidth="1.5" />
+                    <path d="m3 5 15 11L33 5" fill="none" stroke="#bf8d43" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+                  </svg>
+                </div>
+              ))}
+            {courierWalker && (
+              <div
+                className="courier-walker"
+                data-phase={courierWalker.phase}
+                style={{ left: `${courierWalker.x}%` }}
+              >
+                <svg viewBox="0 0 72 92" focusable="false">
+                  <defs>
+                    <radialGradient id="route-lantern-glow">
+                      <stop offset="0%" stopColor="#ffe9a7" stopOpacity=".9" />
+                      <stop offset="100%" stopColor="#ffbd55" stopOpacity="0" />
+                    </radialGradient>
+                  </defs>
+                  <ellipse cx="37" cy="84" rx="23" ry="5" fill="#050a12" opacity=".55" />
+                  <circle cx="53" cy="43" r="20" fill="url(#route-lantern-glow)" />
+                  <path d="M19 48c3-10 10-16 18-16 8 0 14 6 16 15l4 25H13l6-24Z" fill="#17212d" stroke="#d1a96a" strokeWidth="1.5" />
+                  <path d="m17 54-5 20h35l-5-23c-7 7-17 8-25 3Z" fill="#253342" />
+                  <path d="M23 39c0-11 5-18 13-18s13 7 13 17c-7 4-18 4-26 1Z" fill="#182331" stroke="#cfaa71" strokeWidth="1.4" />
+                  <path d="m27 25 9-12 8 13c-5-2-11-2-17-1Z" fill="#a93b3b" stroke="#dc9a66" strokeWidth="1.2" />
+                  <path d="M16 52c-7 5-8 13-4 18l7 2 7-16m15-3c7 2 12 6 15 12" fill="none" stroke="#17212d" strokeWidth="7" strokeLinecap="round" />
+                  <path d="M48 58h11v16H48z" fill="#664529" stroke="#e8bd76" strokeWidth="1.5" />
+                  <path d="M50 58v-4h7v4m-5 5h3v5h-3z" fill="none" stroke="#ffe2a0" strokeWidth="1.5" />
+                  <path d="M23 75 20 83m22-8 3 8" stroke="#34261f" strokeWidth="5" strokeLinecap="round" />
+                  {courierWalker.phase === "to-dock" || courierWalker.phase === "depositing" ? (
+                    <g className="courier-carried-envelope">
+                      <rect x="5" y="46" width="15" height="11" rx="2" fill="#fff4d8" stroke="#d5a653" strokeWidth="1" />
+                      <path d="m6 48 6.5 5 6.5-5" fill="none" stroke="#bf8d43" strokeWidth=".9" />
+                    </g>
+                  ) : null}
+                </svg>
+              </div>
+            )}
+            <div className={`courier-dock ${courierWalker?.phase === "depositing" || (courierCatching && courierWalker?.phase === "idle") ? "is-storing" : ""}`}>
+              <svg viewBox="0 0 64 58" focusable="false">
+                <ellipse cx="32" cy="53" rx="23" ry="4" fill="#050a12" opacity=".45" />
+                <path d="M12 22c3-8 9-11 15-9 5-4 13-3 17 2 6 1 10 6 11 12l3 14c-8 8-36 9-46 1l2-14c-4-1-5-4-2-6Z" fill="#9c6a3d" stroke="#f2d394" strokeWidth="1.7" />
+                <path d="M13 24c10 6 30 7 43 1m-41 4c11 5 27 6 39 1" fill="none" stroke="#f5d894" strokeOpacity=".72" strokeWidth="1.4" />
+                <path d="M21 15c7 4 19 4 26 0m-16-2 2-5 5 5" fill="none" stroke="#eac272" strokeLinecap="round" strokeWidth="2" />
+                <ellipse cx="33" cy="24" rx="14" ry="4" fill="#4c3021" stroke="#f3d291" strokeWidth="1.2" />
+                <path d="m32 31 1.5 3 3.4.5-2.5 2.4.6 3.4-3-1.6-3 1.6.6-3.4-2.5-2.4 3.4-.5Z" fill="#ffe8a8" />
+              </svg>
+              <span className="courier-unread-badge"><span key={courierLandingCount}>{courierUnreadCount > 99 ? "99+" : courierUnreadCount}</span></span>
+            </div>
+          </div>
+        )}
 
         {wakingServer && (
           <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status" aria-live="polite">
