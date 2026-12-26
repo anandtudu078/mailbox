@@ -180,6 +180,12 @@ export default function InboxPage() {
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [flaggedActionId, setFlaggedActionId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<QueueFilter>("ALL");
+  const [dashboardView, setDashboardView] = useState<"inbox" | "briefings" | "drafts">("inbox");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [queueMode, setQueueMode] = useState<"priority" | "unread">("priority");
+  const [languageMode, setLanguageMode] = useState<"en-IN" | "hi-IN" | "hinglish">("en-IN");
+  const [doneEmailIds, setDoneEmailIds] = useState<string[]>([]);
+  const [archivedEmailIds, setArchivedEmailIds] = useState<string[]>([]);
   const [focusMode, setFocusMode] = useState(false);
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -324,6 +330,21 @@ export default function InboxPage() {
       : `Start Briefing · ${readyBriefingEmails.length} ${readyBriefingEmails.length === 1 ? "email" : "emails"} · ~${formatDuration(briefingDurationSeconds)}`;
   const briefingCtaDisabled = readyBriefingEmails.length === 0 || (briefingActive && speechBusy);
   const momentumTotal = briefingQueueIds.length || readyBriefingEmails.length;
+  const unreadCount = emails.filter((email) => !doneEmailIds.includes(email.id)).length;
+  const filteredDashboardEmails = useMemo(() => {
+    const query = searchQuery.trim().toLocaleLowerCase();
+    return emails
+      .filter((email) => activeFilter === "ALL" || email.bucket === activeFilter)
+      .filter((email) => !archivedEmailIds.includes(email.id))
+      .filter((email) => queueMode !== "unread" || !doneEmailIds.includes(email.id))
+      .filter((email) => !query || `${email.sender} ${email.subject} ${email.summary}`.toLocaleLowerCase().includes(query))
+      .sort((left, right) => BUCKETS.indexOf(left.bucket) - BUCKETS.indexOf(right.bucket)
+        || left.queue_rank - right.queue_rank);
+  }, [activeFilter, archivedEmailIds, doneEmailIds, emails, queueMode, searchQuery]);
+  const draftedEmails = useMemo(
+    () => emails.filter((email) => Boolean(replyDrafts[email.id]) && !archivedEmailIds.includes(email.id)),
+    [archivedEmailIds, emails, replyDrafts],
+  );
 
   const playInterfaceChime = useCallback((kind: "arrival" | "start" | "stop") => {
     if (!soundEnabledRef.current || typeof window === "undefined") return;
@@ -518,6 +539,11 @@ export default function InboxPage() {
       setFlaggedActionId(null);
       setVoiceResult(null);
       setActiveFilter("ALL");
+      setDashboardView("inbox");
+      setSearchQuery("");
+      setQueueMode("priority");
+      setDoneEmailIds([]);
+      setArchivedEmailIds([]);
       setFocusMode(false);
       setClearConfirmationOpen(false);
       courierQueuedIdsRef.current.clear();
@@ -1300,6 +1326,53 @@ export default function InboxPage() {
     }
   }
 
+  function chooseDashboardView(view: "inbox" | "briefings" | "drafts", filter: QueueFilter = "ALL") {
+    setDashboardView(view);
+    setActiveFilter(filter);
+  }
+
+  function archiveEmail(email: EmailRecord) {
+    setArchivedEmailIds((current) => current.includes(email.id) ? current : [...current, email.id]);
+    if (email.id === currentEmailId) {
+      audioRef.current?.pause();
+      setCurrentEmailId(filteredDashboardEmails.find((candidate) => candidate.id !== email.id)?.id ?? null);
+    }
+  }
+
+  function markEmailDone(email: EmailRecord) {
+    setDoneEmailIds((current) => current.includes(email.id) ? current : [...current, email.id]);
+    if (email.id === currentEmailId) {
+      audioRef.current?.pause();
+      const nextEmail = filteredDashboardEmails.find((candidate) => candidate.id !== email.id && !doneEmailIds.includes(candidate.id));
+      setCurrentEmailId(nextEmail?.id ?? null);
+    }
+  }
+
+  function handleLanguageChange(value: "en-IN" | "hi-IN" | "hinglish") {
+    setLanguageMode(value);
+    if (value !== "en-IN" && activeEmail) {
+      setTargetLanguages((current) => ({ ...current, [activeEmail.id]: "hi-IN" }));
+      void translateEmail(activeEmail);
+    }
+  }
+
+  function runAssistantChip(command: "urgent" | "draft" | "next" | "archive") {
+    if (command === "urgent") {
+      const urgentEmail = emails.find((email) => email.bucket === "URGENT" && (!email.status || email.status === "ready"));
+      setDashboardView("inbox");
+      setActiveFilter("URGENT");
+      if (urgentEmail) {
+        setCurrentEmailId(urgentEmail.id);
+        void playEmail(urgentEmail);
+      }
+      return;
+    }
+    if (!activeEmail) return;
+    if (command === "draft") openReplyComposer(activeEmail);
+    else if (command === "next") void runVoiceCommandChip("next");
+    else archiveEmail(activeEmail);
+  }
+
   return (
     <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36" data-theme={theme} data-voice-state={voiceAuraState}>
       <div className="ambient-mesh" aria-hidden="true">
@@ -1335,7 +1408,7 @@ export default function InboxPage() {
           </div>
         </div>
       )}
-      <div className="relative z-10 mx-auto max-w-6xl">
+      <div className="legacy-dashboard relative z-10 mx-auto max-w-6xl">
         <header className="mb-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
             <div className="brand-mark flex h-12 w-12 items-center justify-center rounded-2xl bg-[#176f50] text-xl font-bold text-white shadow-lg shadow-emerald-900/15">
@@ -1633,7 +1706,6 @@ export default function InboxPage() {
                 </div>
               )}
               <div
-                ref={voiceOrbRef}
                 className={`voice-orb ${recording ? "is-listening" : isPlaying ? "is-playing" : ""} ${inboxZero ? "is-inbox-zero" : ""}`}
                 data-state={inboxZero ? "complete" : voiceAuraState}
                 role="img"
@@ -2271,6 +2343,187 @@ export default function InboxPage() {
           Mailbox · Voice-first triage for the messages that matter
         </footer>
       </div>
+      <div className="triage-dashboard">
+        <header className="triage-topbar">
+          <a className="triage-brand" href="#inbox" aria-label="mailbox home">
+            <span className="triage-brand-mark" aria-hidden="true">m</span>
+            <span>mailbox</span>
+          </a>
+          <label className="triage-search">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" strokeWidth="1.7" /><path d="m16 16 4.2 4.2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
+            <input aria-label="Search inbox" onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search messages…" value={searchQuery} />
+          </label>
+          <div className="triage-topbar-actions">
+            <label className="triage-language-select">
+              <span className="sr-only">Playback language</span>
+              <select onChange={(event) => handleLanguageChange(event.target.value as "en-IN" | "hi-IN" | "hinglish")} value={languageMode}>
+                <option value="en-IN">English</option>
+                <option value="hi-IN">हिंदी</option>
+                <option value="hinglish">Hinglish</option>
+              </select>
+            </label>
+            <button
+              aria-label={recording ? "Stop hands-free microphone" : "Start hands-free microphone"}
+              className={`triage-mic-pill ${recording ? "is-listening" : ""}`}
+              disabled={voiceBusy}
+              onClick={() => void recordOrUploadCommand()}
+              type="button"
+            >
+              <span className="triage-mic-dot" />{recording ? "Listening" : "Hands-Free Mic"}
+            </button>
+            <button aria-label="Clear data" className="triage-icon-button" onClick={() => setClearConfirmationOpen((open) => !open)} type="button" title="Clear data">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
+            <button aria-label={`Switch to ${theme === "holiday" ? "Obsidian" : "Holiday"} theme`} className="triage-icon-button triage-theme-button" onClick={() => setTheme(theme === "holiday" ? "obsidian" : "holiday")} type="button" title={`${theme === "holiday" ? "Holiday" : "Obsidian"} theme`}>
+              <span aria-hidden="true">{theme === "holiday" ? "☾" : "✦"}</span>
+            </button>
+          </div>
+        </header>
+
+        {clearConfirmationOpen && (
+          <section className="triage-clear-confirm" aria-label="Confirm inbox deletion">
+            <p>Delete all emails for this session?</p>
+            <button onClick={() => setClearConfirmationOpen(false)} type="button">Cancel</button>
+            <button disabled={clearingInbox} onClick={() => void clearInboxData()} type="button">{clearingInbox ? "Clearing…" : "Clear"}</button>
+          </section>
+        )}
+        {privacyToast && <div className="triage-toast" role="status" aria-live="polite">{privacyToast}</div>}
+        {wakingServer && <div className="triage-notice" role="status">Waking up server… (first load on Render free tier takes ~30–45s)</div>}
+        {forwardingConfirmation && (
+          <section className="triage-forwarding-alert" aria-label="Gmail forwarding confirmation">
+            <div><strong>Gmail forwarding confirmation</strong><span>{forwardingConfirmation.email.subject}</span></div>
+            <div className="triage-forwarding-actions">
+              {forwardingConfirmation.confirmationUrl && <a href={forwardingConfirmation.confirmationUrl} rel="noopener noreferrer" target="_blank">Confirm Forwarding</a>}
+              {forwardingConfirmation.code && <button onClick={() => void copyConfirmationCode()} type="button">{confirmationCodeCopied ? "Copied" : `Copy code ${forwardingConfirmation.code}`}</button>}
+            </div>
+          </section>
+        )}
+
+        <div className="triage-workspace" id="inbox">
+          <aside className="triage-sidebar" aria-label="Inbox navigation">
+            <div className="triage-sidebar-section">
+              <p className="triage-section-label">MAILBOX</p>
+              <button className={`triage-nav-item ${dashboardView === "inbox" && activeFilter === "ALL" ? "is-active" : ""}`} onClick={() => chooseDashboardView("inbox")} type="button"><span className="triage-nav-icon">▤</span><span>All Inbox</span><b>{emails.length}</b></button>
+              <p className="triage-section-label triage-category-label">TRIAGE CATEGORIES</p>
+              {([
+                ["URGENT", "Urgent", "urgent"],
+                ["UNCERTAIN", "Check Manually", "uncertain"],
+                ["FYI", "FYI", "fyi"],
+                ["NOISE", "Noise", "noise"],
+              ] as const).map(([bucket, label, tone]) => (
+                <button className={`triage-nav-item triage-category ${activeFilter === bucket && dashboardView === "inbox" ? "is-active" : ""}`} key={bucket} onClick={() => chooseDashboardView("inbox", bucket)} type="button">
+                  <span className={`triage-category-dot tone-${tone}`} /><span>{label}</span><b>{counts[bucket]}</b>
+                </button>
+              ))}
+              <p className="triage-section-label triage-category-label">YOUR WORKSPACE</p>
+              <button className={`triage-nav-item ${dashboardView === "briefings" ? "is-active" : ""}`} onClick={() => chooseDashboardView("briefings")} type="button"><span className="triage-nav-icon">◖</span><span>Voice Briefings</span></button>
+              <button className={`triage-nav-item ${dashboardView === "drafts" ? "is-active" : ""}`} onClick={() => chooseDashboardView("drafts")} type="button"><span className="triage-nav-icon">✎</span><span>AI Drafts</span><b>{draftedEmails.length}</b></button>
+            </div>
+            <div className="triage-private-card">
+              <div className="triage-private-heading"><span className="triage-private-icon">↗</span><span>PRIVATE INBOUND</span></div>
+              <p className="triage-private-address">{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</p>
+              <button disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy forwarding address"}</button>
+            </div>
+            <div className="triage-live-note"><span className="triage-live-dot" />Live sync <small>Refreshes every 15 seconds</small></div>
+          </aside>
+
+          <section className="triage-center" aria-label="Email triage queue">
+            <div className="triage-center-heading">
+              <div>
+                <p className="triage-eyebrow">{dashboardView === "briefings" ? "LISTEN & CATCH UP" : dashboardView === "drafts" ? "READY TO SEND" : "YOUR PRIORITY QUEUE"}</p>
+                <h1>{dashboardView === "briefings" ? "Voice Briefings" : dashboardView === "drafts" ? "AI Drafts" : activeFilter === "ALL" ? "Inbox" : activeFilter === "UNCERTAIN" ? "Check Manually" : activeFilter === "URGENT" ? "Urgent" : activeFilter}</h1>
+              </div>
+              <button className="triage-refresh-button" disabled={queueLoading || !sessionId} onClick={() => void refreshQueue().catch((refreshError: unknown) => setError(String(refreshError)))} type="button">{queueLoading ? "Refreshing…" : "↻ Refresh"}</button>
+            </div>
+            {error && <div className="triage-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")} type="button">×</button></div>}
+
+            {dashboardView === "briefings" ? (
+              <div className="triage-briefing-panel">
+                <div className="triage-briefing-copy"><span className="triage-briefing-icon">▶</span><div><strong>Your morning briefing</strong><p>{readyBriefingEmails.length} ready emails · about {formatDuration(briefingDurationSeconds)}</p></div></div>
+                <button className="triage-primary-button" disabled={briefingCtaDisabled} onClick={handleBriefingAction} type="button">{briefingCtaLabel}</button>
+                {briefingNextEmail && <p className="triage-up-next">Up next · {briefingNextEmail.subject}</p>}
+              </div>
+            ) : dashboardView === "drafts" ? (
+              <div className="triage-email-list">
+                {draftedEmails.length ? draftedEmails.map((email) => (
+                  <article className="triage-draft-card" key={email.id}>
+                    <span className="triage-prism-badge">AI DRAFT</span><strong>{replyDrafts[email.id].subject}</strong><p>{email.sender} · Reply to {email.subject}</p><div>{replyDrafts[email.id].body}</div><button onClick={() => void copyDraftReply(email)} type="button">{replyCopiedEmailId === email.id ? "Copied" : "Copy reply"}</button>
+                  </article>
+                )) : <div className="triage-empty-state"><span>✎</span><strong>No drafts yet</strong><p>Open an email and choose Reply / Draft to start a voice-first reply.</p></div>}
+              </div>
+            ) : (
+              <>
+                <div className="triage-queue-toolbar">
+                  <div className="triage-view-toggle" role="group" aria-label="Queue view">
+                    <button className={queueMode === "priority" ? "is-active" : ""} onClick={() => setQueueMode("priority")} type="button">Priority Flow</button>
+                    <button className={queueMode === "unread" ? "is-active" : ""} onClick={() => setQueueMode("unread")} type="button">Unread <span>{unreadCount}</span></button>
+                  </div>
+                  <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
+                </div>
+                <div className="triage-queue-meta"><span>{filteredDashboardEmails.length} messages</span><span>Sorted by priority</span></div>
+                {queueLoading && emails.length === 0 ? <div className="triage-empty-state"><span className="triage-loading-dot" /><strong>Connecting to your inbox…</strong><p>Your private queue will appear here.</p></div>
+                  : filteredDashboardEmails.length ? (
+                    <div className="triage-email-list">
+                      {filteredDashboardEmails.map((email, index) => {
+                        const translated = languageMode !== "en-IN" ? translations[email.id] : undefined;
+                        const done = doneEmailIds.includes(email.id);
+                        return (
+                          <article
+                            aria-current={email.id === currentEmailId ? "true" : undefined}
+                            className={`triage-email-card ${email.id === currentEmailId ? "is-active" : ""} ${done ? "is-done" : ""}`}
+                            key={email.id}
+                            ref={(element) => { emailCardRefs.current[email.id] = element; }}
+                          >
+                            <div className="triage-card-main">
+                              <div className="triage-card-topline">
+                                <span className={`triage-bucket-pill tone-${email.bucket.toLowerCase()}`}>{email.bucket === "UNCERTAIN" ? "Check manually" : email.bucket}</span>
+                                {email.status === "processing" && <span className="triage-status-processing">Summarizing…</span>}
+                                {email.status === "failed" && <span className="triage-status-failed">Processing failed</span>}
+                                {email.flagged && <span className="triage-flagged">★ Flagged</span>}
+                                <time>{email.received_at ? email.received_at.slice(0, 16).replace("T", " ") : "Recently received"}</time>
+                              </div>
+                              <button className="triage-email-heading" onClick={() => { if (email.id !== currentEmailId) audioRef.current?.pause(); setCurrentEmailId(email.id); }} type="button">{email.subject}</button>
+                              <p className="triage-email-sender">{email.sender}</p>
+                              <p className="triage-email-summary">{translated?.summary ?? email.summary}</p>
+                              {translated && <p className="triage-translated-label">Translated · {TRANSLATION_LANGUAGES.find((item) => item.code === translated.target_language_code)?.label ?? "Hindi"}</p>}
+                              <div className="triage-card-footer"><span className="triage-prism-badge">PRISM <b>{Math.round(email.confidence * 100)}%</b></span>{email.action_item && <span className="triage-action-preview">Action · {translated?.action_item ?? email.action_item}</span>}{email.deadline && <span className="triage-deadline">Due · {email.deadline}</span>}</div>
+                            </div>
+                            <div className="triage-card-actions">
+                              <button className="triage-listen-button" disabled={email.status === "processing" || email.status === "failed"} onClick={() => email.id === currentEmailId ? togglePlayback() : void playEmail(email)} type="button">{email.id === currentEmailId && isPlaying ? "Ⅱ Pause" : "▶ Listen Brief"}</button>
+                              <button onClick={() => openReplyComposer(email)} disabled={email.status === "processing" || email.status === "failed"} type="button">Reply / Draft</button>
+                              <button onClick={() => done ? setDoneEmailIds((current) => current.filter((id) => id !== email.id)) : markEmailDone(email)} type="button">{done ? "Undo done" : "Mark Done"}</button>
+                              <button onClick={() => archiveEmail(email)} type="button">Archive</button>
+                              {languageMode !== "en-IN" && <button onClick={() => { setTargetLanguages((current) => ({ ...current, [email.id]: "hi-IN" })); void translateEmail(email); }} type="button">Translate</button>}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  ) : <div className="triage-empty-state"><span>✦</span><strong>{searchQuery ? "No matching emails" : "Your inbox is clear"}</strong><p>{searchQuery ? "Try a different sender, subject, or keyword." : "Forward an email to your private address and it will appear here, ready to triage."}</p></div>}
+              </>
+            )}
+          </section>
+
+          <aside className="triage-assistant" aria-label="Hands-free voice assistant">
+            <div className="triage-assistant-heading"><div><p className="triage-eyebrow">MAILBOX VOICE</p><h2>Hands-free assistant</h2></div><span className={`triage-turn-state state-${turnTakingState.toLowerCase()}`}><i />{turnTakingState}</span></div>
+            <div className="triage-aura-wrap">
+              <div ref={voiceOrbRef} className={`voice-orb triage-aura ${recording ? "is-listening" : isPlaying ? "is-playing" : ""} ${inboxZero ? "is-inbox-zero" : ""}`} data-state={inboxZero ? "complete" : voiceAuraState} role="img" aria-label={recording ? "Listening for a voice command" : isPlaying ? "Reading an email aloud" : "Voice assistant ready"}>
+                <svg className="voice-aura-svg" viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="triage-aura-line" x1="0" x2="1" y1="0" y2="1"><stop offset="0%" stopColor="#b7a8ff" /><stop offset="100%" stopColor="#6f68d8" /></linearGradient><radialGradient id="triage-aura-core"><stop offset="0%" stopColor="#fff" stopOpacity=".9" /><stop offset="70%" stopColor="#aaa0fa" stopOpacity=".35" /><stop offset="100%" stopColor="#aaa0fa" stopOpacity="0" /></radialGradient></defs><circle className="aura-core-fill" cx="50" cy="50" r="34" fill="url(#triage-aura-core)" /><ellipse className="aura-orbit aura-orbit-one" cx="50" cy="50" rx="41" ry="25" /><ellipse className="aura-orbit aura-orbit-two" cx="50" cy="50" rx="42" ry="25" /><path className="aura-current" d="M50 8 C66 22 75 29 92 50 C75 68 66 78 50 92 C34 77 25 68 8 50 C25 32 35 21 50 8Z" /></svg>
+                <div className="voice-orb-core"><div className="orb-bars">{Array.from({ length: 7 }, (_, index) => <span key={index} />)}</div></div>
+              </div>
+            </div>
+            <p className="triage-assistant-status">{inboxZero ? "All clear. Quiet again." : recording ? "Listening for your command…" : voiceBusy ? "Understanding your request…" : isPlaying ? "Reading your email summary" : "Ready when you are"}</p>
+            <div className="triage-active-email"><span>ACTIVE EMAIL</span><strong>{activeEmail?.subject ?? "Select an email to begin"}</strong><p>{activeEmail?.sender ?? "Your voice queue is ready"}</p>{activeEmail && <button onClick={togglePlayback} type="button">{isPlaying ? "Ⅱ Pause summary" : "▶ Listen to summary"}</button>}</div>
+            <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div>{voiceResult ? <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p>{activeTranslation && <p className="triage-transcript-reply">Translated summary · {activeTranslation.summary}</p>}</> : activeEmail ? <><p className="triage-transcript-original">{activeEmail.summary}</p>{activeTranslation && <p className="triage-transcript-reply">{activeTranslation.summary}</p>}</> : <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p>}</div>
+            <div className="triage-command-chips" aria-label="Voice command shortcuts">
+              <button disabled={!emails.some((email) => email.bucket === "URGENT")} onClick={() => runAssistantChip("urgent")} type="button">Summarize Urgent</button>
+              <button disabled={!activeEmail} onClick={() => runAssistantChip("draft")} type="button">Draft Reply</button>
+              <button disabled={!emails.length} onClick={() => runAssistantChip("next")} type="button">Next Email</button>
+              <button disabled={!activeEmail} onClick={() => runAssistantChip("archive")} type="button">Archive</button>
+            </div>
+          </aside>
+        </div>
+      </div>
       {replyModalEmail && (
         <div
           className="reply-modal-backdrop"
@@ -2416,7 +2669,7 @@ export default function InboxPage() {
         </div>
       )}
       {activeEmail && !inboxZero && (
-        <div className="player-shell fixed inset-x-0 bottom-0 z-40 border-t border-[#dce4dc] bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:px-6">
+        <div className="legacy-player-shell player-shell fixed inset-x-0 bottom-0 z-40 border-t border-[#dce4dc] bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:px-6">
           <div className="player-progress-track absolute inset-x-0 top-0" role="progressbar" aria-label="Audio progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(playbackProgress)}>
             <div className="player-progress-fill" style={{ width: `${playbackProgress}%` }} />
           </div>
@@ -2482,6 +2735,21 @@ export default function InboxPage() {
           </div>
         </div>
       )}
+      <div className="triage-player" aria-label="Audio player">
+        <div className="triage-player-progress" role="progressbar" aria-label="Audio progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(playbackProgress)}><span style={{ width: `${playbackProgress}%` }} /></div>
+        <div className="triage-player-track">
+          <div className="triage-player-title"><span>{isPlaying ? "NOW PLAYING" : "VOICE QUEUE"}</span><strong>{activeEmail?.subject ?? "Select an email to start listening"}</strong></div>
+          <div className="triage-player-controls">
+            <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button">‹</button>
+            <button aria-label={isPlaying ? "Pause playback" : "Play playback"} className="triage-player-play" disabled={!activeEmail || activeEmail.status === "processing" || activeEmail.status === "failed"} onClick={togglePlayback} type="button">{isPlaying ? "Ⅱ" : "▶"}</button>
+            <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) < 0 || emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button">›</button>
+          </div>
+          <div className={`triage-player-waveform ${isPlaying ? "is-playing" : ""}`} aria-label={isPlaying ? "Audio playing" : "Audio paused"}>{Array.from({ length: 11 }, (_, index) => <span key={index} />)}</div>
+          <button aria-label={recording ? "Stop microphone" : "Start microphone"} className={`triage-player-mic ${recording ? "is-listening" : ""}`} disabled={voiceBusy} onClick={() => void recordOrUploadCommand()} type="button">{recording ? "■" : "●"}<span className="sr-only">{recording ? "Stop microphone" : "Voice command"}</span></button>
+          <button className="triage-player-speed" onClick={() => setPlaybackSpeed((speed) => PLAYBACK_SPEEDS[(PLAYBACK_SPEEDS.indexOf(speed) + 1) % PLAYBACK_SPEEDS.length])} type="button">{playbackSpeed}×</button>
+          <div className="triage-engine-status"><span className="triage-engine-dot" />Sarvam AI Engine: Saaras · 105B · Prism · Bulbul</div>
+        </div>
+      </div>
     </main>
   );
 }
