@@ -129,6 +129,7 @@ export default function InboxPage() {
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackProgress, setPlaybackProgress] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(1);
   const [queueLoading, setQueueLoading] = useState(true);
   const [wakingServer, setWakingServer] = useState(false);
@@ -253,6 +254,30 @@ export default function InboxPage() {
     if (audioRef.current) audioRef.current.playbackRate = playbackSpeed;
   }, [playbackSpeed]);
 
+  useEffect(() => {
+    const handlePlaybackShortcut = (event: KeyboardEvent) => {
+      const target = event.target;
+      if (target instanceof HTMLElement && (
+        target.isContentEditable
+        || target.matches("input, textarea, select, button, [role='textbox']")
+      )) return;
+
+      if (event.code === "Space" && activeEmail) {
+        event.preventDefault();
+        togglePlayback();
+      } else if (event.key === "ArrowUp" && activeEmail) {
+        event.preventDefault();
+        playAdjacentEmail(-1);
+      } else if (event.key === "ArrowDown" && activeEmail) {
+        event.preventDefault();
+        playAdjacentEmail(1);
+      }
+    };
+
+    window.addEventListener("keydown", handlePlaybackShortcut);
+    return () => window.removeEventListener("keydown", handlePlaybackShortcut);
+  }, [activeEmail, currentEmailId, emails, isPlaying]);
+
   async function copyForwardingAddress() {
     if (!sessionId) return;
     try {
@@ -305,6 +330,7 @@ export default function InboxPage() {
     setError("");
     setCurrentEmailId(email.id);
     setIsPlaying(false);
+    setPlaybackProgress(0);
     audioRef.current?.pause();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     try {
@@ -337,8 +363,14 @@ export default function InboxPage() {
       audioEmailIdRef.current = email.id;
       player.onplay = () => setIsPlaying(true);
       player.onpause = () => setIsPlaying(false);
+      player.ontimeupdate = () => {
+        if (Number.isFinite(player.duration) && player.duration > 0) {
+          setPlaybackProgress((player.currentTime / player.duration) * 100);
+        }
+      };
       player.onended = () => {
         setIsPlaying(false);
+        setPlaybackProgress(0);
         URL.revokeObjectURL(audioUrl);
         if (audioUrlRef.current === audioUrl) audioUrlRef.current = null;
         if (audioRef.current === player) {
@@ -514,11 +546,11 @@ export default function InboxPage() {
   }
 
   return (
-    <main className="min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36">
+    <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36">
       <div className="mx-auto max-w-6xl">
         <header className="mb-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#176f50] text-xl font-bold text-white shadow-lg shadow-emerald-900/15">
+            <div className="brand-mark flex h-12 w-12 items-center justify-center rounded-2xl bg-[#176f50] text-xl font-bold text-white shadow-lg shadow-emerald-900/15">
               m
             </div>
             <div>
@@ -536,11 +568,24 @@ export default function InboxPage() {
               {queueLoading ? "Refreshing…" : "Refresh inbox"}
             </button>
             <span className="inline-flex items-center gap-2 self-center px-1 text-xs font-medium text-[#53645a]" aria-label="Inbox updates live every 15 seconds">
-              <span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]" aria-hidden="true" />
+              <span className="live-dot h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]" aria-hidden="true" />
               Live
             </span>
           </div>
         </header>
+
+        <section className="hero-panel" aria-label="Voice-first inbox">
+          <div className="hero-copy relative z-10">
+            <p className="mb-3 text-[10px] font-bold uppercase tracking-[0.22em] text-emerald-300">Your inbox, in focus</p>
+            <h1>Less inbox. More signal.</h1>
+            <p className="mt-3">A calm, priority-ranked listening queue—so the messages that matter find their way to you.</p>
+          </div>
+          <div className={`voice-orb ${recording || voiceBusy ? "is-listening" : isPlaying ? "is-playing" : ""}`} role="img" aria-label={recording || voiceBusy ? "Listening for a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}>
+            <div className="orb-bars" aria-hidden="true">
+              {Array.from({ length: 7 }, (_, index) => <span key={index} />)}
+            </div>
+          </div>
+        </section>
 
         {wakingServer && (
           <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status" aria-live="polite">
@@ -583,10 +628,10 @@ export default function InboxPage() {
 
         {emails.length > 0 && (
           <section className="mb-8" aria-label="Private forwarding address">
-            <div className="flex flex-col gap-4 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+            <div className="glass-panel flex flex-col gap-4 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
                 <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#718078]">Your Private Forwarding Address</p>
-                <p className="mt-2 break-all font-mono text-lg font-semibold text-[#243b30]">
+                <p className="mt-2 break-all font-mono text-sm font-semibold tracking-tight text-[#243b30] sm:text-base">
                   {sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your private address…"}
                 </p>
                 <p className="mt-2 max-w-3xl text-sm leading-6 text-[#718078]">
@@ -594,12 +639,14 @@ export default function InboxPage() {
                 </p>
               </div>
               <button
-                className="shrink-0 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-wait disabled:opacity-60"
+                className={`copy-button shrink-0 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-wait disabled:opacity-60 ${addressCopied ? "is-copied" : ""}`}
                 disabled={!sessionId}
                 onClick={() => void copyForwardingAddress()}
                 type="button"
+                aria-live="polite"
               >
-                {addressCopied ? "Copied!" : "Copy"}
+                <span className="mr-2 inline-block transition-transform" aria-hidden="true">{addressCopied ? "✓" : "⧉"}</span>
+                {addressCopied ? "Copied" : "Copy"}
               </button>
             </div>
           </section>
@@ -608,9 +655,9 @@ export default function InboxPage() {
         {emails.length > 0 && (
           <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Inbox counts">
             {BUCKETS.map((bucket) => (
-              <div key={bucket} className="rounded-2xl border border-[#e4e9e3] bg-white/85 p-5 shadow-sm">
+              <div key={bucket} className="glass-panel rounded-2xl border border-[#e4e9e3] bg-white/85 p-5 shadow-sm transition-transform duration-300 hover:-translate-y-0.5">
                 <div className="mb-4 flex items-center justify-between">
-                  <span className={`h-2.5 w-2.5 rounded-full ${bucket === "URGENT" ? "bg-rose-500" : bucket === "UNCERTAIN" ? "bg-amber-500" : bucket === "FYI" ? "bg-sky-500" : "bg-slate-400"}`} />
+                  <span className={`h-2.5 w-2.5 rounded-full ${bucket === "URGENT" ? "bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.5)]" : bucket === "UNCERTAIN" ? "bg-violet-400 shadow-[0_0_12px_rgba(139,92,246,0.5)]" : bucket === "FYI" ? "bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.45)]" : "bg-slate-400"}`} />
                   <span className="text-xs font-medium text-[#87938c]">messages</span>
                 </div>
                 <p className="text-3xl font-semibold tracking-tight">{counts[bucket]}</p>
@@ -627,7 +674,7 @@ export default function InboxPage() {
           </div>
         )}
 
-        {emails.length > 0 && <section className="mb-8 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-6">
+        {emails.length > 0 && <section className="glass-panel mb-8 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-6">
           <div className="mb-4 sm:mb-0">
             <p className="font-semibold">Voice command</p>
             <p className="mt-1 text-sm text-[#718078]">Say next, previous, repeat, flag, skip, summarize, or stop.</p>
@@ -660,7 +707,7 @@ export default function InboxPage() {
           </div>
 
           {emails.length === 0 && !queueLoading ? (
-            <div className="rounded-3xl border border-[#dce4dc] bg-white/90 p-6 shadow-sm sm:p-9">
+            <div className="glass-panel rounded-3xl border border-[#dce4dc] bg-white/90 p-6 shadow-sm sm:p-9">
               <div className="mx-auto max-w-2xl text-center">
                 <span className="inline-flex rounded-full bg-[#edf6ef] px-3 py-1 text-xs font-bold tracking-wide text-[#176f50]">YOUR INBOX IS READY</span>
                 <h2 className="mt-4 text-2xl font-semibold tracking-tight">A quieter inbox starts with one forward.</h2>
@@ -670,12 +717,13 @@ export default function InboxPage() {
                     {sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your private address…"}
                   </p>
                   <button
-                    className="shrink-0 rounded-lg border border-[#cfe0d4] bg-white px-4 py-2 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:opacity-60"
+                    className={`copy-button shrink-0 rounded-lg border border-[#cfe0d4] bg-white px-4 py-2 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:opacity-60 ${addressCopied ? "is-copied" : ""}`}
                     disabled={!sessionId}
                     onClick={() => void copyForwardingAddress()}
                     type="button"
                   >
-                    {addressCopied ? "Copied!" : "Copy address"}
+                    <span className="mr-1.5" aria-hidden="true">{addressCopied ? "✓" : "⧉"}</span>
+                    {addressCopied ? "Copied" : "Copy address"}
                   </button>
                 </div>
               </div>
@@ -702,17 +750,17 @@ export default function InboxPage() {
                   key={email.id}
                   ref={(element) => { emailCardRefs.current[email.id] = element; }}
                   aria-current={email.id === currentEmailId ? "true" : undefined}
-                  className={`scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm transition sm:p-6 ${email.id === currentEmailId ? "border-[#73aa8d] shadow-md ring-2 ring-[#d9efe1]" : "border-[#e4e9e3]"}`}
+                  className={`queue-card scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm sm:p-6 ${email.id === currentEmailId ? "is-active" : ""}`}
                 >
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="mb-3 flex flex-wrap items-center gap-2">
                         <span className="rounded-full bg-[#f1f5f1] px-2.5 py-1 text-xs font-bold text-[#53645a]">#{index + 1}</span>
-                        <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold tracking-[0.13em] ${email.bucket === "URGENT" ? "bg-rose-100 text-rose-800" : email.bucket === "UNCERTAIN" ? "bg-amber-100 text-amber-800" : email.bucket === "FYI" ? "bg-sky-100 text-sky-800" : "bg-slate-100 text-slate-700"}`}>
-                          {email.bucket}
+                        <span className={`bucket-pill bucket-${email.bucket.toLowerCase()} rounded-full px-2.5 py-1 text-[10px] font-bold tracking-[0.13em]`}>
+                          {email.bucket === "URGENT" ? "Urgent" : email.bucket === "UNCERTAIN" ? "Uncertain" : email.bucket === "FYI" ? "FYI" : "Noise"}
                         </span>
                         {email.id === currentEmailId && <span className="text-xs font-semibold text-[#176f50]">Current</span>}
-                        {email.flagged && <span className="text-xs font-semibold text-amber-700">★ Flagged</span>}
+                        {email.flagged && <span className="text-xs font-semibold text-amber-300">★ Flagged</span>}
                       </div>
                       <p className="truncate text-sm text-[#718078]">{email.sender}</p>
                       <h2 className="mt-1 text-lg font-semibold leading-snug">{email.subject}</h2>
@@ -832,7 +880,10 @@ export default function InboxPage() {
         </footer>
       </div>
       {activeEmail && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-[#dce4dc] bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_30px_rgba(23,36,31,0.08)] backdrop-blur-md sm:px-6">
+        <div className="player-shell fixed inset-x-0 bottom-0 z-40 border-t border-[#dce4dc] bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:px-6">
+          <div className="player-progress-track absolute inset-x-0 top-0" role="progressbar" aria-label="Audio progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(playbackProgress)}>
+            <div className="player-progress-fill" style={{ width: `${playbackProgress}%` }} />
+          </div>
           <div className="mx-auto flex max-w-6xl items-center gap-3 sm:gap-5">
             <div className="hidden min-w-0 flex-1 sm:block">
               <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#718078]">{isPlaying ? "Now playing" : "Selected email"}</p>
@@ -876,6 +927,10 @@ export default function InboxPage() {
             >
               {playbackSpeed}×
             </button>
+            <div className="shortcut-hint hidden items-center gap-3 lg:flex" aria-label="Keyboard shortcuts">
+              <span><kbd>Space</kbd> play/pause</span>
+              <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+            </div>
           </div>
           <div className="mx-auto mt-1 max-w-6xl sm:hidden">
             <p className="truncate text-center text-xs font-medium text-[#53645a]">{activeEmail.subject}</p>
