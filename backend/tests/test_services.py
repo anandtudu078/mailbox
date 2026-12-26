@@ -107,7 +107,8 @@ def test_sarvam_speech_methods_decode_audio_and_transcribe_upload() -> None:
         def convert(**kwargs):
             assert kwargs["text"] == "नमस्ते"
             assert kwargs["language_code"] == "hi-IN"
-            assert kwargs["model"] == "bulbul:v4-flash"
+            assert kwargs["model"] == "bulbul:v3"
+            assert kwargs["speaker"] == "ritu"
             assert kwargs["output_audio_codec"] == "wav"
             return SimpleNamespace(audios=[base64.b64encode(audio_bytes).decode("ascii")])
 
@@ -201,6 +202,105 @@ def test_sarvam_methods_parse_sdk_responses() -> None:
         "action_item": "Pay it.",
         "deadline": "tomorrow",
     }
+
+
+@pytest.mark.parametrize(
+    ("language", "priority", "language_instruction", "tone_instruction"),
+    [
+        ("hi-IN", "URGENT", "natural Hindi", "warm and direct"),
+        ("hinglish", "FYI", "natural Hindi-English code-mix", "relaxed and casual"),
+    ],
+)
+def test_summary_prompt_adapts_language_and_priority(
+    language: str,
+    priority: str,
+    language_instruction: str,
+    tone_instruction: str,
+) -> None:
+    prompts: list[str] = []
+
+    class FakeChat:
+        @staticmethod
+        def completions(**kwargs):
+            prompts.append(str(kwargs["messages"][0]["content"]))
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content='{"summary":"A short spoken update.","action_item":null,"deadline":null}'
+                        )
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    sarvam.summarize_email_105b("sender", "subject", "body", language, priority)
+
+    prompt = prompts[0]
+    assert language_instruction in prompt
+    assert tone_instruction in prompt
+    assert "1–2 short sentences" in prompt
+    assert "10–15 seconds" in prompt
+    assert "Never begin with labels like 'Subject:' or 'Sender:'" in prompt
+    assert "Do not include signatures" in prompt
+
+
+def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None:
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=(
+                                '{"summary":"**Subject:** आपका बिजली बिल परसों तक जमा करना है। '
+                                'समय पर भुगतान से सेवा जारी रहेगी। तीसरी बात छोड़ दें। '
+                                '\\n\\nBest regards,\\nUtility Team",'
+                                '"action_item":"Pay the bill","deadline":"in two days"}'
+                            )
+                        )
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    summary = sarvam.summarize_email_105b("sender", "subject", "body", "hi-IN", "URGENT")
+
+    assert summary["summary"] == "आपका बिजली बिल परसों तक जमा करना है। समय पर भुगतान से सेवा जारी रहेगी।"
+
+
+@pytest.mark.parametrize(
+    ("language", "model", "language_code", "speaker"),
+    [
+        ("en", "bulbul:v3", "en-IN", "shubh"),
+        ("hinglish", "bulbul:v3", "hi-IN", "simran"),
+        ("ml-IN", "bulbul:v3", "ml-IN", "shubh"),
+        ("or-IN", "bulbul:v3", "od-IN", "shubh"),
+    ],
+)
+def test_bulbul_uses_matching_language_voice_and_model(
+    language: str,
+    model: str,
+    language_code: str,
+    speaker: str,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeTextToSpeech:
+        @staticmethod
+        def convert(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(audios=[base64.b64encode(b"audio").decode("ascii")])
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(text_to_speech=FakeTextToSpeech()),
+    )
+    assert sarvam.synthesize_speech_bulbul("A short spoken summary.", language) == b"audio"
+    assert calls[0]["model"] == model
+    assert calls[0]["language_code"] == language_code
+    assert calls[0]["speaker"] == speaker
 
 
 def test_sarvam_drafts_grounded_reply_with_105b() -> None:

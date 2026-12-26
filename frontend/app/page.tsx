@@ -43,6 +43,7 @@ interface TranslationResult {
   target_language_code: string;
   summary: string;
   action_item: string | null;
+  deadline?: string | null;
 }
 
 interface DictateResponse {
@@ -93,6 +94,21 @@ const TRANSLATION_LANGUAGES = [
   { code: "or-IN", label: "Odia" },
   { code: "en-IN", label: "English" },
 ] as const;
+const PLAYBACK_LANGUAGES = [
+  { code: "en-IN", label: "English" },
+  { code: "hi-IN", label: "हिंदी" },
+  { code: "hinglish", label: "Hinglish" },
+  { code: "bn-IN", label: "Bengali" },
+  { code: "ta-IN", label: "Tamil" },
+  { code: "te-IN", label: "Telugu" },
+  { code: "mr-IN", label: "Marathi" },
+  { code: "gu-IN", label: "Gujarati" },
+  { code: "kn-IN", label: "Kannada" },
+  { code: "ml-IN", label: "Malayalam" },
+  { code: "pa-IN", label: "Punjabi" },
+  { code: "or-IN", label: "Odia" },
+] as const;
+type PlaybackLanguage = (typeof PLAYBACK_LANGUAGES)[number]["code"];
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "mailbox_session_id";
@@ -183,7 +199,7 @@ export default function InboxPage() {
   const [dashboardView, setDashboardView] = useState<"inbox" | "briefings" | "drafts">("inbox");
   const [searchQuery, setSearchQuery] = useState("");
   const [queueMode, setQueueMode] = useState<"priority" | "unread">("priority");
-  const [languageMode, setLanguageMode] = useState<"en-IN" | "hi-IN" | "hinglish">("en-IN");
+  const [languageMode, setLanguageMode] = useState<PlaybackLanguage>("en-IN");
   const [doneEmailIds, setDoneEmailIds] = useState<string[]>([]);
   const [archivedEmailIds, setArchivedEmailIds] = useState<string[]>([]);
   const [focusMode, setFocusMode] = useState(false);
@@ -296,13 +312,12 @@ export default function InboxPage() {
       && !briefingClearedIds.includes(email.id)) ?? null
     : null;
   const activeTranslation = activeEmail ? translations[activeEmail.id] : undefined;
+  const activeLanguageTranslation = activeTranslation?.target_language_code === languageMode
+    ? activeTranslation
+    : undefined;
   const currentCaption = activeEmail
     ? [
-        activeTranslation?.summary ?? activeEmail.summary,
-        (activeTranslation?.action_item ?? activeEmail.action_item)
-          ? `Action item: ${activeTranslation?.action_item ?? activeEmail.action_item}`
-          : "",
-        activeEmail.deadline ? `Deadline: ${activeEmail.deadline}` : "",
+        activeLanguageTranslation?.summary ?? activeEmail.summary,
       ].filter(Boolean).join(" ")
     : "";
   const turnTakingState: "Idle" | "Speaking" | "Listening" | "Thinking" = recording
@@ -989,10 +1004,64 @@ export default function InboxPage() {
     }
   }
 
-  async function playEmail(email: EmailRecord) {
+  async function requestLocalizedBriefing(
+    email: EmailRecord,
+    language: PlaybackLanguage,
+  ): Promise<TranslationResult> {
+    const response = await fetch(
+      `${API_BASE}/inbox/${encodeURIComponent(email.id)}/briefing?session_id=${encodeURIComponent(sessionId ?? "")}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ language }),
+      },
+    );
+    if (!response.ok) throw new Error(await responseError(response));
+    return (await response.json()) as TranslationResult;
+  }
+
+  async function localizeEmail(email: EmailRecord, language: PlaybackLanguage) {
+    if (!sessionId) return;
+    const shouldResumePlayback = email.id === currentEmailId && (isPlaying || speechBusy);
+    if (email.id === currentEmailId) {
+      audioRequestIdRef.current += 1;
+      audioRef.current?.pause();
+      setIsPlaying(false);
+      setSpeechBusy(false);
+    }
+    setTranslatingIds((current) => ({ ...current, [email.id]: true }));
+    setError("");
+    try {
+      if (language === "en-IN") {
+        setTranslations((current) => {
+          const next = { ...current };
+          delete next[email.id];
+          return next;
+        });
+        if (shouldResumePlayback) void playEmail(email, undefined, language);
+        return;
+      }
+      const localized = await requestLocalizedBriefing(email, language);
+      setTranslations((current) => ({ ...current, [email.id]: localized }));
+      if (shouldResumePlayback) void playEmail(email, localized, language);
+    } catch (localizationError) {
+      setError(localizationError instanceof Error
+        ? localizationError.message
+        : "Could not prepare this briefing in the selected language.");
+    } finally {
+      setTranslatingIds((current) => ({ ...current, [email.id]: false }));
+    }
+  }
+
+  async function playEmail(
+    email: EmailRecord,
+    localizedOverride?: TranslationResult,
+    languageOverride?: PlaybackLanguage,
+  ) {
     if (!sessionId || (email.status && email.status !== "ready")) return;
     await prepareAudioContextForPlayback();
     const requestId = ++audioRequestIdRef.current;
+    const requestedLanguage = languageOverride ?? languageMode;
     setError("");
     setCurrentEmailId(email.id);
     setIsPlaying(false);
@@ -1001,18 +1070,23 @@ export default function InboxPage() {
     audioRef.current?.pause();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     try {
-      const translation = translations[email.id];
-      const spokenSummary = translation?.summary ?? email.summary;
-      const spokenAction = translation?.action_item ?? email.action_item;
-      const spokenText = [
-        spokenSummary,
-        spokenAction ? `Action item: ${spokenAction}` : "",
-        email.deadline ? `Deadline: ${email.deadline}` : "",
-      ].filter(Boolean).join(" ");
-      const language = translation?.target_language_code ?? "hi-IN";
-      const speechLanguage = language === "or-IN" ? "od-IN" : language;
+      let translation = localizedOverride
+        ?? (translations[email.id]?.target_language_code === requestedLanguage
+          ? translations[email.id]
+          : undefined);
+      if (!translation && requestedLanguage !== "en-IN") {
+        setTranslatingIds((current) => ({ ...current, [email.id]: true }));
+        try {
+          translation = await requestLocalizedBriefing(email, requestedLanguage);
+          setTranslations((current) => ({ ...current, [email.id]: translation! }));
+        } finally {
+          setTranslatingIds((current) => ({ ...current, [email.id]: false }));
+        }
+      }
+      if (requestId !== audioRequestIdRef.current) return;
+      const spokenText = translation?.summary ?? email.summary;
       const query = new URLSearchParams({
-        lang: speechLanguage,
+        lang: requestedLanguage,
         text: spokenText,
         session_id: sessionId,
       });
@@ -1352,12 +1426,9 @@ export default function InboxPage() {
     }
   }
 
-  function handleLanguageChange(value: "en-IN" | "hi-IN" | "hinglish") {
+  function handleLanguageChange(value: PlaybackLanguage) {
     setLanguageMode(value);
-    if (value !== "en-IN" && activeEmail) {
-      setTargetLanguages((current) => ({ ...current, [activeEmail.id]: "hi-IN" }));
-      void translateEmail(activeEmail);
-    }
+    if (activeEmail) void localizeEmail(activeEmail, value);
   }
 
   function runAssistantChip(command: "urgent" | "draft" | "next" | "archive") {
@@ -2041,7 +2112,7 @@ export default function InboxPage() {
                 </span>
               </div>
               <p className="now-playing-subject">{activeEmail.subject}</p>
-              <h2 className="now-playing-headline">{activeTranslation?.summary ?? activeEmail.summary}</h2>
+              <h2 className="now-playing-headline">{activeLanguageTranslation?.summary ?? activeEmail.summary}</h2>
               <div className="now-playing-caption-row">
                 <span className={`turn-state state-${turnTakingState.toLowerCase()}`}>{turnTakingState}</span>
                 <p className={`now-playing-caption ${isPlaying ? "is-speaking" : ""}`} aria-live="polite">
@@ -2360,10 +2431,10 @@ export default function InboxPage() {
           <div className="triage-topbar-actions">
             <label className="triage-language-select">
               <span className="sr-only">Playback language</span>
-              <select onChange={(event) => handleLanguageChange(event.target.value as "en-IN" | "hi-IN" | "hinglish")} value={languageMode}>
-                <option value="en-IN">English</option>
-                <option value="hi-IN">हिंदी</option>
-                <option value="hinglish">Hinglish</option>
+              <select onChange={(event) => handleLanguageChange(event.target.value as PlaybackLanguage)} value={languageMode}>
+                {PLAYBACK_LANGUAGES.map((language) => (
+                  <option key={language.code} value={language.code}>{language.label}</option>
+                ))}
               </select>
             </label>
             <button
@@ -2469,7 +2540,9 @@ export default function InboxPage() {
                   : filteredDashboardEmails.length ? (
                     <div className="triage-email-list">
                       {filteredDashboardEmails.map((email, index) => {
-                        const translated = languageMode !== "en-IN" ? translations[email.id] : undefined;
+                        const translated = translations[email.id]?.target_language_code === languageMode
+                          ? translations[email.id]
+                          : undefined;
                         const done = doneEmailIds.includes(email.id);
                         return (
                           <article
@@ -2490,7 +2563,7 @@ export default function InboxPage() {
                               <p className="triage-email-sender">{email.sender}</p>
                               <p className="triage-email-summary">{translated?.summary ?? email.summary}</p>
                               {translated && <p className="triage-translated-label">Translated · {TRANSLATION_LANGUAGES.find((item) => item.code === translated.target_language_code)?.label ?? "Hindi"}</p>}
-                              <div className="triage-card-footer"><span className="triage-prism-badge">PRISM <b>{Math.round(email.confidence * 100)}%</b></span>{email.action_item && <span className="triage-action-preview">Action · {translated?.action_item ?? email.action_item}</span>}{email.deadline && <span className="triage-deadline">Due · {email.deadline}</span>}</div>
+                              <div className="triage-card-footer"><span className="triage-prism-badge">PRISM <b>{Math.round(email.confidence * 100)}%</b></span>{email.action_item && <span className="triage-action-preview">Action · {translated?.action_item ?? email.action_item}</span>}{(translated?.deadline ?? email.deadline) && <span className="triage-deadline">Due · {translated?.deadline ?? email.deadline}</span>}</div>
                             </div>
                             <div className="triage-card-actions">
                               <button className="triage-listen-button" disabled={email.status === "processing" || email.status === "failed"} onClick={() => email.id === currentEmailId ? togglePlayback() : void playEmail(email)} type="button">{email.id === currentEmailId && isPlaying ? "Ⅱ Pause" : "▶ Listen Brief"}</button>
@@ -2518,7 +2591,7 @@ export default function InboxPage() {
             </div>
             <p className="triage-assistant-status">{inboxZero ? "All clear. Quiet again." : recording ? "Listening for your command…" : voiceBusy ? "Understanding your request…" : isPlaying ? "Reading your email summary" : "Ready when you are"}</p>
             <div className="triage-active-email"><span>ACTIVE EMAIL</span><strong>{activeEmail?.subject ?? "Select an email to begin"}</strong><p>{activeEmail?.sender ?? "Your voice queue is ready"}</p>{activeEmail && <button onClick={togglePlayback} type="button">{isPlaying ? "Ⅱ Pause summary" : "▶ Listen to summary"}</button>}</div>
-            <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div>{voiceResult ? <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p>{activeTranslation && <p className="triage-transcript-reply">Translated summary · {activeTranslation.summary}</p>}</> : activeEmail ? <><p className="triage-transcript-original">{activeEmail.summary}</p>{activeTranslation && <p className="triage-transcript-reply">{activeTranslation.summary}</p>}</> : <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p>}</div>
+            <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div>{voiceResult && <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p></>}{activeEmail ? <p className="triage-transcript-reply">Spoken briefing · {currentCaption}</p> : !voiceResult ? <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p> : null}</div>
             <div className="triage-command-chips" aria-label="Voice command shortcuts">
               <button disabled={!emails.some((email) => email.bucket === "URGENT")} onClick={() => runAssistantChip("urgent")} type="button">Summarize Urgent</button>
               <button disabled={!activeEmail} onClick={() => runAssistantChip("draft")} type="button">Draft Reply</button>

@@ -75,6 +75,12 @@ class EmailTranslationRequest(BaseModel):
     ]
 
 
+class BriefingLanguageRequest(BaseModel):
+    """Requested language for a naturally adapted spoken email briefing."""
+
+    language: str = Field(default="en", min_length=2, max_length=12)
+
+
 class DraftReplyRequest(BaseModel):
     """User intent and language for an email-specific reply draft."""
 
@@ -127,6 +133,8 @@ async def _classify_and_summarize(
         sender,
         subject,
         body_clean,
+        "en",
+        bucket.value,
     )
     return EmailRecord(
         id=email_id,
@@ -781,6 +789,55 @@ async def translate_email_summary(
         "target_language_code": payload.target_language_code,
         "summary": translated_summary,
         "action_item": translated_action_item,
+    }
+
+
+@router.post("/inbox/{email_id}/briefing")
+async def localize_email_briefing(
+    email_id: str,
+    payload: BriefingLanguageRequest,
+    session_id: str = Query(default="default", min_length=1),
+) -> dict[str, str | None]:
+    """Regenerate a spoken summary in the requested language and priority tone."""
+    try:
+        document = await db.get_emails_collection().find_one(
+            {"id": email_id, "session_id": session_id}
+        )
+    except Exception as exc:
+        logger.warning("Could not load email for briefing (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
+    if document is None:
+        raise HTTPException(status_code=404, detail="Email not found")
+    try:
+        email = EmailRecord.model_validate(document)
+    except ValidationError as exc:
+        logger.warning("Stored email is invalid for briefing")
+        raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
+
+    try:
+        summary = await run_in_threadpool(
+            sarvam_client.summarize_email_105b,
+            email.sender,
+            email.subject,
+            email.body_clean,
+            payload.language,
+            email.bucket.value,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unsupported briefing language") from exc
+    except SarvamAPIError as exc:
+        logger.warning("Sarvam 105B localized briefing failed")
+        raise HTTPException(status_code=502, detail="Briefing service failed") from exc
+    except Exception as exc:
+        logger.warning("Localized briefing failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Briefing service failed") from exc
+
+    return {
+        "email_id": email.id,
+        "target_language_code": payload.language,
+        "summary": summary.get("summary") or email.summary,
+        "action_item": summary.get("action_item"),
+        "deadline": summary.get("deadline"),
     }
 
 

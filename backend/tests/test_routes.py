@@ -151,7 +151,7 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         inbox.sarvam_client,
         "summarize_email_105b",
-        lambda _sender, subject, _body: {
+        lambda _sender, subject, _body, _language="en", _priority="FYI": {
             "summary": f"Summary for {subject}.",
             "action_item": None,
             "deadline": None,
@@ -620,6 +620,52 @@ def test_email_translation_translates_summary_and_optional_action_item(
     assert response.json()["summary"] == f"hi-IN: {email['summary']}"
     assert response.json()["action_item"] == "hi-IN: Review the invitation."
     assert calls == [(email["summary"], "hi-IN"), ("Review the invitation.", "hi-IN")]
+
+
+def test_localized_briefing_uses_requested_language_priority_and_session(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="briefing-session",
+        message_id="localized-briefing",
+        subject="Interview confirmation needed",
+        text="Please confirm your interview time today.",
+    )
+    calls: list[tuple[str, str, str, str, str]] = []
+
+    def summarize(
+        sender: str,
+        subject: str,
+        body: str,
+        language: str = "en",
+        priority: str = "FYI",
+    ) -> dict[str, str | None]:
+        calls.append((sender, subject, body, language, priority))
+        return {"summary": f"{language}: a friendly heads-up.", "action_item": "Confirm today", "deadline": "today"}
+
+    monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
+    response = client.post(
+        f"/inbox/{stored['id']}/briefing?session_id=briefing-session",
+        json={"language": "hinglish"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["summary"] == "hinglish: a friendly heads-up."
+    assert response.json()["target_language_code"] == "hinglish"
+    assert calls == [(
+        stored["sender"],
+        stored["subject"],
+        stored["body_clean"],
+        "hinglish",
+        "URGENT",
+    )]
+    assert client.post(
+        f"/inbox/{stored['id']}/briefing?session_id=another-session",
+        json={"language": "hi-IN"},
+    ).status_code == 404
 
 
 def test_draft_reply_uses_email_context_and_session_scope(

@@ -60,13 +60,8 @@ def _parse_intent(transcript: str) -> str:
 
 
 def _spoken_details(email: EmailRecord) -> str:
-    """Format the available email summary and optional follow-up details."""
-    details = [email.summary]
-    if email.action_item:
-        details.append(f"Action item: {email.action_item}")
-    if email.deadline:
-        details.append(f"Deadline: {email.deadline}")
-    return " ".join(details)
+    """Return the model's natural spoken copy without rigid field labels."""
+    return email.summary
 
 
 def _audio_cache_key(email_id: str, language: str, speech_text: str) -> str:
@@ -124,7 +119,7 @@ async def _save_cursor(
 @router.get("/dictate/{email_id}")
 async def dictate_email(
     email_id: str,
-    lang: str = Query(default="hi-IN", min_length=2),
+    lang: str = Query(default="en", min_length=2),
     text: str | None = Query(default=None, max_length=1000),
     session_id: str = Query(default="default", min_length=1),
 ) -> Response:
