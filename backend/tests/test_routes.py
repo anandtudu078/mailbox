@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 from copy import deepcopy
+import hashlib
+import hmac
+import json
 from types import SimpleNamespace
+import time
 from typing import Any
 
 import pytest
@@ -106,6 +111,8 @@ class _FakeCollection:
 def api_client(monkeypatch: pytest.MonkeyPatch):
     emails = _FakeCollection()
     sessions = _FakeCollection()
+    monkeypatch.setattr(inbox.settings, "resend_webhook_secret", "")
+    monkeypatch.setattr(inbox.settings, "allow_unsigned_webhooks", True)
     monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
     monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
 
@@ -138,6 +145,21 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
 
     with TestClient(app) as client:
         yield client, emails, sessions
+
+
+def _svix_headers(raw_body: bytes, secret: str, message_id: str = "msg_test") -> dict[str, str]:
+    timestamp = str(int(time.time()))
+    secret_bytes = base64.b64decode(secret.removeprefix("whsec_"))
+    signed_content = b".".join((message_id.encode(), timestamp.encode(), raw_body))
+    signature = base64.b64encode(
+        hmac.new(secret_bytes, signed_content, hashlib.sha256).digest()
+    ).decode()
+    return {
+        "svix-id": message_id,
+        "svix-timestamp": timestamp,
+        "svix-signature": f"v1,{signature}",
+        "content-type": "application/json",
+    }
 
 
 def ingest_test_email(
@@ -376,7 +398,7 @@ def test_resend_webhook_reports_missing_key_and_fetch_failures(
     assert failed_fetch.status_code == 502
 
 
-def test_direct_json_ingest_uses_request_session_and_webhook_secret(
+def test_direct_json_ingest_uses_request_session_and_unsigned_webhook_policy(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -395,19 +417,65 @@ def test_direct_json_ingest_uses_request_session_and_webhook_secret(
     assert direct.json()["session_id"] == "direct-user"
     assert direct.json()["body_clean"] == "A plain text message."
 
-    monkeypatch.setattr(inbox.settings, "inbound_webhook_secret", "test-webhook-secret")
-    unauthorized = client.post(
+    monkeypatch.setattr(inbox.settings, "allow_unsigned_webhooks", False)
+    rejected_unsigned = client.post(
         "/webhooks/inbound?session_id=secret-user",
         json={"from": "s@example.test", "subject": "Secured", "text": "Hi", "message_id": "secure-1"},
     )
-    assert unauthorized.status_code == 401
-    authorized = client.post(
+    assert rejected_unsigned.status_code == 401
+
+    monkeypatch.setattr(inbox.settings, "allow_unsigned_webhooks", True)
+    allowed_unsigned = client.post(
         "/webhooks/inbound?session_id=secret-user",
         json={"from": "s@example.test", "subject": "Secured", "text": "Hi", "message_id": "secure-1"},
-        headers={"x-webhook-secret": "test-webhook-secret"},
     )
-    assert authorized.status_code == 200
+    assert allowed_unsigned.status_code == 200
     assert len(emails.documents) == 2
+
+
+def test_inbound_webhook_requires_valid_svix_signature(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    secret = "whsec_dGVzdF9zZWNyZXQ="
+    monkeypatch.setattr(inbox.settings, "resend_webhook_secret", secret)
+    event = {
+        "to": ["inbox-signed12@mail.example.test"],
+        "from": "sender@example.test",
+        "subject": "Signed webhook",
+        "text": "Verified body.",
+        "message_id": "signed-message",
+    }
+    raw_body = json.dumps(event, separators=(",", ":")).encode()
+    signature_headers = _svix_headers(raw_body, secret)
+
+    valid = client.post("/webhooks/inbound", content=raw_body, headers=signature_headers)
+    missing_headers = client.post("/webhooks/inbound", content=raw_body)
+    invalid_signature = client.post(
+        "/webhooks/inbound",
+        content=raw_body + b" ",
+        headers=signature_headers,
+    )
+
+    assert valid.status_code == 200
+    assert valid.json()["session_id"] == "signed12"
+    assert missing_headers.status_code == 401
+    assert invalid_signature.status_code == 401
+    assert len(emails.documents) == 1
+
+
+def test_inbound_webhook_rejects_payloads_over_five_megabytes(api_client) -> None:
+    client, emails, _ = api_client
+
+    response = client.post(
+        "/webhooks/inbound",
+        content=b" " * (5 * 1024 * 1024 + 1),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert emails.documents == []
 
 
 def test_email_translation_translates_summary_and_optional_action_item(

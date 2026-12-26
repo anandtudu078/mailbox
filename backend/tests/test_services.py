@@ -62,11 +62,15 @@ def test_bucket_priority_rank() -> None:
 def test_settings_load_resend_key_and_inbound_domain(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RESEND_API_KEY", "  'resend-test-key'  ")
     monkeypatch.setenv("INBOUND_EMAIL_DOMAIN", "Mail.Example.Test")
+    monkeypatch.setenv("RESEND_WEBHOOK_SECRET", " 'whsec-test-secret' ")
+    monkeypatch.setenv("ALLOW_UNSIGNED_WEBHOOKS", "true")
 
     settings = load_settings()
 
     assert settings.RESEND_API_KEY == "resend-test-key"
     assert settings.INBOUND_EMAIL_DOMAIN == "mail.example.test"
+    assert settings.RESEND_WEBHOOK_SECRET == "whsec-test-secret"
+    assert settings.ALLOW_UNSIGNED_WEBHOOKS is True
 
 
 def test_missing_sarvam_key_returns_safe_fallbacks() -> None:

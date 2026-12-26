@@ -1,70 +1,44 @@
-# Mailbox
+# mailbox — A Calmer, Voice-First Inbox
 
-**A calmer, voice-first inbox powered by 6 Sarvam AI products.**
+**Live app:** [https://mailbox-rho.vercel.app](https://mailbox-rho.vercel.app) · [API docs](https://mailbox-p352.onrender.com/docs)
 
-[Live App](https://mailbox-rho.vercel.app) · [API Docs](https://mailbox-p352.onrender.com/docs)
+Mailbox turns any email inbox into a calm, voice-first audio queue powered by the Sarvam AI stack.
+Get started without Google OAuth: forward real emails to your private address—there is no demo or mock inbox data.
 
-**60-second demo:** _Coming soon — video link to be added._
+## Architecture / How It Works
 
-## Problem & Solution
-
-Important messages get buried in inbox overload. Mailbox turns email into a priority-ranked audio triage queue, with hands-free voice commands and regional-language support so you can catch up without reading every message.
-
-## Sarvam AI Integrations
-
-| Product | What it does |
-| --- | --- |
-| Sarvam Prism | Classifies email into `URGENT`, `UNCERTAIN`, `FYI`, or `NOISE`. |
-| Sarvam 105B | Creates concise summaries with action items and deadlines. |
-| Saaras | Converts voice playback commands to text: next, previous, repeat, flag, skip, summarize, and stop. |
-| Bulbul | Reads email summaries aloud with text-to-speech. |
-| Mayura / Sarvam Translate | Translates summaries into regional languages before text-to-speech playback. |
-| Dictate | Turns spoken replies into clean text for the reply composer. |
-
-## Architecture
-
-**Next.js App Router frontend (Vercel) → FastAPI backend (Render) → MongoDB Atlas + Sarvam AI APIs.**
-
-The lightweight `GET /health` endpoint returns process status without contacting MongoDB or Sarvam, making it suitable for keep-alive checks.
-
-## Local Setup
-
-Prerequisites: Python, Node.js/npm, a MongoDB connection, and a Sarvam API key for AI and voice features. Keep credentials in local environment files; never add real secrets to the repository.
-
-### Backend
-
-From the repository root, use the existing root `.venv` or create it if needed. Copy the example only when `backend/.env` does not already exist, then add your local MongoDB URI and Sarvam key to that file.
-
-```powershell
-if (-not (Test-Path .venv)) { python -m venv .venv }
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r backend\requirements.txt
-if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
-python -m uvicorn backend.app.main:app --reload
+```text
+Gmail / Any Email
+  → Resend Inbound Webhook (POST /webhooks/inbound, Svix-verified)
+  → Session-isolated MongoDB Atlas
+  → HTML Sanitizer
+  → Sarvam Prism (Urgent / Uncertain / FYI / Noise classification)
+  → Sarvam 105B (summarization)
+  → Mayura (translation)
+  → Bulbul (text-to-speech playback)
+  → Saaras / Dictate (voice commands: next, previous, repeat, flag, skip, summarize, stop)
 ```
 
-The API is available at `http://127.0.0.1:8000`; interactive docs are at `http://127.0.0.1:8000/docs`. `backend/.env.example` lists the expected settings. Forwarded email processing and speech features need a working MongoDB connection and a valid `SARVAM_API_KEY`.
+The Next.js App Router frontend runs on Vercel, while the FastAPI backend runs on Render. The backend connects to MongoDB Atlas and Sarvam AI services; its lightweight `GET /health` endpoint supports keep-alive checks without calling those services.
 
-### Frontend
+## Key Features
 
-In a second terminal, from the repository root:
+- **Zero-OAuth onboarding:** Each browser gets a private forwarding alias, `inbox-<session_id>@yiacaliesi.resend.app`. An in-app Gmail forwarding verification banner helps complete setup.
+- **Listen and navigate:** A sticky bottom voice player offers Play/Pause, Previous/Next, playback speed (`1x` / `1.25x` / `1.5x`), and active-card highlighting.
+- **Stay current:** Silent 15-second background polling while the tab is visible, with a live status indicator.
+- **Real email only:** No demo or seed fixtures; Resend inbound requests are verified with Svix signatures at `/webhooks/inbound`.
+- **Sarvam AI stack:** Prism prioritizes messages; 105B summarizes; Mayura translates; Bulbul reads aloud; Saaras recognizes playback commands; Dictate cleans up spoken replies.
 
-```powershell
-cd frontend
-if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
-npm install
-npm run dev
-```
+## Tech Stack
 
-Open `http://localhost:3000`. The frontend API URL is set by `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local`, with the local default provided by `.env.local.example`.
+- **Frontend:** Next.js App Router on Vercel
+- **Backend:** FastAPI on Render
+- **Database:** MongoDB Atlas with per-session email isolation
+- **Inbound email:** Resend Inbound with Svix webhook signature verification
+- **AI and voice:** Sarvam Prism, 105B, Mayura, Bulbul, Saaras, and Dictate
 
-## Key API Endpoints
+## Quick Test
 
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| `GET` | `/health` | Lightweight health check. |
-| `GET` | `/inbox/queue` | Fetch the ranked, bucketed inbox queue. |
-| `POST` | `/inbox/{email_id}/translate` | Translate an email summary and action item. |
-| `POST` | `/voice/command` | Transcribe a voice command and update playback state. |
-| `POST` | `/voice/dictate` | Convert a spoken reply into clean text. |
-| `GET` | `/dictate/{email_id}` | Generate Bulbul audio for an email summary. |
+1. Visit the [live app](https://mailbox-rho.vercel.app).
+2. Copy your private forwarding address shown in the inbox.
+3. Forward any single email to that address; once it arrives, play it to hear its summary read aloud.

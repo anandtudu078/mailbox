@@ -32,7 +32,8 @@ class Settings(BaseModel):
     prism_noise_threshold: float = 0.70
     prism_min_confidence: float = 0.55
     inbound_email_domain: str = "yiacaliesi.resend.app"
-    inbound_webhook_secret: str = ""
+    resend_webhook_secret: str = ""
+    allow_unsigned_webhooks: bool = False
 
     @property
     def SARVAM_API_KEY(self) -> str:
@@ -75,9 +76,14 @@ class Settings(BaseModel):
         return self.inbound_email_domain
 
     @property
-    def INBOUND_WEBHOOK_SECRET(self) -> str:
-        """Return the optional shared secret used to authenticate inbound webhooks."""
-        return self.inbound_webhook_secret
+    def RESEND_WEBHOOK_SECRET(self) -> str:
+        """Return the optional Svix signing secret for Resend webhooks."""
+        return self.resend_webhook_secret
+
+    @property
+    def ALLOW_UNSIGNED_WEBHOOKS(self) -> bool:
+        """Return whether unsigned inbound webhooks are allowed for local development."""
+        return self.allow_unsigned_webhooks
 
 
 def load_settings() -> Settings:
@@ -99,7 +105,9 @@ def load_settings() -> Settings:
         prism_noise_threshold=os.getenv("PRISM_NOISE_THRESHOLD", "0.70"),
         prism_min_confidence=os.getenv("PRISM_MIN_CONFIDENCE", "0.55"),
         inbound_email_domain=os.getenv("INBOUND_EMAIL_DOMAIN", "yiacaliesi.resend.app").strip().lower(),
-        inbound_webhook_secret=os.getenv("INBOUND_WEBHOOK_SECRET", "").strip(),
+        resend_webhook_secret=normalize_api_key(os.getenv("RESEND_WEBHOOK_SECRET")),
+        allow_unsigned_webhooks=os.getenv("ALLOW_UNSIGNED_WEBHOOKS", "").strip().lower()
+        in {"1", "true", "yes", "on"},
     )
 
 

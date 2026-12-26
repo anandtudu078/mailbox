@@ -1,6 +1,5 @@
 """Inbox ingestion, queue, and flagging endpoints."""
 
-import hmac
 import json
 import logging
 import re
@@ -17,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pymongo.errors import DuplicateKeyError
+from svix.webhooks import Webhook, WebhookVerificationError
 
 from .. import db
 from ..config import settings
@@ -34,6 +34,7 @@ from .common import get_or_create_session, list_email_records, toggle_email_flag
 logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
+MAX_INBOUND_WEBHOOK_BODY_BYTES = 5 * 1024 * 1024
 
 
 class EmailIngestRequest(BaseModel):
@@ -301,21 +302,56 @@ def _session_from_recipient(to_value: str | list[str] | None) -> str | None:
     return None
 
 
-def _verify_inbound_webhook(request: Request) -> None:
-    """Check the optional configured shared secret without logging it."""
-    expected = settings.INBOUND_WEBHOOK_SECRET
+async def _read_inbound_webhook_body(request: Request) -> bytes:
+    """Read the request body without buffering more than the webhook size limit."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
+        if declared_length < 0:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header")
+        if declared_length > MAX_INBOUND_WEBHOOK_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Inbound webhook payload is too large")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_INBOUND_WEBHOOK_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Inbound webhook payload is too large")
+        body.extend(chunk)
+    return bytes(body)
+
+
+def _verify_inbound_webhook(request: Request, raw_body: bytes) -> None:
+    """Verify Resend's Svix signature, or require explicit unsigned local opt-in."""
+    expected = settings.RESEND_WEBHOOK_SECRET
     if not expected:
-        return
-    supplied = (
-        request.headers.get("x-webhook-secret")
-        or request.headers.get("x-inbound-webhook-secret")
-        or ""
-    )
-    authorization = request.headers.get("authorization", "")
-    if not supplied and authorization.casefold().startswith("bearer "):
-        supplied = authorization[7:].strip()
-    if not hmac.compare_digest(supplied, expected):
-        raise HTTPException(status_code=401, detail="Invalid inbound webhook credentials")
+        if settings.ALLOW_UNSIGNED_WEBHOOKS:
+            logger.warning(
+                "RESEND_WEBHOOK_SECRET is not configured; accepting an unsigned inbound webhook "
+                "because ALLOW_UNSIGNED_WEBHOOKS=true."
+            )
+            return
+        logger.warning(
+            "RESEND_WEBHOOK_SECRET is not configured; rejecting the inbound webhook. "
+            "Set ALLOW_UNSIGNED_WEBHOOKS=true only for trusted local development."
+        )
+        raise HTTPException(status_code=401, detail="Inbound webhook signature is not configured")
+
+    headers = {
+        header_name: request.headers.get(header_name, "")
+        for header_name in ("svix-id", "svix-timestamp", "svix-signature")
+    }
+    if not all(headers.values()):
+        logger.warning("Resend inbound webhook is missing one or more Svix signature headers.")
+        raise HTTPException(status_code=401, detail="Missing Svix webhook signature headers")
+
+    try:
+        Webhook(expected).verify(raw_body, headers)
+    except (WebhookVerificationError, ValueError, TypeError) as exc:
+        logger.warning("Resend inbound webhook signature verification failed.")
+        raise HTTPException(status_code=401, detail="Invalid inbound webhook signature") from exc
 
 
 def _fetch_resend_email(email_id: str) -> Any:
@@ -359,9 +395,10 @@ async def inbound_email_webhook(
     session_id: str | None = Query(default=None, min_length=1),
 ) -> Any:
     """Accept Resend receipt events and normalized local inbound payloads."""
-    _verify_inbound_webhook(request)
+    raw_body = await _read_inbound_webhook_body(request)
+    _verify_inbound_webhook(request, raw_body)
     try:
-        payload_data = await request.json()
+        payload_data = json.loads(raw_body)
         if not isinstance(payload_data, dict):
             raise ValueError("Webhook payload must be a JSON object")
         top_level_session_id = payload_data.get("session_id")
