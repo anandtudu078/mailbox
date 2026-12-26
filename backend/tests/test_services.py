@@ -1,6 +1,8 @@
 """Tests for pure email sanitization/triage logic and Sarvam fallbacks."""
 
 import asyncio
+import base64
+from io import BytesIO
 import logging
 from types import SimpleNamespace
 
@@ -9,7 +11,7 @@ import pytest
 from backend.app import db
 from backend.app.models import TriageBucket
 from backend.app.services.sanitizer import sanitize_email_body
-from backend.app.services.sarvam_client import SarvamClient
+from backend.app.services.sarvam_client import SarvamClient, SarvamConfigurationError
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
 
@@ -69,8 +71,43 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         "action_item": None,
         "deadline": None,
     }
-    assert sarvam.synthesize_speech_bulbul("hello") == b""
-    assert sarvam.transcribe_command_saaras(b"audio", "sample.wav") == ""
+    with pytest.raises(SarvamConfigurationError):
+        sarvam.synthesize_speech_bulbul("hello")
+    with pytest.raises(SarvamConfigurationError):
+        sarvam.transcribe_command_saaras(b"audio", "sample.wav")
+
+
+def test_sarvam_speech_methods_decode_audio_and_transcribe_upload() -> None:
+    audio_bytes = b"RIFF-test-wave-data"
+    audio_file = BytesIO(b"webm sample")
+
+    class FakeTextToSpeech:
+        @staticmethod
+        def convert(**kwargs):
+            assert kwargs["text"] == "नमस्ते"
+            assert kwargs["language_code"] == "hi-IN"
+            assert kwargs["model"] == "bulbul:v4-flash"
+            assert kwargs["output_audio_codec"] == "wav"
+            return SimpleNamespace(audios=[base64.b64encode(audio_bytes).decode("ascii")])
+
+    class FakeSpeechToText:
+        @staticmethod
+        def transcribe(**kwargs):
+            assert kwargs["model"] == "saaras:v4"
+            assert kwargs["mode"] == "transcribe"
+            assert kwargs["file"].read() == b"webm sample"
+            return SimpleNamespace(transcript="अगला")
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(
+            text_to_speech=FakeTextToSpeech(),
+            speech_to_text=FakeSpeechToText(),
+        ),
+    )
+
+    assert sarvam.synthesize_speech_bulbul("नमस्ते", "hi-IN") == audio_bytes
+    assert sarvam.transcribe_command_saaras(audio_file.getvalue(), "command.webm") == "अगला"
 
 
 def test_sarvam_strips_key_and_logs_rejected_credentials(caplog: pytest.LogCaptureFixture) -> None:

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from backend.app import db
 from backend.app.main import app
 from backend.app.routes import inbox, voice
+from backend.app.services.sarvam_client import SarvamConfigurationError
 
 
 class _FakeCursor:
@@ -178,7 +179,7 @@ def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
 
     dictate_response = client.get("/dictate/route-test@example.test")
     assert dictate_response.content == b"audio"
-    assert dictate_response.headers["content-type"] == "audio/mpeg"
+    assert dictate_response.headers["content-type"] == "audio/wav"
 
     command_response = client.post(
         "/voice/command",
@@ -189,6 +190,103 @@ def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     assert command_response.json()["intent"] == "next"
     assert command_response.json()["cursor_index"] == 1
     assert emails.documents[0]["flagged"] is True
+
+
+@pytest.mark.parametrize(
+    ("transcript", "expected_intent", "expected_cursor"),
+    [
+        ("next email", "next", 1),
+        ("go back", "previous", 0),
+        ("repeat that", "repeat", 0),
+        ("flag this", "flag", 0),
+        ("skip this", "skip", 1),
+        ("summarize this", "summarize", 0),
+        ("stop playback", "stop", 0),
+    ],
+)
+def test_voice_commands_map_intents_and_update_cursor(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+    transcript: str,
+    expected_intent: str,
+    expected_cursor: int,
+) -> None:
+    client, _, sessions = api_client
+    client.post("/inbox/demo")
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "transcribe_command_saaras",
+        lambda *_: transcript,
+    )
+
+    response = client.post(
+        "/voice/command",
+        files={"audio": ("command.webm", b"webm audio", "audio/webm")},
+        data={"session_id": "intent-session"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["transcript"] == transcript
+    assert response.json()["intent"] == expected_intent
+    assert response.json()["cursor_index"] == expected_cursor
+    if expected_intent == "skip":
+        assert sessions.documents[0]["skipped_ids"]
+
+
+def test_voice_endpoints_return_explicit_errors_for_empty_audio_and_api_failures(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+
+    empty_response = client.post(
+        "/voice/command",
+        files={"audio": ("empty.webm", b"", "audio/webm")},
+        data={"session_id": "empty-session"},
+    )
+    assert empty_response.status_code == 400
+
+    def fail_transcription(*_args: Any) -> str:
+        raise RuntimeError("Sarvam speech service unavailable")
+
+    monkeypatch.setattr(voice.sarvam_client, "transcribe_command_saaras", fail_transcription)
+    speech_response = client.post(
+        "/voice/command",
+        files={"audio": ("command.webm", b"webm audio", "audio/webm")},
+        data={"session_id": "failure-session"},
+    )
+    assert speech_response.status_code == 502
+
+    def fail_synthesis(*_args: Any) -> bytes:
+        raise RuntimeError("Sarvam speech service unavailable")
+
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", fail_synthesis)
+    client.post("/inbox/demo")
+    audio_response = client.get("/dictate/email-003")
+    assert audio_response.status_code == 502
+
+    def missing_api_key(*_args: Any) -> bytes:
+        raise SarvamConfigurationError("SARVAM_API_KEY is missing")
+
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", missing_api_key)
+    configuration_response = client.get("/dictate/email-003")
+    assert configuration_response.status_code == 503
+
+
+def test_voice_command_returns_422_when_transcription_has_no_speech(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    monkeypatch.setattr(voice.sarvam_client, "transcribe_command_saaras", lambda *_: " ")
+
+    response = client.post(
+        "/voice/command",
+        files={"audio": ("command.webm", b"recorded audio", "audio/webm")},
+        data={"session_id": "silent-session"},
+    )
+
+    assert response.status_code == 422
 
 
 def test_plain_text_ingest_accepts_body_and_query_metadata(api_client) -> None:

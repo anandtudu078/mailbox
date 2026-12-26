@@ -1,5 +1,6 @@
 """Speech playback and voice-command endpoints."""
 
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -9,27 +10,49 @@ from fastapi.concurrency import run_in_threadpool
 
 from .. import db
 from ..models import EmailRecord, PlaybackSession
-from ..services.sarvam_client import SarvamClient
+from ..services.sarvam_client import (
+    SarvamAPIError,
+    SarvamClient,
+    SarvamConfigurationError,
+)
 from .common import get_or_create_session, list_email_records, toggle_email_flag
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
+_MAX_AUDIO_BYTES = 10 * 1024 * 1024
+_AUDIO_FILE_EXTENSIONS = {
+    ".aac",
+    ".aiff",
+    ".amr",
+    ".flac",
+    ".m4a",
+    ".mp3",
+    ".mp4",
+    ".ogg",
+    ".opus",
+    ".wav",
+    ".webm",
+    ".wma",
+}
 
 
 def _parse_intent(transcript: str) -> str:
-    """Map a short spoken command or question to a supported voice intent."""
-    text = transcript.casefold().strip()
-    if re.search(r"\b(skip|pass)\b", text):
-        return "skip"
-    if re.search(r"\b(flag|mark important|save this)\b", text):
-        return "flag"
-    if re.search(r"\b(explain|elaborate|tell me more)\b", text):
-        return "explain"
-    if re.search(r"\b(next|continue|move on)\b", text):
-        return "next"
-    if re.search(r"\b(qa|answer|what|when|who|where|why|how|question|query)\b", text):
-        return "qa"
+    """Map a short spoken command to one of the supported playback intents."""
+    text = " ".join(transcript.casefold().split())
+    patterns = (
+        ("previous", r"\b(previous|prev|back|go back|earlier)\b"),
+        ("repeat", r"\b(repeat|again|replay)\b"),
+        ("summarize", r"\b(summarize|summary|sum up|recap)\b"),
+        ("stop", r"\b(stop|pause|end playback)\b"),
+        ("skip", r"\b(skip|pass)\b"),
+        ("flag", r"\b(flag|mark important|save this)\b"),
+        ("next", r"\b(next|continue|move on)\b"),
+    )
+    for intent, pattern in patterns:
+        if re.search(pattern, text):
+            return intent
     return "unknown"
 
 
@@ -76,18 +99,35 @@ async def dictate_email(
     email_id: str,
     lang: str = Query(default="hi-IN", min_length=2),
 ) -> Response:
-    """Synthesize an email summary and return it as an MPEG audio response."""
+    """Synthesize an email summary and return playable WAV audio."""
     document = await db.get_emails_collection().find_one({"id": email_id})
     if document is None:
         raise HTTPException(status_code=404, detail="Email not found")
     email = EmailRecord.model_validate(document)
-    audio = await run_in_threadpool(sarvam_client.synthesize_speech_bulbul, email.summary, lang)
+    try:
+        audio = await run_in_threadpool(
+            sarvam_client.synthesize_speech_bulbul,
+            _spoken_details(email),
+            lang,
+        )
+    except SarvamConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+    except SarvamAPIError as exc:
+        logger.warning("Sarvam Bulbul synthesis failed")
+        raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Email has no text to synthesize") from exc
+    except Exception as exc:
+        logger.warning("Sarvam Bulbul synthesis failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
+    if not audio:
+        raise HTTPException(status_code=502, detail="Speech synthesis returned empty audio")
     safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", email.id)
     return Response(
         content=audio,
-        media_type="audio/mpeg",
+        media_type="audio/wav",
         headers={
-            "Content-Disposition": f'inline; filename="email-{safe_id}.mp3"',
+            "Content-Disposition": f'inline; filename="email-{safe_id}.wav"',
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
         },
@@ -99,19 +139,41 @@ async def voice_command(
     audio: UploadFile = File(...),
     session_id: str = Form(..., min_length=1),
 ) -> dict[str, Any]:
-    """Transcribe a WebM command and update the selected playback session."""
-    if (audio.content_type or "").split(";", 1)[0].strip().lower() != "audio/webm":
-        raise HTTPException(status_code=415, detail="Voice commands must be uploaded as audio/webm")
-    audio_bytes = await audio.read()
+    """Transcribe an uploaded audio command and update its playback session."""
+    content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
+    extension = (audio.filename or "").rsplit(".", 1)[-1].lower()
+    is_audio_file = content_type.startswith("audio/") or (
+        content_type == "application/octet-stream"
+        and f".{extension}" in _AUDIO_FILE_EXTENSIONS
+    )
+    if not is_audio_file:
+        raise HTTPException(status_code=415, detail="Upload a supported audio file")
+    audio_bytes = await audio.read(_MAX_AUDIO_BYTES + 1)
+    await audio.close()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Audio content is empty")
+    if len(audio_bytes) > _MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Audio upload exceeds the 10 MB limit")
 
     filename = audio.filename or "command.webm"
-    transcript = await run_in_threadpool(
-        sarvam_client.transcribe_command_saaras,
-        audio_bytes,
-        filename,
-    )
+    try:
+        transcript = await run_in_threadpool(
+            sarvam_client.transcribe_command_saaras,
+            audio_bytes,
+            filename,
+        )
+    except SarvamConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+    except SarvamAPIError as exc:
+        logger.warning("Sarvam Saaras transcription failed")
+        raise HTTPException(status_code=502, detail="Speech transcription service failed") from exc
+    except Exception as exc:
+        logger.warning("Sarvam Saaras transcription failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Speech transcription service failed") from exc
+    transcript = transcript.strip()
+    if not transcript:
+        raise HTTPException(status_code=422, detail="No speech could be recognized in the audio")
+
     intent = _parse_intent(transcript)
     session = await get_or_create_session(session_id)
     records = await list_email_records()
@@ -123,6 +185,13 @@ async def voice_command(
         session = await _save_cursor(session_id, cursor_index)
         current = _current_email(records, cursor_index)
         reply = f"Next email: {current.subject}. {_spoken_details(current)}" if current else "There are no more emails in your queue."
+    elif intent == "previous":
+        cursor_index = max(cursor_index - 1, 0)
+        session = await _save_cursor(session_id, cursor_index)
+        current = _current_email(records, cursor_index)
+        reply = f"Previous email: {current.subject}. {_spoken_details(current)}" if current else "There are no emails in your queue."
+    elif intent == "repeat":
+        reply = f"Repeating: {current.subject}. {_spoken_details(current)}" if current else "There is no current email to repeat."
     elif intent == "skip":
         skipped_id = current.id if current else None
         cursor_index = min(cursor_index + 1, len(records)) if current else cursor_index
@@ -140,19 +209,17 @@ async def voice_command(
                 flagged_email, session = toggle_result
                 state = "Flagged" if flagged_email.flagged else "Removed the flag from"
                 reply = f"{state}: {flagged_email.subject}."
-    elif intent == "explain" and current is not None:
-        reply = f"{current.subject}. {_spoken_details(current)}"
-        session = await _save_cursor(session_id, cursor_index)
-    elif intent == "qa" and current is not None:
-        reply = f"Based on the email, {current.summary}"
-        session = await _save_cursor(session_id, cursor_index)
+    elif intent == "summarize" and current is not None:
+        reply = _spoken_details(current)
+    elif intent == "stop":
+        reply = "Playback stopped. Your place in the queue is saved."
     else:
         if intent == "unknown":
-            reply = "I couldn't understand that command. Try next, skip, flag, explain, or ask a question."
-        elif intent == "explain":
-            reply = "There is no current email to explain."
+            reply = "I couldn't understand that command. Try next, previous, repeat, flag, skip, summarize, or stop."
+        elif intent == "summarize":
+            reply = "There is no current email to summarize."
         else:
-            reply = "There is no current email to answer questions about."
+            reply = "There is no current email for that command."
         session = await _save_cursor(session_id, cursor_index)
 
     return {

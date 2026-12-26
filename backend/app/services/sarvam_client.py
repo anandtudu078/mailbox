@@ -1,15 +1,29 @@
 """Small, failure-tolerant wrapper around Sarvam text and speech APIs."""
 
+import base64
 import json
 import logging
 import re
 from collections.abc import Mapping
+from io import BytesIO
 from typing import Any
 
 from ..config import normalize_api_key, settings
 
 
 logger = logging.getLogger(__name__)
+
+
+class SarvamServiceError(RuntimeError):
+    """Base error for speech operations that cannot be completed by Sarvam."""
+
+
+class SarvamConfigurationError(SarvamServiceError):
+    """Raised when a speech operation requires an API key that is not configured."""
+
+
+class SarvamAPIError(SarvamServiceError):
+    """Raised when the configured Sarvam SDK or API fails a speech operation."""
 
 
 class SarvamClient:
@@ -25,8 +39,8 @@ class SarvamClient:
                 from sarvamai import SarvamAI
 
                 self._client = SarvamAI(api_subscription_key=self.api_key)
-            except Exception as exc:  # Keep local development usable without SDK setup.
-                logger.warning("Could not initialize Sarvam SDK: %s", exc)
+            except Exception:  # Keep local development usable without SDK setup.
+                logger.warning("Could not initialize Sarvam SDK; speech endpoints are unavailable")
 
     def classify_email_prism(
         self,
@@ -118,14 +132,61 @@ class SarvamClient:
         return _summary_fallback(subject, body_clean)
 
     def synthesize_speech_bulbul(self, text: str, lang: str = "hi-IN") -> bytes:
-        """Stub for the Bulbul text-to-speech integration planned for Step 2.5."""
-        # TODO: Connect this wrapper to the Bulbul speech synthesis endpoint in Step 2.5.
-        return b""
+        """Synthesize a spoken summary and return decoded WAV bytes from Bulbul."""
+        if not text.strip():
+            raise ValueError("Speech text cannot be empty")
+        client = self._speech_client()
+        try:
+            response = client.text_to_speech.convert(
+                text=text,
+                language_code=lang,
+                model="bulbul:v4-flash",
+                speaker="ritu_hi_customer",
+                output_audio_codec="wav",
+            )
+            encoded_audio = _field(response, "audios")
+            if isinstance(encoded_audio, str):
+                encoded_audio = [encoded_audio]
+            if not isinstance(encoded_audio, (list, tuple)):
+                raise ValueError("Sarvam returned an invalid audio response")
+            audio_base64 = "".join(str(chunk) for chunk in encoded_audio if chunk)
+            if not audio_base64:
+                raise ValueError("Sarvam returned no synthesized audio")
+            return base64.b64decode(audio_base64, validate=True)
+        except SarvamServiceError:
+            raise
+        except Exception as exc:
+            _log_api_failure("Sarvam Bulbul synthesis", exc)
+            raise SarvamAPIError("Sarvam text-to-speech request failed") from exc
 
     def transcribe_command_saaras(self, audio_bytes: bytes, filename: str) -> str:
-        """Stub for the Saaras speech-to-text integration planned for Step 2.5."""
-        # TODO: Connect this wrapper to the Saaras transcription endpoint in Step 2.5.
-        return ""
+        """Transcribe uploaded audio bytes to text with Saaras."""
+        if not audio_bytes:
+            raise ValueError("Audio content cannot be empty")
+        client = self._speech_client()
+        try:
+            audio_file = BytesIO(audio_bytes)
+            audio_file.name = filename or "command.webm"
+            response = client.speech_to_text.transcribe(
+                file=audio_file,
+                model="saaras:v4",
+                mode="transcribe",
+            )
+            transcript = str(_field(response, "transcript") or "").strip()
+            return transcript
+        except SarvamServiceError:
+            raise
+        except Exception as exc:
+            _log_api_failure("Sarvam Saaras transcription", exc)
+            raise SarvamAPIError("Sarvam speech-to-text request failed") from exc
+
+    def _speech_client(self) -> Any:
+        """Return the initialized SDK client or raise a clear configuration error."""
+        if not self.api_key:
+            raise SarvamConfigurationError("SARVAM_API_KEY is missing")
+        if self._client is None:
+            raise SarvamAPIError("Sarvam SDK client is unavailable")
+        return self._client
 
 
 def _field(value: Any, name: str) -> Any:
