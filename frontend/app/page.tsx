@@ -85,6 +85,7 @@ export default function InboxPage() {
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
   const [queueLoading, setQueueLoading] = useState(true);
   const [demoLoading, setDemoLoading] = useState(false);
+  const [wakingServer, setWakingServer] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState("");
@@ -104,32 +105,55 @@ export default function InboxPage() {
   const replyChunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const slowWakeupRequestsRef = useRef(0);
 
-  const refreshQueue = useCallback(async () => {
-    setQueueLoading(true);
+  const showWakeupStatusOnSlowRequest = useCallback(async <T,>(request: () => Promise<T>): Promise<T> => {
+    let wakeupShown = false;
+    const timeout = window.setTimeout(() => {
+      wakeupShown = true;
+      slowWakeupRequestsRef.current += 1;
+      setWakingServer(true);
+    }, 3000);
     try {
-      const response = await fetch(
-        `${API_BASE}/inbox/queue?session_id=${encodeURIComponent(SESSION_ID)}`,
-        { cache: "no-store" },
-      );
-      if (!response.ok) throw new Error(await responseError(response));
-      const payload = (await response.json()) as QueueResponse;
-      const grouped = Object.fromEntries(
-        BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
-      ) as Record<Bucket, EmailRecord[]>;
-      setEmails(BUCKETS.flatMap((bucket) => grouped[bucket]));
-      setCounts(
-        Object.fromEntries(BUCKETS.map((bucket) => [bucket, grouped[bucket].length])) as Record<Bucket, number>,
-      );
-      setCurrentEmailId(payload.cursor?.current_email_id ?? null);
-      setError("");
+      return await request();
     } finally {
-      setQueueLoading(false);
+      window.clearTimeout(timeout);
+      if (wakeupShown) {
+        slowWakeupRequestsRef.current -= 1;
+        setWakingServer(slowWakeupRequestsRef.current > 0);
+      }
     }
   }, []);
 
+  const refreshQueue = useCallback(async (showWakeupStatus = false) => {
+    setQueueLoading(true);
+    try {
+      const loadQueue = async () => {
+        const response = await fetch(
+          `${API_BASE}/inbox/queue?session_id=${encodeURIComponent(SESSION_ID)}`,
+          { cache: "no-store" },
+        );
+        if (!response.ok) throw new Error(await responseError(response));
+        const payload = (await response.json()) as QueueResponse;
+        const grouped = Object.fromEntries(
+          BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
+        ) as Record<Bucket, EmailRecord[]>;
+        setEmails(BUCKETS.flatMap((bucket) => grouped[bucket]));
+        setCounts(
+          Object.fromEntries(BUCKETS.map((bucket) => [bucket, grouped[bucket].length])) as Record<Bucket, number>,
+        );
+        setCurrentEmailId(payload.cursor?.current_email_id ?? null);
+        setError("");
+      };
+      if (showWakeupStatus) await showWakeupStatusOnSlowRequest(loadQueue);
+      else await loadQueue();
+    } finally {
+      setQueueLoading(false);
+    }
+  }, [showWakeupStatusOnSlowRequest]);
+
   useEffect(() => {
-    void refreshQueue().catch((loadError: unknown) => {
+    void refreshQueue(true).catch((loadError: unknown) => {
       setError(loadError instanceof Error ? loadError.message : "Could not connect to the mailbox API.");
     });
     return () => {
@@ -148,8 +172,10 @@ export default function InboxPage() {
     setDemoLoading(true);
     setError("");
     try {
-      const response = await fetch(`${API_BASE}/inbox/demo`, { method: "POST" });
-      if (!response.ok) throw new Error(await responseError(response));
+      await showWakeupStatusOnSlowRequest(async () => {
+        const response = await fetch(`${API_BASE}/inbox/demo`, { method: "POST" });
+        if (!response.ok) throw new Error(await responseError(response));
+      });
       await refreshQueue();
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Could not load the demo inbox.");
@@ -372,6 +398,12 @@ export default function InboxPage() {
             </button>
           </div>
         </header>
+
+        {wakingServer && (
+          <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status" aria-live="polite">
+            Waking up server… (first load on Render free tier takes ~30–45s)
+          </div>
+        )}
 
         <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Inbox counts">
           {BUCKETS.map((bucket) => (
