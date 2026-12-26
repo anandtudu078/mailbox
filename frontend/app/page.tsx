@@ -21,6 +21,7 @@ interface EmailRecord {
   deadline: string | null;
   queue_rank: number;
   flagged: boolean;
+  status?: "processing" | "ready" | "failed";
 }
 
 interface QueueResponse {
@@ -129,6 +130,9 @@ export default function InboxPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
   const [addressCopied, setAddressCopied] = useState(false);
+  const [clearConfirmationOpen, setClearConfirmationOpen] = useState(false);
+  const [clearingInbox, setClearingInbox] = useState(false);
+  const [privacyToast, setPrivacyToast] = useState("");
   const [emails, setEmails] = useState<EmailRecord[]>([]);
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [soundEnabled, setSoundEnabled] = useState(false);
@@ -174,6 +178,7 @@ export default function InboxPage() {
   const knownEmailIdsRef = useRef<Set<string> | null>(null);
   const emailCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const slowWakeupRequestsRef = useRef(0);
+  const queueRequestVersionRef = useRef(0);
 
   const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
@@ -274,6 +279,7 @@ export default function InboxPage() {
 
   const refreshQueue = useCallback(async (showWakeupStatus = false, silent = false) => {
     if (!sessionId) return;
+    const requestVersion = ++queueRequestVersionRef.current;
     if (!silent) setQueueLoading(true);
     try {
       const loadQueue = async () => {
@@ -283,6 +289,7 @@ export default function InboxPage() {
         );
         if (!response.ok) throw new Error(await responseError(response));
         const payload = (await response.json()) as QueueResponse;
+        if (requestVersion !== queueRequestVersionRef.current) return;
         setInboundEmailDomain(payload.inbound_email_domain || DEFAULT_INBOUND_EMAIL_DOMAIN);
         const grouped = Object.fromEntries(
           BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
@@ -309,6 +316,62 @@ export default function InboxPage() {
       if (!silent) setQueueLoading(false);
     }
   }, [playInterfaceChime, sessionId, showWakeupStatusOnSlowRequest]);
+
+  async function clearInboxData() {
+    if (!sessionId || clearingInbox) return;
+    setClearingInbox(true);
+    setError("");
+    try {
+      const response = await fetch(
+        `${API_BASE}/inbox/clear?session_id=${encodeURIComponent(sessionId)}`,
+        { method: "DELETE" },
+      );
+      if (!response.ok) throw new Error(await responseError(response));
+      const result = (await response.json()) as { deleted_count: number };
+
+      queueRequestVersionRef.current += 1;
+      const player = audioRef.current;
+      if (player) {
+        player.onplay = null;
+        player.onpause = null;
+        player.ontimeupdate = null;
+        player.onended = null;
+        player.pause();
+      }
+      audioRef.current = null;
+      audioEmailIdRef.current = null;
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+      setCurrentEmailId(null);
+      setIsPlaying(false);
+      setSpeechBusy(false);
+      setPlaybackProgress(0);
+      setEmails([]);
+      setCounts(EMPTY_COUNTS);
+      setTranslations({});
+      setTargetLanguages({});
+      setReplyTexts({});
+      setFlaggedActionId(null);
+      setVoiceResult(null);
+      setActiveFilter("ALL");
+      setFocusMode(false);
+      setClearConfirmationOpen(false);
+      knownEmailIdsRef.current = new Set();
+      setPrivacyToast(result.deleted_count > 0
+        ? `${result.deleted_count} email${result.deleted_count === 1 ? "" : "s"} cleared.`
+        : "Your inbox was already clear.");
+    } catch (clearError) {
+      setError(clearError instanceof Error ? clearError.message : "Could not clear this inbox.");
+    } finally {
+      setClearingInbox(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!privacyToast) return;
+    const timeout = window.setTimeout(() => setPrivacyToast(""), 2600);
+    return () => window.clearTimeout(timeout);
+  }, [privacyToast]);
 
   useEffect(() => {
     setSessionId(getPersistentSessionId());
@@ -526,7 +589,7 @@ export default function InboxPage() {
   }
 
   async function playEmail(email: EmailRecord) {
-    if (!sessionId) return;
+    if (!sessionId || (email.status && email.status !== "ready")) return;
     await prepareAudioContextForPlayback();
     const requestId = ++audioRequestIdRef.current;
     setError("");
@@ -600,7 +663,7 @@ export default function InboxPage() {
   }
 
   function togglePlayback() {
-    if (!activeEmail) return;
+    if (!activeEmail || (activeEmail.status && activeEmail.status !== "ready")) return;
     const player = audioRef.current;
     if (player && audioEmailIdRef.current === currentEmailId && !player.paused) {
       player.pause();
@@ -838,6 +901,22 @@ export default function InboxPage() {
           </div>
           <div className="flex flex-wrap gap-3">
             <button
+              aria-expanded={clearConfirmationOpen}
+              aria-label="Clear my inbox data"
+              className="privacy-clear-button"
+              disabled={!sessionId || clearingInbox}
+              onClick={() => {
+                setError("");
+                setClearConfirmationOpen((open) => !open);
+              }}
+              type="button"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                <path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Clear data
+            </button>
+            <button
               aria-pressed={soundEnabled}
               aria-label={soundEnabled ? "Mute interface sounds" : "Enable interface sounds"}
               className={`sound-toggle rounded-xl border border-[#dce4dc] px-3 py-3 text-xs font-semibold ${soundEnabled ? "is-enabled" : ""}`}
@@ -860,6 +939,32 @@ export default function InboxPage() {
             </span>
           </div>
         </header>
+
+        {clearConfirmationOpen && (
+          <section className="privacy-confirmation" aria-label="Confirm inbox deletion">
+            <p>Delete all emails for this session?</p>
+            <div className="flex items-center gap-2">
+              <button
+                className="privacy-confirm-cancel"
+                disabled={clearingInbox}
+                onClick={() => setClearConfirmationOpen(false)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="privacy-confirm-clear"
+                disabled={clearingInbox}
+                onClick={() => void clearInboxData()}
+                type="button"
+              >
+                {clearingInbox ? "Clearing…" : "Clear"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {privacyToast && <div className="privacy-toast" role="status" aria-live="polite">{privacyToast}</div>}
 
         <section className="hero-panel" aria-label="Voice-first inbox">
           <div className="hero-copy relative z-10">
@@ -1136,6 +1241,8 @@ export default function InboxPage() {
                     <span className={`bucket-pill bucket-${focusEmail.bucket.toLowerCase()} rounded-full px-3 py-1 text-xs font-bold tracking-[0.13em]`}>
                       {focusEmail.bucket === "URGENT" ? "Urgent" : focusEmail.bucket === "UNCERTAIN" ? "Uncertain" : focusEmail.bucket === "FYI" ? "FYI" : "Noise"}
                     </span>
+                    {focusEmail.status === "processing" && <span className="email-status-badge is-processing"><span aria-hidden="true" />Summarizing…</span>}
+                    {focusEmail.status === "failed" && <span className="email-status-badge is-failed">Processing failed · Forward again</span>}
                     {focusEmail.flagged && <span className="text-xs font-semibold text-amber-300">★ Flagged</span>}
                     <span className="ml-auto text-xs text-[#718078]">Focus mode · {emails.findIndex((email) => email.id === focusEmail.id) + 1} of {emails.length}</span>
                   </div>
@@ -1158,6 +1265,7 @@ export default function InboxPage() {
                     <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button">‹</button>
                     <button
                       className="focus-play-button"
+                      disabled={focusEmail.status === "processing" || focusEmail.status === "failed"}
                       onClick={() => {
                         if (focusEmail.id === currentEmailId) togglePlayback();
                         else void playEmail(focusEmail);
@@ -1206,6 +1314,8 @@ export default function InboxPage() {
                         <span className={`bucket-pill bucket-${email.bucket.toLowerCase()} rounded-full px-2.5 py-1 text-[10px] font-bold tracking-[0.13em]`}>
                           {email.bucket === "URGENT" ? "Urgent" : email.bucket === "UNCERTAIN" ? "Uncertain" : email.bucket === "FYI" ? "FYI" : "Noise"}
                         </span>
+                        {email.status === "processing" && <span className="email-status-badge is-processing"><span aria-hidden="true" />Summarizing…</span>}
+                        {email.status === "failed" && <span className="email-status-badge is-failed">Processing failed · Forward again</span>}
                         {email.id === currentEmailId && <span className="text-xs font-semibold text-[#176f50]">Current</span>}
                         {email.flagged && <span className="text-xs font-semibold text-amber-300">★ Flagged</span>}
                       </div>
@@ -1306,7 +1416,8 @@ export default function InboxPage() {
                       />
                     </div>
                     <button
-                      className="flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed]"
+                      className="flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-not-allowed disabled:opacity-45"
+                      disabled={email.status === "processing" || email.status === "failed"}
                       onClick={() => {
                         if (email.id === currentEmailId) togglePlayback();
                         else void playEmail(email);
@@ -1351,6 +1462,7 @@ export default function InboxPage() {
               <button
                 aria-label={isPlaying ? "Pause audio" : "Play audio"}
                 className="flex h-11 w-11 items-center justify-center rounded-full bg-[#176f50] text-lg font-bold text-white shadow-sm transition hover:bg-[#10593f]"
+                disabled={activeEmail.status === "processing" || activeEmail.status === "failed"}
                 onClick={togglePlayback}
                 type="button"
               >
