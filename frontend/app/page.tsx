@@ -8,6 +8,7 @@ const QUEUE_FILTERS = ["ALL", ...BUCKETS] as const;
 type QueueFilter = (typeof QUEUE_FILTERS)[number];
 const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop"] as const;
 type VoiceCommand = (typeof VOICE_COMMANDS)[number];
+type QuickAction = { kind: "otp" | "amount" | "deadline"; label: string; value?: string };
 
 interface EmailRecord {
   id: string;
@@ -113,8 +114,9 @@ type PlaybackLanguage = (typeof PLAYBACK_LANGUAGES)[number]["code"];
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "mailbox_session_id";
 const THEME_STORAGE_KEY = "mailbox_theme";
+const PLAYBACK_SPEED_STORAGE_KEY = "mailbox_playback_speed";
 const DEFAULT_INBOUND_EMAIL_DOMAIN = process.env.NEXT_PUBLIC_INBOUND_EMAIL_DOMAIN || "yiacaliesi.resend.app";
-const PLAYBACK_SPEEDS = [1, 1.25, 1.5] as const;
+const PLAYBACK_SPEEDS = [1, 1.25, 1.5, 2] as const;
 const EMPTY_COUNTS: Record<Bucket, number> = {
   URGENT: 0,
   UNCERTAIN: 0,
@@ -127,6 +129,22 @@ function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainingSeconds = seconds % 60;
   return remainingSeconds ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
+}
+
+function getQuickActions(email: EmailRecord): QuickAction[] {
+  const source = `${email.subject}\n${email.summary}\n${email.body_clean ?? ""}`;
+  const otpMatch = source.match(/\b(?:otp|one[-\s]?time(?:\s+password)?|verification\s+code|verify(?:\s+your)?\s+code|security\s+code|code)\b[\s:#=-]{0,20}(?:is\s+)?(\d{4,8})\b/i)
+    ?? source.match(/\b(\d{4,8})\b[\s,.;:!'-]{0,20}(?:is\s+your\s+)?(?:otp|one[-\s]?time(?:\s+password)?|verification\s+code|security\s+code)\b/i);
+  const amountMatch = source.match(/(?:₹|\$|€|£|Rs\.?|INR)\s*(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?/i);
+  const deadlineMatch = source.match(/\b(?:due\s+(?:today|tonight|tomorrow|in\s+\d+\s+(?:hours?|days?))|(?:before|by)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)|(?:deadline|submission|confirmation)\s+(?:is\s+)?(?:today|tonight|tomorrow)|(?:due|submit|confirm|respond)\s+(?:by|before)\s+[^,.;\n]{1,28}|by\s+(?:today|tonight|tomorrow))/i)
+    ?? source.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b/i);
+
+  const actions: QuickAction[] = [];
+  if (otpMatch) actions.push({ kind: "otp", label: `OTP ${otpMatch[1]}`, value: otpMatch[1] });
+  if (amountMatch) actions.push({ kind: "amount", label: amountMatch[0].replace(/\s+/g, " ").trim() });
+  const deadline = email.deadline?.trim() || deadlineMatch?.[0]?.trim();
+  if (deadline) actions.push({ kind: "deadline", label: email.deadline ? `Due ${deadline}` : deadline });
+  return actions.slice(0, 3);
 }
 
 async function responseError(response: Response): Promise<string> {
@@ -199,6 +217,7 @@ export default function InboxPage() {
   const [dashboardView, setDashboardView] = useState<"inbox" | "briefings" | "drafts">("inbox");
   const [searchQuery, setSearchQuery] = useState("");
   const [queueMode, setQueueMode] = useState<"priority" | "unread">("priority");
+  const [skipNoise, setSkipNoise] = useState(false);
   const [languageMode, setLanguageMode] = useState<PlaybackLanguage>("en-IN");
   const [doneEmailIds, setDoneEmailIds] = useState<string[]>([]);
   const [archivedEmailIds, setArchivedEmailIds] = useState<string[]>([]);
@@ -241,6 +260,8 @@ export default function InboxPage() {
   const [replyError, setReplyError] = useState("");
   const [replyCopiedEmailId, setReplyCopiedEmailId] = useState<string | null>(null);
   const [confirmationCodeCopied, setConfirmationCodeCopied] = useState(false);
+  const [quickActionCopiedId, setQuickActionCopiedId] = useState<string | null>(null);
+  const [playbackSpeedReady, setPlaybackSpeedReady] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -291,10 +312,10 @@ export default function InboxPage() {
   );
   const readyBriefingEmails = useMemo(
     () => emails
-      .filter((email) => !email.status || email.status === "ready")
+      .filter((email) => (!email.status || email.status === "ready") && (!skipNoise || email.bucket !== "NOISE"))
       .sort((left, right) => BUCKETS.indexOf(left.bucket) - BUCKETS.indexOf(right.bucket)
         || left.queue_rank - right.queue_rank),
-    [emails],
+    [emails, skipNoise],
   );
   const briefingDurationSeconds = readyBriefingEmails.length * 12;
   const courierUnreadCount = inboxZero ? 0 : emails.filter((email) =>
@@ -592,6 +613,18 @@ export default function InboxPage() {
     if (savedTheme === "holiday" || savedTheme === "obsidian") setTheme(savedTheme);
     setThemeReady(true);
   }, []);
+
+  useEffect(() => {
+    const savedSpeed = Number(window.localStorage.getItem(PLAYBACK_SPEED_STORAGE_KEY));
+    if (PLAYBACK_SPEEDS.includes(savedSpeed as (typeof PLAYBACK_SPEEDS)[number])) {
+      setPlaybackSpeed(savedSpeed as (typeof PLAYBACK_SPEEDS)[number]);
+    }
+    setPlaybackSpeedReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (playbackSpeedReady) window.localStorage.setItem(PLAYBACK_SPEED_STORAGE_KEY, String(playbackSpeed));
+  }, [playbackSpeed, playbackSpeedReady]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme === "obsidian" ? "dark" : "light";
@@ -930,6 +963,17 @@ export default function InboxPage() {
     }
   }
 
+  async function copyQuickAction(emailId: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      const copiedId = `${emailId}:${value}`;
+      setQuickActionCopiedId(copiedId);
+      window.setTimeout(() => setQuickActionCopiedId((current) => current === copiedId ? null : current), 1800);
+    } catch {
+      setError("Could not copy the verification code. Please select and copy it manually.");
+    }
+  }
+
   function openReplyComposer(email: EmailRecord) {
     setReplyModalEmailId(email.id);
     setReplyError("");
@@ -1167,6 +1211,10 @@ export default function InboxPage() {
     setBriefingActive(true);
     setInboxZero(false);
     void playEmail(readyBriefingEmails[0]);
+  }
+
+  function cyclePlaybackSpeed() {
+    setPlaybackSpeed((speed) => PLAYBACK_SPEEDS[(PLAYBACK_SPEEDS.indexOf(speed) + 1) % PLAYBACK_SPEEDS.length]);
   }
 
   function handleBriefingAction() {
@@ -2533,7 +2581,18 @@ export default function InboxPage() {
                     <button className={queueMode === "priority" ? "is-active" : ""} onClick={() => setQueueMode("priority")} type="button">Priority Flow</button>
                     <button className={queueMode === "unread" ? "is-active" : ""} onClick={() => setQueueMode("unread")} type="button">Unread <span>{unreadCount}</span></button>
                   </div>
-                  <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
+                  <div className="triage-playback-actions">
+                    <button
+                      aria-pressed={skipNoise}
+                      className={`triage-skip-noise ${skipNoise ? "is-active" : ""}`}
+                      onClick={() => setSkipNoise((enabled) => !enabled)}
+                      title={skipNoise ? "Noise emails are skipped in voice briefings" : "Include Noise emails in voice briefings"}
+                      type="button"
+                    >
+                      <span aria-hidden="true">{skipNoise ? "✓" : "◌"}</span>Skip Noise
+                    </button>
+                    <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
+                  </div>
                 </div>
                 <div className="triage-queue-meta"><span>{filteredDashboardEmails.length} {filteredDashboardEmails.length === 1 ? "message" : "messages"}</span><span>Sorted by priority</span></div>
                 {queueLoading && emails.length === 0 ? <div className="triage-empty-state"><span className="triage-loading-dot" /><strong>Connecting to your inbox…</strong><p>Your private queue will appear here.</p></div>
@@ -2543,6 +2602,7 @@ export default function InboxPage() {
                         const translated = translations[email.id]?.target_language_code === languageMode
                           ? translations[email.id]
                           : undefined;
+                        const quickActions = getQuickActions(email);
                         const done = doneEmailIds.includes(email.id);
                         return (
                           <article
@@ -2562,6 +2622,29 @@ export default function InboxPage() {
                               <button className="triage-email-heading" onClick={() => { if (email.id !== currentEmailId) audioRef.current?.pause(); setCurrentEmailId(email.id); }} type="button">{email.subject}</button>
                               <p className="triage-email-sender">{email.sender}</p>
                               <p className="triage-email-summary">{translated?.summary ?? email.summary}</p>
+                              {quickActions.length > 0 && (
+                                <div className="triage-quick-actions" aria-label="Quick email actions">
+                                  {quickActions.map((action) => {
+                                    const copiedId = `${email.id}:${action.value ?? ""}`;
+                                    return action.kind === "otp" ? (
+                                      <button
+                                        aria-label={quickActionCopiedId === copiedId ? `Copied verification code ${action.value}` : `Copy verification code ${action.value}`}
+                                        className={`triage-quick-action is-otp ${quickActionCopiedId === copiedId ? "is-copied" : ""}`}
+                                        key={`${action.kind}:${action.label}`}
+                                        onClick={() => void copyQuickAction(email.id, action.value ?? "")}
+                                        title="Copy verification code"
+                                        type="button"
+                                      >
+                                        {quickActionCopiedId === copiedId ? "✓ Copied!" : action.label}
+                                      </button>
+                                    ) : (
+                                      <span className={`triage-quick-action is-${action.kind}`} key={`${action.kind}:${action.label}`}>
+                                        {action.label}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
                               {translated && <p className="triage-translated-label">Translated · {TRANSLATION_LANGUAGES.find((item) => item.code === translated.target_language_code)?.label ?? "Hindi"}</p>}
                               <div className="triage-card-footer"><span className="triage-prism-badge">PRISM <b>{Math.round(email.confidence * 100)}%</b></span>{email.action_item && <span className="triage-action-preview">Action · {translated?.action_item ?? email.action_item}</span>}{(translated?.deadline ?? email.deadline) && <span className="triage-deadline">Due · {translated?.deadline ?? email.deadline}</span>}</div>
                             </div>
@@ -2788,8 +2871,9 @@ export default function InboxPage() {
               {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
             </div>
             <button
+              aria-label={`Playback speed ${playbackSpeed} times. Click to change.`}
               className="shrink-0 rounded-lg border border-[#e4e9e3] px-3 py-2 text-xs font-bold text-[#53645a] transition hover:bg-[#f5f8f4]"
-              onClick={() => setPlaybackSpeed((speed) => PLAYBACK_SPEEDS[(PLAYBACK_SPEEDS.indexOf(speed) + 1) % PLAYBACK_SPEEDS.length])}
+              onClick={cyclePlaybackSpeed}
               type="button"
             >
               {playbackSpeed}×
@@ -2823,7 +2907,7 @@ export default function InboxPage() {
           </div>
           <div className={`triage-player-waveform ${isPlaying ? "is-playing" : ""}`} aria-label={isPlaying ? "Audio playing" : "Audio paused"}>{Array.from({ length: 11 }, (_, index) => <span key={index} />)}</div>
           <button aria-label={recording ? "Stop microphone" : "Start microphone"} className={`triage-player-mic ${recording ? "is-listening" : ""}`} disabled={voiceBusy} onClick={() => void recordOrUploadCommand()} type="button">{recording ? "■" : "●"}<span className="sr-only">{recording ? "Stop microphone" : "Voice command"}</span></button>
-          <button className="triage-player-speed" onClick={() => setPlaybackSpeed((speed) => PLAYBACK_SPEEDS[(PLAYBACK_SPEEDS.indexOf(speed) + 1) % PLAYBACK_SPEEDS.length])} type="button">{playbackSpeed}×</button>
+          <button aria-label={`Playback speed ${playbackSpeed} times. Click to change.`} className="triage-player-speed" onClick={cyclePlaybackSpeed} type="button">{playbackSpeed}×</button>
           <div className="triage-engine-status"><span className="triage-engine-dot" />Sarvam AI Engine: Saaras · 105B · Prism · Bulbul</div>
         </div>
       </div>
