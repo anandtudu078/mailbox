@@ -1223,10 +1223,8 @@ export default function InboxPage() {
         }
       }
       if (requestId !== audioRequestIdRef.current) return;
-      const spokenText = translation?.summary ?? email.summary;
       const query = new URLSearchParams({
         lang: requestedLanguage,
-        text: spokenText,
         session_id: sessionId,
       });
       const response = await fetch(

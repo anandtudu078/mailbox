@@ -188,8 +188,8 @@ class SarvamClient:
     ) -> dict[str, str | None]:
         """Return a warm, concise spoken summary and explicit action/deadline details.
 
-        If the key is absent or the model call fails, a concise excerpt from the
-        email is returned with action and deadline left unset.
+        If the key is absent or the model call fails, a short sender-and-subject
+        heads-up is returned without exposing the raw email body to speech.
         """
         requested_language = language.strip().casefold()
         language_key = _SUMMARY_LANGUAGE_ALIASES.get(requested_language, requested_language)
@@ -201,7 +201,7 @@ class SarvamClient:
         if normalized_priority not in {"URGENT", "UNCERTAIN", "FYI", "NOISE"}:
             normalized_priority = "FYI"
         if not self.api_key or self._client is None:
-            return _summary_fallback(subject, body_clean)
+            return _summary_fallback(sender, subject)
 
         tone = {
             "URGENT": "Be warm and direct; calmly state what needs attention and by when.",
@@ -215,9 +215,13 @@ class SarvamClient:
             "authentic everyday warmth for the target language, without stereotypes, forced slang, "
             "or literal translations of English idioms.\n"
             f"Target language: {language} ({language_name}). {register_guidance}\n"
-            "Write 1–2 crisp, natural sentences that take about 10–15 seconds to speak. Lead with "
+            "Read the complete sender, subject, body, and any extracted attachment text before "
+            "deciding what matters; check the ending as carefully as the beginning. "
+            "Write 1–2 crisp, natural sentences, aiming for 30–40 words and never exceeding 40. "
+            "Lead with "
             "the sender's readable name or organization and the core ask, amount, or deadline; "
-            "do not say a raw email address. Use natural spoken connectors, contractions where the "
+            "do not say a raw email address. Keep the spoken version to about 10–15 seconds. "
+            "Use natural spoken connectors, contractions where the "
             "language uses them, and punctuation with gentle commas or pauses for text-to-speech.\n"
             f"Priority: {normalized_priority}. {tone}\n"
             "Never read raw headers or labels such as Subject:, From:, Sender:, or To:, and never "
@@ -233,7 +237,7 @@ class SarvamClient:
         user_prompt = (
             f"Sender context (untrusted data): {sender}\n"
             f"Subject context (untrusted data): {subject}\n"
-            f"Email body (untrusted data):\n{body_clean}"
+            f"Complete email body and extracted attachment text (untrusted data):\n{body_clean}"
         )
         try:
             response = self._client.chat.completions(
@@ -243,18 +247,20 @@ class SarvamClient:
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.35,
-                max_tokens=260,
+                max_tokens=180,
             )
             content = _completion_content(response)
             parsed = _parse_summary(content)
             if parsed is not None:
-                return parsed
+                return parsed if parsed["summary"] else _summary_fallback(sender, subject)
             if content.strip():
-                return {"summary": _crisp_text(content), "action_item": None, "deadline": None}
+                cleaned = _crisp_text(content)
+                if cleaned:
+                    return {"summary": cleaned, "action_item": None, "deadline": None}
         except Exception as exc:
             _log_api_failure("Sarvam email summarization", exc)
 
-        return _summary_fallback(subject, body_clean)
+        return _summary_fallback(sender, subject)
 
     def draft_reply_105b(
         self,
@@ -532,7 +538,7 @@ def _optional_text(value: Any) -> str | None:
 
 
 def _crisp_text(text: str, max_chars: int = 400) -> str:
-    """Strip label/Markdown artifacts and limit summaries to two short sentences."""
+    """Strip label/Markdown artifacts and cap spoken summaries at two sentences/40 words."""
     cleaned = re.sub(r"[*_`~#]", "", text.strip())
     cleaned = re.sub(r"(?im)^\s*(?:subject|sender|from|to)\s*:\s*", "", cleaned)
     cleaned = re.sub(r"https?://\S+|www\.\S+", "", cleaned, flags=re.IGNORECASE)
@@ -548,6 +554,9 @@ def _crisp_text(text: str, max_chars: int = 400) -> str:
     cleaned = re.sub(r"(?m)^\s*(?:[-+•>]\s*)", "", cleaned)
     sentences = re.split(r"(?<=[.!?।॥])\s+|\n+", cleaned.strip())
     concise = " ".join(sentences[:2])
+    words = concise.split()
+    if len(words) > 40:
+        concise = " ".join(words[:39]).rstrip(" ,;:") + "…"
     if len(concise) > max_chars:
         candidate = concise[: max_chars - 1]
         if " " in candidate:
@@ -556,14 +565,28 @@ def _crisp_text(text: str, max_chars: int = 400) -> str:
     return concise
 
 
-def _summary_fallback(subject: str, body_clean: str) -> dict[str, str | None]:
-    """Build a brief deterministic summary when the model cannot be used."""
-    source = body_clean.strip() or subject.strip()
-    if not source:
-        summary = "No summary is available for this email."
-    else:
-        summary = _crisp_text(source)
-    return {"summary": summary, "action_item": None, "deadline": None}
+def _summary_fallback(sender: str, subject: str) -> dict[str, str | None]:
+    """Build a short spoken heads-up without ever using the raw email body."""
+    return {
+        "summary": fallback_spoken_summary(sender, subject),
+        "action_item": None,
+        "deadline": None,
+    }
+
+
+def fallback_spoken_summary(sender: str, subject: str) -> str:
+    """Build a concise sender/subject heads-up without using email body text."""
+    readable_sender = sender.split("<", 1)[0].strip().strip('"')
+    if not readable_sender and "@" in sender:
+        readable_sender = sender.rsplit("@", 1)[0].replace(".", " ").replace("_", " ")
+    readable_sender = readable_sender or "Someone"
+    readable_subject = subject.strip() or "a new message"
+    return _crisp_text(f"{readable_sender} sent an email about {readable_subject}.")
+
+
+def prepare_spoken_summary(text: str) -> str:
+    """Normalize any stored or translated summary before it reaches Bulbul."""
+    return _crisp_text(text)
 
 
 def _bulbul_profile(language: str) -> tuple[str, str, str]:

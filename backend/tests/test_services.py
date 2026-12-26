@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 from io import BytesIO
 import logging
 from types import SimpleNamespace
@@ -82,7 +83,7 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         "confidence": 0.0,
     }
     assert sarvam.summarize_email_105b("sender", "subject", "First sentence. Second sentence.") == {
-        "summary": "First sentence. Second sentence.",
+        "summary": "sender sent an email about subject.",
         "action_item": None,
         "deadline": None,
     }
@@ -252,6 +253,8 @@ def test_summary_prompt_adapts_language_and_priority(
     assert language_instruction in system_prompt
     assert tone_instruction in system_prompt
     assert "1–2 crisp, natural sentences" in system_prompt
+    assert "30–40 words and never exceeding 40" in system_prompt
+    assert "Read the complete sender, subject, body, and any extracted attachment text" in system_prompt
     assert "10–15 seconds" in system_prompt
     assert "Lead with the sender's readable name or organization" in system_prompt
     assert "Never read raw headers or labels" in system_prompt
@@ -259,6 +262,52 @@ def test_summary_prompt_adapts_language_and_priority(
     assert "Do not speak URLs" in system_prompt
     assert "punctuation with gentle commas or pauses" in system_prompt
     assert "Sender context (untrusted data): sender" in user_prompt
+
+
+def test_summary_postprocessing_caps_spoken_text_at_forty_words() -> None:
+    words = " ".join(f"word{index}" for index in range(50))
+
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps({"summary": words, "action_item": None, "deadline": None})
+                        )
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    summary = sarvam.summarize_email_105b("sender", "subject", "full body")
+
+    assert len(summary["summary"].split()) <= 40
+    assert summary["summary"].endswith("…")
+
+
+def test_empty_model_summary_falls_back_to_sender_and_subject() -> None:
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps({"summary": "", "action_item": None, "deadline": None})
+                        )
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+
+    assert sarvam.summarize_email_105b("Alex", "Invoice review", "A very long raw body") == {
+        "summary": "Alex sent an email about Invoice review.",
+        "action_item": None,
+        "deadline": None,
+    }
 
 
 def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None:

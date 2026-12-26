@@ -262,6 +262,44 @@ def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     assert emails.documents[0]["flagged"] is True
 
 
+def test_ingestion_passes_full_body_and_extracted_attachment_text_to_105b(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    body = "Opening note. " + ("Routine details. " * 650) + "BOTTOM_LINE: confirm by 6 PM."
+    attachment = "Prism attachment extract: approval amount is ₹42,000, due Friday."
+    captured: list[str] = []
+
+    def summarize(
+        _sender: str,
+        _subject: str,
+        full_email: str,
+        _language: str = "en",
+        _priority: str = "FYI",
+    ) -> dict[str, str | None]:
+        captured.append(full_email)
+        return {"summary": "The update needs confirmation by 6 PM.", "action_item": None, "deadline": None}
+
+    monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
+    response = client.post(
+        "/inbox/ingest",
+        json={
+            "from": "sender@example.test",
+            "subject": "Complete message review",
+            "text": body,
+            "attachment_text": [attachment],
+            "session_id": "complete-input",
+        },
+    )
+
+    assert response.status_code == 200
+    assert len(captured) == 1
+    assert "BOTTOM_LINE: confirm by 6 PM." in captured[0]
+    assert "Prism-extracted attachment text:" in captured[0]
+    assert attachment in captured[0]
+
+
 def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client) -> None:
     client, emails, _ = api_client
     payload = {
@@ -620,13 +658,14 @@ def test_email_translation_translates_summary_and_optional_action_item(
     assert response.json()["summary"] == f"hi-IN: {email['summary']}"
     assert response.json()["action_item"] == "hi-IN: Review the invitation."
     assert calls == [(email["summary"], "hi-IN"), ("Review the invitation.", "hi-IN")]
+    assert email["spoken_summaries"]["hi-IN"] == response.json()["summary"]
 
 
 def test_localized_briefing_uses_requested_language_priority_and_session(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, _, _ = api_client
+    client, emails, _ = api_client
     stored = ingest_test_email(
         client,
         session_id="briefing-session",
@@ -658,10 +697,11 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
     assert calls == [(
         stored["sender"],
         stored["subject"],
-        stored["body_clean"],
+        stored["summary"],
         "hinglish",
         "URGENT",
     )]
+    assert emails.documents[0]["spoken_summaries"]["hinglish"] == response.json()["summary"]
     assert client.post(
         f"/inbox/{stored['id']}/briefing?session_id=another-session",
         json={"language": "hi-IN"},
@@ -869,27 +909,82 @@ def test_translate_and_dictate_routes_return_explicit_errors_and_clean_text(
     assert empty_audio.status_code == 400
 
 
-def test_bulbul_can_synthesize_custom_translated_text(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
-    client, _, _ = api_client
-    email_id = ingest_test_email(client, message_id="bulbul-test")["id"]
+def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    stored = ingest_test_email(client, message_id="bulbul-test", text="Private full email body.")
+    email_id = stored["id"]
     calls: list[tuple[str, str]] = []
+    summary_calls: list[tuple[str, str, str, str, str]] = []
 
     def synthesize(text: str, language: str) -> bytes:
         calls.append((text, language))
         return b"translated audio"
 
+    def summarize(
+        sender: str,
+        subject: str,
+        body: str,
+        language: str = "en",
+        priority: str = "FYI",
+    ) -> dict[str, str | None]:
+        summary_calls.append((sender, subject, body, language, priority))
+        return {"summary": "A short localized summary.", "action_item": None, "deadline": None}
+
     monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", synthesize)
+    monkeypatch.setattr(voice.sarvam_client, "summarize_email_105b", summarize)
     response = client.get(
         f"/dictate/{email_id}",
-        params={"text": "अनुवादित सारांश", "lang": "hi-IN"},
+        params={"text": "RAW BODY MUST NOT BE SPOKEN", "lang": "hi-IN"},
     )
 
     assert response.status_code == 200
     assert response.content == b"translated audio"
-    assert calls == [("अनुवादित सारांश", "hi-IN")]
+    assert summary_calls == [
+        (stored["sender"], stored["subject"], stored["summary"], "hi-IN", "FYI")
+    ]
+    assert calls == [("A short localized summary.", "hi-IN")]
+    assert "RAW BODY MUST NOT BE SPOKEN" not in calls[0][0]
+    assert emails.documents[0]["spoken_summaries"]["hi-IN"] == "A short localized summary."
 
 
-def test_bulbul_audio_cache_uses_email_language_and_spoken_text(
+def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    stored = ingest_test_email(
+        client,
+        message_id="missing-summary-test",
+        subject="Payment confirmation needed",
+        text="Do not use this full body as spoken audio.",
+    )
+    emails.documents[0]["summary"] = ""
+    summary_inputs: list[str] = []
+    speech_inputs: list[str] = []
+
+    def summarize(_sender: str, _subject: str, body: str, *_args: str) -> dict[str, str | None]:
+        summary_inputs.append(body)
+        return {"summary": "", "action_item": None, "deadline": None}
+
+    monkeypatch.setattr(voice.sarvam_client, "summarize_email_105b", summarize)
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "synthesize_speech_bulbul",
+        lambda text, _language: speech_inputs.append(text) or b"audio",
+    )
+
+    response = client.get(f"/dictate/{stored['id']}")
+
+    assert response.status_code == 200
+    assert "Do not use this full body as spoken audio." in summary_inputs[0]
+    assert speech_inputs == ["sender sent an email about Payment confirmation needed."]
+    assert "Do not use this full body as spoken audio." not in speech_inputs[0]
+
+
+def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -916,11 +1011,11 @@ def test_bulbul_audio_cache_uses_email_language_and_spoken_text(
     another_language = client.get(f"/dictate/{email_id}", params={"lang": "en-IN"})
     translated_text = client.get(
         f"/dictate/{email_id}",
-        params={"lang": "hi-IN", "text": "अनुवादित सारांश"},
+        params={"lang": "hi-IN", "text": "raw message body cannot affect the audio"},
     )
     cached_translation = client.get(
         f"/dictate/{email_id}",
-        params={"lang": "hi-IN", "text": "अनुवादित सारांश"},
+        params={"lang": "hi-IN", "text": "a different raw message body"},
     )
 
     assert all(
@@ -929,11 +1024,11 @@ def test_bulbul_audio_cache_uses_email_language_and_spoken_text(
     )
     assert cached.content == first.content
     assert cached_translation.content == translated_text.content
-    assert len(calls) == 3
-    assert len(emails.documents[0]["audio_cache"]) == 4
+    assert len(calls) == 2
+    assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v2_friendly_")
+        key.startswith("v3_summary_only_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )

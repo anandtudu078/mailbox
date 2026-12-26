@@ -17,6 +17,8 @@ from ..services.sarvam_client import (
     SarvamAPIError,
     SarvamClient,
     SarvamConfigurationError,
+    fallback_spoken_summary,
+    prepare_spoken_summary,
 )
 from .common import get_or_create_session, list_email_records, toggle_email_flag
 
@@ -24,7 +26,7 @@ from .common import get_or_create_session, list_email_records, toggle_email_flag
 logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
-_AUDIO_CACHE_VERSION = "v2_friendly"
+_AUDIO_CACHE_VERSION = "v3_summary_only"
 _MAX_AUDIO_BYTES = 10 * 1024 * 1024
 _AUDIO_FILE_EXTENSIONS = {
     ".aac",
@@ -58,11 +60,6 @@ def _parse_intent(transcript: str) -> str:
         if re.search(pattern, text):
             return intent
     return "unknown"
-
-
-def _spoken_details(email: EmailRecord) -> str:
-    """Return the model's natural spoken copy without rigid field labels."""
-    return email.summary
 
 
 def _audio_cache_key(email_id: str, language: str, speech_text: str) -> str:
@@ -121,20 +118,70 @@ async def _save_cursor(
 async def dictate_email(
     email_id: str,
     lang: str = Query(default="en", min_length=2),
-    text: str | None = Query(default=None, max_length=1000),
     session_id: str = Query(default="default", min_length=1),
 ) -> Response:
-    """Synthesize an email summary and return playable WAV audio."""
+    """Synthesize only the stored or server-generated short email summary."""
     document = await db.get_emails_collection().find_one(
         {"id": email_id, "session_id": session_id}
     )
     if document is None:
         raise HTTPException(status_code=404, detail="Email not found")
-    email = EmailRecord.model_validate(document)
-    speech_text = _spoken_details(email) if text is None else text.strip()
+
+    sender = str(document.get("sender") or "Someone")
+    subject = str(document.get("subject") or "a new message")
+    priority = str(document.get("bucket") or "FYI").upper()
+    body_clean = str(document.get("body_clean") or "")
+    summary = prepare_spoken_summary(str(document.get("summary") or ""))
+    summaries = document.get("spoken_summaries")
+    spoken_summaries = dict(summaries) if isinstance(summaries, dict) else {}
+    if not summary:
+        try:
+            generated = await run_in_threadpool(
+                sarvam_client.summarize_email_105b,
+                sender,
+                subject,
+                body_clean,
+                "en",
+                priority,
+            )
+            summary = prepare_spoken_summary(str(generated.get("summary") or ""))
+        except Exception as exc:
+            logger.warning("Could not generate missing email summary (%s)", type(exc).__name__)
+        summary = summary or fallback_spoken_summary(sender, subject)
+        document["summary"] = summary
+
+    speech_text = prepare_spoken_summary(str(spoken_summaries.get(lang) or ""))
     if not speech_text:
-        raise HTTPException(status_code=422, detail="Email has no text to synthesize")
-    cache_key = _audio_cache_key(email.id, lang, speech_text)
+        if lang.casefold() in {"en", "en-in", "english"}:
+            speech_text = summary
+        else:
+            try:
+                localized = await run_in_threadpool(
+                    sarvam_client.summarize_email_105b,
+                    sender,
+                    subject,
+                    summary,
+                    lang,
+                    priority,
+                )
+                speech_text = prepare_spoken_summary(str(localized.get("summary") or ""))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
+            except Exception as exc:
+                logger.warning("Could not localize spoken email summary (%s)", type(exc).__name__)
+            speech_text = speech_text or summary
+        spoken_summaries[lang] = speech_text
+
+    document["spoken_summaries"] = spoken_summaries
+    try:
+        await db.get_emails_collection().update_one(
+            {"id": email_id, "session_id": session_id},
+            {"$set": {"summary": summary, "spoken_summaries": spoken_summaries}},
+        )
+    except Exception as exc:
+        logger.warning("Could not cache spoken email summary (%s)", type(exc).__name__)
+
+    cache_key = _audio_cache_key(email_id, lang, speech_text)
     audio_cache = document.get("audio_cache")
     cached_audio_base64 = (
         audio_cache.get(cache_key) if isinstance(audio_cache, dict) else None
@@ -146,7 +193,7 @@ async def dictate_email(
             cached_audio = b""
         if cached_audio:
             logger.info("audio_cache_hit")
-            return _audio_response(email.id, cached_audio)
+            return _audio_response(email_id, cached_audio)
 
     logger.info("audio_cache_miss")
     try:
@@ -169,12 +216,12 @@ async def dictate_email(
         raise HTTPException(status_code=502, detail="Speech synthesis returned empty audio")
     try:
         await db.get_emails_collection().update_one(
-            {"id": email.id, "session_id": email.session_id},
+            {"id": email_id, "session_id": session_id},
             {"$set": {f"audio_cache.{cache_key}": base64.b64encode(audio).decode("ascii")}},
         )
     except Exception as exc:
         logger.warning("Could not save audio cache (%s)", type(exc).__name__)
-    return _audio_response(email.id, audio)
+    return _audio_response(email_id, audio)
 
 
 @router.post("/voice/dictate")

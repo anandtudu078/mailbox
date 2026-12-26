@@ -26,6 +26,8 @@ from ..services.sarvam_client import (
     SarvamAPIError,
     SarvamClient,
     SarvamConfigurationError,
+    fallback_spoken_summary,
+    prepare_spoken_summary,
 )
 from ..services.triage import assign_bucket
 from .common import get_or_create_session, list_email_records, toggle_email_flag
@@ -54,6 +56,7 @@ class EmailIngestRequest(BaseModel):
     body_clean: str | None = None
     text: str | None = None
     html: str | None = None
+    attachment_text: str | list[str] | None = None
     received_at: str | None = None
 
 
@@ -111,16 +114,31 @@ async def _classify_and_summarize(
     sender: str,
     subject: str,
     raw_body: str,
+    attachment_text: str | list[str] | None = None,
     received_at: str,
     queue_rank: int = 0,
 ) -> EmailRecord:
     """Run the shared sanitation, classification, and summary pipeline."""
     body_clean = sanitize_email_body(raw_body)
+    complete_body = sanitize_email_body(raw_body, max_chars=max(6000, len(raw_body)))
+    attachment_parts = (
+        [attachment_text]
+        if isinstance(attachment_text, str)
+        else attachment_text or []
+    )
+    clean_attachments = [
+        sanitize_email_body(part, max_chars=max(6000, len(part)))
+        for part in attachment_parts
+        if isinstance(part, str) and part.strip()
+    ]
+    summary_input = complete_body
+    if clean_attachments:
+        summary_input += "\n\nPrism-extracted attachment text:\n" + "\n\n".join(clean_attachments)
     probabilities = await run_in_threadpool(
         sarvam_client.classify_email_prism,
         sender,
         subject,
-        body_clean,
+        summary_input,
     )
     bucket = assign_bucket(
         probabilities["p_urgent"],
@@ -132,7 +150,7 @@ async def _classify_and_summarize(
         sarvam_client.summarize_email_105b,
         sender,
         subject,
-        body_clean,
+        summary_input,
         "en",
         bucket.value,
     )
@@ -146,7 +164,10 @@ async def _classify_and_summarize(
         received_at=received_at,
         bucket=bucket,
         confidence=probabilities["confidence"],
-        summary=summary.get("summary") or subject or "No summary is available.",
+        summary=(
+            prepare_spoken_summary(str(summary.get("summary") or ""))
+            or fallback_spoken_summary(sender, subject)
+        ),
         action_item=summary.get("action_item"),
         deadline=summary.get("deadline"),
         queue_rank=queue_rank,
@@ -163,6 +184,27 @@ async def _store_email(record: EmailRecord) -> None:
         document,
         upsert=True,
     )
+
+
+async def _store_spoken_summary(
+    email_id: str,
+    session_id: str,
+    language: str,
+    summary: str,
+) -> None:
+    """Keep generated localized summaries server-side for summary-only TTS."""
+    collection = db.get_emails_collection()
+    try:
+        document = await collection.find_one({"id": email_id, "session_id": session_id})
+        summaries = document.get("spoken_summaries") if isinstance(document, dict) else None
+        updated_summaries = dict(summaries) if isinstance(summaries, dict) else {}
+        updated_summaries[language] = summary
+        await collection.update_one(
+            {"id": email_id, "session_id": session_id},
+            {"$set": {"spoken_summaries": updated_summaries}},
+        )
+    except Exception as exc:
+        logger.warning("Could not cache localized spoken summary (%s)", type(exc).__name__)
 
 
 def _header_text(value: Any) -> str:
@@ -250,6 +292,7 @@ async def _extract_ingest_data(
             "sender": sender_override or payload.from_address or payload.sender,
             "subject": subject_override or payload.subject,
             "body": body,
+            "attachment_text": payload.attachment_text,
             "received_at": payload.received_at,
         }
 
@@ -297,6 +340,7 @@ async def _ingest_email_data(email_data: dict[str, Any], session_id: str) -> Ema
         sender=str(email_data.get("sender") or "Unknown sender"),
         subject=str(email_data.get("subject") or "No subject"),
         raw_body=str(email_data.get("body") or ""),
+        attachment_text=email_data.get("attachment_text"),
         received_at=str(email_data.get("received_at") or datetime.now(timezone.utc).isoformat()),
     )
     queue_rank = await collection.count_documents(
@@ -344,9 +388,12 @@ async def _process_webhook_email(
             text_body = text_body if isinstance(text_body, str) and text_body.strip() else None
             html_body = html_body if isinstance(html_body, str) and html_body.strip() else None
             raw_body = text_body or html_body
+            fetched_attachment_text = _received_email_field(received_email, "attachment_text")
+            attachment_text = fetched_attachment_text or email_data.get("attachment_text")
             received_at = _received_email_field(received_email, "created_at") or received_at
         else:
             raw_body = email_data.get("body")
+            attachment_text = email_data.get("attachment_text")
         if not isinstance(raw_body, str) or not raw_body.strip():
             raise ValueError("Inbound email body is empty")
 
@@ -367,6 +414,7 @@ async def _process_webhook_email(
             sender=str(email_data.get("sender") or "Unknown sender"),
             subject=str(email_data.get("subject") or "No subject"),
             raw_body=raw_body,
+            attachment_text=attachment_text,
             received_at=str(received_at or datetime.now(timezone.utc).isoformat()),
         )
         record = record.model_copy(
@@ -640,6 +688,7 @@ async def inbound_email_webhook(
         "sender": sender,
         "subject": payload.subject,
         "body": body,
+        "attachment_text": payload.attachment_text,
         "received_at": payload.received_at,
     }
     email_filter = {"session_id": resolved_session, "id": email_id}
@@ -760,12 +809,17 @@ async def translate_email_summary(
         logger.warning("Stored email is invalid for translation")
         raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
 
+    source_summary = prepare_spoken_summary(email.summary) or fallback_spoken_summary(
+        email.sender,
+        email.subject,
+    )
     try:
         translated_summary = await run_in_threadpool(
             sarvam_client.translate_text,
-            email.summary,
+            source_summary,
             payload.target_language_code,
         )
+        translated_summary = prepare_spoken_summary(translated_summary) or source_summary
         translated_action_item = None
         if email.action_item:
             translated_action_item = await run_in_threadpool(
@@ -784,6 +838,13 @@ async def translate_email_summary(
         logger.warning("Sarvam Mayura translation failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Translation service failed") from exc
 
+    await _store_spoken_summary(
+        email.id,
+        email.session_id,
+        payload.target_language_code,
+        translated_summary,
+    )
+
     return {
         "email_id": email.id,
         "target_language_code": payload.target_language_code,
@@ -798,7 +859,7 @@ async def localize_email_briefing(
     payload: BriefingLanguageRequest,
     session_id: str = Query(default="default", min_length=1),
 ) -> dict[str, str | None]:
-    """Regenerate a spoken summary in the requested language and priority tone."""
+    """Adapt the stored short summary into the requested spoken language."""
     try:
         document = await db.get_emails_collection().find_one(
             {"id": email_id, "session_id": session_id}
@@ -814,12 +875,16 @@ async def localize_email_briefing(
         logger.warning("Stored email is invalid for briefing")
         raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
 
+    source_summary = prepare_spoken_summary(email.summary) or fallback_spoken_summary(
+        email.sender,
+        email.subject,
+    )
     try:
         summary = await run_in_threadpool(
             sarvam_client.summarize_email_105b,
             email.sender,
             email.subject,
-            email.body_clean,
+            source_summary,
             payload.language,
             email.bucket.value,
         )
@@ -832,10 +897,13 @@ async def localize_email_briefing(
         logger.warning("Localized briefing failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
+    spoken_summary = prepare_spoken_summary(summary.get("summary") or "") or source_summary
+    await _store_spoken_summary(email.id, email.session_id, payload.language, spoken_summary)
+
     return {
         "email_id": email.id,
         "target_language_code": payload.language,
-        "summary": summary.get("summary") or email.summary,
+        "summary": spoken_summary,
         "action_item": summary.get("action_item"),
         "deadline": summary.get("deadline"),
     }
