@@ -1,0 +1,308 @@
+/* Readable type, comfortable controls, and responsive triage workspace. */
+.mailbox-shell {
+  overflow-x: clip;
+  padding-right: clamp(18px, 3vw, 48px);
+  padding-left: clamp(18px, 3vw, 48px);
+}
+
+.triage-dashboard {
+  width: min(100%, 1600px);
+  min-width: 0;
+  font-size: 15px;
+}
+
+.triage-topbar {
+  grid-template-columns: auto minmax(220px, 1fr) auto;
+  gap: clamp(16px, 2.4vw, 36px);
+  min-height: 76px;
+}
+
+.triage-brand { font-size: 22px; }
+.triage-search { min-height: 44px; }
+.triage-search input { font-size: 15px; }
+.triage-search kbd { font-size: 12px; }
+.triage-topbar-actions { gap: 8px; }
+.triage-language-select select {
+  width: 140px;
+  max-width: 140px;
+  min-height: 44px;
+  padding: 0 26px 0 12px;
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  color-scheme: light;
+  font-size: 14px;
+}
+.triage-mic-pill { min-height: 44px; padding: 0 13px; font-size: 14px !important; }
+.triage-icon-button { width: 44px; height: 44px; }
+.triage-icon-button svg { width: 20px; height: 20px; }
+
+.triage-clear-confirm { gap: 10px; padding: 14px; }
+.triage-clear-confirm p,
+.triage-toast,
+.triage-notice { font-size: 14px; }
+.triage-clear-confirm button { min-height: 44px; padding: 8px 14px; font-size: 14px; }
+.triage-forwarding-alert { padding: 16px 18px; }
+.triage-forwarding-alert strong,
+.triage-forwarding-alert span,
+.triage-forwarding-actions a,
+.triage-forwarding-actions button { font-size: 13px; }
+.triage-forwarding-actions a,
+.triage-forwarding-actions button { min-height: 44px; padding: 10px 14px; }
+
+.triage-workspace {
+  grid-template-columns: 270px minmax(0, 1fr) 360px;
+  gap: 24px;
+  padding-top: 26px;
+}
+.triage-workspace > * { min-width: 0; }
+.triage-sidebar { min-height: 600px; padding: 22px 16px 16px; }
+.triage-section-label { margin: 4px 10px 12px; font-size: 12px; }
+.triage-category-label { margin-top: 26px; }
+.triage-nav-item { min-height: 44px; gap: 12px; padding: 0 11px; font-size: 15px !important; }
+.triage-nav-item b { font-size: 13px; }
+.triage-nav-icon { width: 18px; font-size: 18px; }
+.triage-private-card { margin: 26px 3px 0; padding: 15px; }
+.triage-private-heading { gap: 8px; font-size: 12px; }
+.triage-private-icon { font-size: 17px; }
+.triage-private-address { margin: 11px 0; font-size: 12px; }
+.triage-private-card button { min-height: 44px; padding: 9px 10px; font-size: 14px; }
+.triage-live-note { margin: 20px 10px 0; font-size: 12px; }
+.triage-live-note small { font-size: 12px; }
+
+.triage-center-heading { gap: 16px; margin-bottom: 22px; }
+.triage-eyebrow { margin-bottom: 7px; font-size: 12px; }
+.triage-center-heading h1,
+.triage-assistant-heading h2 { font-size: 30px; }
+.triage-refresh-button { min-height: 44px; padding: 9px 14px; font-size: 14px !important; }
+.triage-error { gap: 12px; padding: 13px 15px; font-size: 14px; }
+.triage-queue-toolbar { gap: 14px; }
+.triage-view-toggle { gap: 4px; padding: 4px; }
+.triage-view-toggle button { min-height: 44px; padding: 8px 13px; font-size: 14px !important; }
+.triage-primary-button { min-height: 44px; padding: 10px 16px; font-size: 14px !important; }
+.triage-play-all { gap: 8px; }
+.triage-play-all span { font-size: 13px; }
+.triage-queue-meta { margin: 16px 2px 12px; font-size: 12px; }
+.triage-email-list { gap: 14px; }
+.triage-email-card,
+.triage-draft-card {
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 150px);
+  gap: 16px;
+  padding: 20px;
+}
+.triage-card-topline { gap: 8px; }
+.triage-card-topline time { font-size: 12px; }
+.triage-bucket-pill { padding: 5px 9px; font-size: 12px; }
+.triage-status-processing,
+.triage-status-failed,
+.triage-flagged { padding: 5px 8px; font-size: 12px; }
+.triage-email-heading {
+  margin-top: 11px;
+  font-size: 18px !important;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+.triage-email-sender { font-size: 13px; }
+.triage-email-summary { margin-top: 11px; font-size: 15px; line-height: 1.65; -webkit-line-clamp: 3; }
+.triage-translated-label { margin-top: 7px; font-size: 12px; }
+.triage-card-footer { gap: 10px; margin-top: 13px; font-size: 12px; }
+.triage-prism-badge { gap: 5px; padding: 5px 8px; font-size: 12px; }
+.triage-prism-badge b { font-size: 12px; }
+.triage-action-preview,
+.triage-deadline { max-width: min(100%, 240px); }
+.triage-card-actions { gap: 8px; }
+.triage-card-actions button {
+  min-height: 44px;
+  padding: 8px 9px;
+  font-size: 14px !important;
+  white-space: normal;
+}
+.triage-draft-card > strong { margin-top: 10px; font-size: 18px; }
+.triage-draft-card p,
+.triage-draft-card div { margin: 8px 0; font-size: 15px; }
+.triage-draft-card button { min-height: 44px; padding: 9px 13px; font-size: 14px; }
+.triage-empty-state { gap: 10px; min-height: 240px; padding: 42px 24px; }
+.triage-empty-state strong { font-size: 17px; }
+.triage-empty-state p { max-width: 400px; font-size: 15px; }
+.triage-briefing-panel { gap: 18px; padding: 20px; }
+.triage-briefing-icon { width: 44px; height: 44px; font-size: 14px; }
+.triage-briefing-copy strong { font-size: 16px; }
+.triage-briefing-copy p,
+.triage-up-next { font-size: 13px; }
+
+.triage-assistant { padding: 20px; }
+.triage-assistant-heading { gap: 10px; }
+.triage-assistant-heading h2 { font-size: 27px; letter-spacing: -.035em; }
+.triage-turn-state { gap: 7px; padding: 7px 10px; font-size: 12px; }
+.triage-turn-state i { width: 7px; height: 7px; }
+.triage-aura-wrap { min-height: 205px; margin-top: 12px; }
+.voice-orb.triage-aura { width: 160px; height: 160px; }
+.triage-assistant-status { margin: 9px 0 16px; font-size: 14px; }
+.triage-active-email,
+.triage-transcript { padding: 15px; }
+.triage-active-email > span { margin-bottom: 7px; font-size: 12px; }
+.triage-active-email strong { font-size: 18px; overflow-wrap: anywhere; white-space: normal; }
+.triage-active-email p { font-size: 13px; }
+.triage-active-email button { min-height: 44px; margin-top: 11px; padding: 9px 12px; font-size: 14px; }
+.triage-transcript { margin-top: 12px; }
+.triage-transcript > div { gap: 8px; }
+.triage-transcript > div strong { font-size: 14px; }
+.triage-transcript > div span { font-size: 12px; }
+.triage-transcript p { margin-top: 10px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+.triage-transcript .triage-transcript-reply { padding-top: 9px; }
+.triage-command-chips { gap: 8px; margin-top: 14px; }
+.triage-command-chips button { min-height: 44px; padding: 8px 10px; font-size: 14px !important; }
+
+.triage-player { min-height: 64px; padding-top: 10px; padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+.triage-player-track { gap: 12px; }
+.triage-player-title { min-width: 150px; max-width: 300px; gap: 4px; }
+.triage-player-title span { font-size: 12px; }
+.triage-player-title strong { font-size: 14px; }
+.triage-player-controls { gap: 7px; }
+.triage-player-controls button { width: 44px; height: 44px; font-size: 20px; }
+.triage-player-controls .triage-player-play { width: 46px; height: 46px; font-size: 15px; }
+.triage-player-waveform { width: 110px; height: 36px; }
+.triage-player-mic { width: 44px; height: 44px; font-size: 13px; }
+.triage-player-speed { min-width: 48px; min-height: 44px; padding: 8px 10px; font-size: 14px !important; }
+.triage-engine-status { gap: 8px; font-size: 12px; }
+
+@media (min-width: 1021px) and (max-width: 1240px) {
+  .triage-workspace { grid-template-columns: 240px minmax(0, 1fr) 328px; gap: 18px; }
+  .triage-sidebar { padding-right: 13px; padding-left: 13px; }
+  .triage-assistant { padding: 17px; }
+  .triage-email-card,
+  .triage-draft-card { grid-template-columns: minmax(0, 1fr) minmax(132px, 142px); gap: 12px; padding: 16px; }
+}
+
+@media (max-width: 1020px) {
+  .mailbox-shell { padding-right: 18px; padding-left: 18px; }
+  .triage-topbar { grid-template-columns: auto minmax(0, 1fr); gap: 12px 20px; }
+  .triage-search { grid-column: 2; grid-row: 1; max-width: none; }
+  .triage-topbar-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; }
+  .triage-workspace { grid-template-columns: minmax(0, 1fr) minmax(300px, 340px); gap: 20px; }
+  .triage-sidebar {
+    position: static;
+    display: grid;
+    grid-column: 1 / -1;
+    grid-row: 1;
+    grid-template-columns: minmax(0, 1fr) minmax(200px, 250px);
+    align-items: center;
+    gap: 14px;
+    min-height: 0;
+    padding: 12px;
+  }
+  .triage-sidebar-section { display: flex; min-width: 0; overflow-x: auto; align-items: center; gap: 5px; padding-bottom: 2px; }
+  .triage-sidebar .triage-section-label,
+  .triage-live-note { display: none; }
+  .triage-nav-item { width: auto; min-width: max-content; min-height: 44px; gap: 8px; padding: 0 11px; }
+  .triage-nav-item b { margin-left: 1px; }
+  .triage-nav-icon { width: auto; }
+  .triage-category-dot { margin: 0 2px; }
+  .triage-private-card { min-width: 0; margin: 0; padding: 10px; }
+  .triage-private-address { margin: 7px 0; overflow-wrap: anywhere; }
+  .triage-center { grid-column: 1; grid-row: 2; }
+  .triage-assistant { position: static; grid-column: 2; grid-row: 2; display: block; min-width: 0; padding: 16px; }
+  .triage-assistant-heading { display: flex; }
+  .triage-assistant-heading h2 { font-size: 24px; }
+  .triage-aura-wrap { min-height: 180px; margin: 8px 0 0; }
+  .triage-assistant-status { margin: 8px 0 14px; }
+  .triage-active-email,
+  .triage-transcript { margin: 10px 0 0; }
+  .triage-command-chips { grid-column: auto; margin-top: 12px; }
+  .triage-engine-status { display: none; }
+}
+
+@media (max-width: 767px) {
+  .mailbox-shell { padding: 12px 12px 112px; }
+  .triage-topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding-bottom: 12px; }
+  .triage-brand { gap: 6px; font-size: 20px; }
+  .triage-brand-mark { width: 34px; height: 34px; }
+  .triage-search { grid-column: 1 / -1; grid-row: 2; min-width: 0; max-width: none; }
+  .triage-topbar-actions { grid-column: 2; grid-row: 1; gap: 3px; }
+  .triage-language-select select { width: 92px; max-width: 92px; min-height: 44px; padding: 0 17px 0 7px; font-size: 12px; }
+  .triage-mic-pill { min-height: 44px; padding: 0 9px; font-size: 13px !important; }
+  .triage-icon-button { width: 44px; height: 44px; }
+  .triage-workspace { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 14px; }
+  .triage-sidebar {
+    display: block;
+    grid-column: 1;
+    grid-row: auto;
+    min-height: 0;
+    overflow: hidden;
+    padding: 10px;
+  }
+  .triage-sidebar-section { display: flex; overflow-x: auto; align-items: center; gap: 5px; padding-bottom: 2px; }
+  .triage-sidebar .triage-section-label,
+  .triage-live-note { display: none; }
+  .triage-nav-item { width: auto; min-width: max-content; min-height: 44px; gap: 7px; padding: 0 10px; font-size: 14px !important; }
+  .triage-nav-item b { margin-left: 1px; font-size: 12px; }
+  .triage-private-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; margin: 10px 0 0; padding: 12px; }
+  .triage-private-heading { grid-column: 1 / -1; }
+  .triage-private-address { min-width: 0; margin: 3px 0; font-size: 12px; }
+  .triage-private-card button { width: auto; min-height: 44px; padding: 8px 12px; }
+  .triage-center,
+  .triage-assistant { grid-column: 1; grid-row: auto; min-width: 0; }
+  .triage-center-heading { align-items: center; gap: 10px; margin-bottom: 16px; }
+  .triage-center-heading h1 { font-size: 28px; }
+  .triage-eyebrow { font-size: 12px; }
+  .triage-refresh-button { min-height: 44px; padding: 8px 11px; }
+  .triage-queue-toolbar { align-items: stretch; flex-direction: column; }
+  .triage-view-toggle { align-self: flex-start; }
+  .triage-play-all { justify-content: center; min-height: 44px; }
+  .triage-email-card,
+  .triage-draft-card { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 18px; }
+  .triage-card-actions { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; }
+  .triage-card-actions button { flex: 1 1 130px; min-height: 44px; }
+  .triage-card-topline time { width: 100%; margin: 2px 0 0; }
+  .triage-assistant { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }
+  .triage-assistant-heading,
+  .triage-aura-wrap,
+  .triage-assistant-status,
+  .triage-active-email,
+  .triage-transcript,
+  .triage-command-chips { grid-column: 1; }
+  .triage-assistant-heading h2 { font-size: 26px; }
+  .triage-aura-wrap { min-height: 185px; }
+  .triage-assistant-status { margin: -4px 0 2px; }
+  .triage-active-email,
+  .triage-transcript { min-width: 0; margin: 0; }
+  .triage-command-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; }
+  .triage-forwarding-alert { align-items: flex-start; flex-direction: column; }
+  .triage-clear-confirm { top: 115px; right: 12px; left: 12px; justify-content: space-between; }
+  .triage-clear-confirm p { flex: 1; font-size: 13px; }
+  .triage-player { min-height: 64px; padding-right: 10px; padding-left: 10px; }
+  .triage-player-track { gap: 6px; }
+  .triage-player-title { width: clamp(76px, 26vw, 108px); min-width: 0; max-width: none; flex: 0 1 clamp(76px, 26vw, 108px); }
+  .triage-player-title span { font-size: 12px; }
+  .triage-player-title strong { font-size: 13px; }
+  .triage-player-controls { gap: 4px; }
+  .triage-player-controls button { width: 44px; height: 44px; }
+  .triage-player-controls .triage-player-play { width: 44px; height: 44px; }
+  .triage-player-waveform { display: none; }
+  .triage-player-mic { width: 44px; height: 44px; flex: 0 0 44px; }
+  .triage-player-speed { min-width: 44px; min-height: 44px; padding: 7px; }
+  .triage-engine-status { display: none; }
+}
+
+@media (max-width: 390px) {
+  .triage-mic-pill { min-width: 44px; padding: 0 9px; font-size: 0 !important; }
+  .triage-mic-dot { width: 8px; height: 8px; }
+  .triage-player-title { width: clamp(72px, 24vw, 90px); flex-basis: clamp(72px, 24vw, 90px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .triage-dashboard *,
+  .triage-player * { scroll-behavior: auto !important; }
+}
+
+.mailbox-shell .triage-language-select select {
+  border-color: var(--border-subtle);
+  color: var(--text-primary) !important;
+  background-color: var(--bg-surface) !important;
+}
+
+:root[data-theme="dark"] .mailbox-shell .triage-language-select select {
+  color-scheme: dark;
+}
