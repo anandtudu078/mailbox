@@ -1364,37 +1364,185 @@ export default function InboxPage() {
             >
               {theme === "holiday" && (
                 <div ref={holidayCourierRef} className="holiday-courier" role="img" aria-label={`Holiday courier sack with ${courierUnreadCount} unread ${courierUnreadCount === 1 ? "email" : "emails"}`}>
-                  <svg viewBox="0 0 180 130" aria-hidden="true">
+                  <svg viewBox="0 0 300 210" aria-hidden="true">
                     <defs>
-                      <radialGradient id="sack-glow">
-                        <stop offset="0%" stopColor="rgb(255 207 112 / 0.42)" />
-                        <stop offset="100%" stopColor="rgb(255 207 112 / 0)" />
+                      <radialGradient id="courier-moon-halo">
+                        <stop offset="0%" stopColor="#f8d993" stopOpacity=".29" />
+                        <stop offset="56%" stopColor="#e5b969" stopOpacity=".1" />
+                        <stop offset="100%" stopColor="#e5b969" stopOpacity="0" />
                       </radialGradient>
-                      <linearGradient id="sack-cloth" x1="0" x2="1" y1="0" y2="1">
-                        <stop offset="0%" stopColor="#dcae62" />
-                        <stop offset="100%" stopColor="#916333" />
+                      <radialGradient id="courier-sack-glow">
+                        <stop offset="0%" stopColor="#ffd27b" stopOpacity=".72" />
+                        <stop offset="52%" stopColor="#f0ad43" stopOpacity=".28" />
+                        <stop offset="100%" stopColor="#ffcf70" stopOpacity="0" />
+                      </radialGradient>
+                      <linearGradient id="courier-sack-leather" x1=".1" x2=".95" y1=".1" y2=".9">
+                        <stop offset="0%" stopColor="#e4bd77" />
+                        <stop offset="27%" stopColor="#bd8846" />
+                        <stop offset="68%" stopColor="#986337" />
+                        <stop offset="100%" stopColor="#65432c" />
                       </linearGradient>
+                      <linearGradient id="courier-sack-highlight" x1="0" x2="1" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#ffe2a0" stopOpacity=".8" />
+                        <stop offset="100%" stopColor="#c08a47" stopOpacity="0" />
+                      </linearGradient>
+                      <radialGradient id="courier-sack-opening" cx="50%" cy="43%" r="65%">
+                        <stop offset="0%" stopColor="#ffcf68" />
+                        <stop offset="49%" stopColor="#d78032" />
+                        <stop offset="100%" stopColor="#5a3024" />
+                      </radialGradient>
+                      <linearGradient id="courier-suit-velvet" x1=".12" x2=".88" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#ef4444" />
+                        <stop offset="35%" stopColor="#dc2626" />
+                        <stop offset="73%" stopColor="#a71925" />
+                        <stop offset="100%" stopColor="#7f1d1d" />
+                      </linearGradient>
+                      <linearGradient id="courier-suit-fold" x1="0" x2="1" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#ff7770" stopOpacity=".65" />
+                        <stop offset="100%" stopColor="#8f1722" stopOpacity=".08" />
+                      </linearGradient>
+                      <linearGradient id="courier-skin" x1=".1" x2=".9" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#ffe0bd" />
+                        <stop offset="48%" stopColor="#f2bd91" />
+                        <stop offset="100%" stopColor="#d88e6f" />
+                      </linearGradient>
+                      <linearGradient id="courier-fur" x1="0" x2=".8" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#fffdf5" />
+                        <stop offset="58%" stopColor="#f4ead7" />
+                        <stop offset="100%" stopColor="#d9c9ae" />
+                      </linearGradient>
+                      <linearGradient id="courier-gold" x1="0" x2="1" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#fff0b0" />
+                        <stop offset="42%" stopColor="#e9b955" />
+                        <stop offset="100%" stopColor="#a96824" />
+                      </linearGradient>
+                      <linearGradient id="courier-envelope-paper" x1="0" x2="1" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#fff9e8" />
+                        <stop offset="100%" stopColor="#e8cb95" />
+                      </linearGradient>
+                      <pattern id="courier-fur-stitch" width="9" height="8" patternUnits="userSpaceOnUse">
+                        <circle cx="2" cy="3" r=".75" fill="#fff" fillOpacity=".6" />
+                        <circle cx="7" cy="6" r=".55" fill="#b9a98e" fillOpacity=".32" />
+                      </pattern>
+                      <filter id="courier-soft-shadow" x="-25%" y="-25%" width="150%" height="160%">
+                        <feGaussianBlur in="SourceAlpha" stdDeviation="3.2" result="blur" />
+                        <feOffset dy="3" result="offset" />
+                        <feComponentTransfer><feFuncA type="linear" slope=".3" /></feComponentTransfer>
+                        <feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge>
+                      </filter>
+                      <filter id="courier-amber-glow" x="-80%" y="-80%" width="260%" height="260%">
+                        <feGaussianBlur stdDeviation="4" result="blur" />
+                        <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+                      </filter>
                     </defs>
-                    <ellipse className="courier-sack-glow" cx="133" cy="94" rx="42" ry="34" fill="url(#sack-glow)" />
-                    <g className="courier-sack">
-                      <path d="M112 73c6-11 13-13 22-10 8-4 17 1 19 10 8 8 10 17 7 28-2 12-10 19-25 19-14 0-23-8-26-19-3-10-2-20 3-28Z" fill="url(#sack-cloth)" stroke="#f1cb85" strokeOpacity=".72" strokeWidth="1.7" />
-                      <path d="M112 76c11 5 26 6 40 1M116 71c9 5 25 7 35 2" fill="none" stroke="#f6d89f" strokeLinecap="round" strokeWidth="2" />
-                      <path className="courier-sack-mark" d="m136 87 2.8 5.5 6.1.9-4.4 4.2 1 6-5.5-2.9-5.4 2.9 1-6-4.4-4.2 6.1-.9 2.7-5.5Z" fill="#ffedc5" opacity=".88" />
+
+                    <ellipse className="courier-moon-halo" cx="146" cy="105" rx="145" ry="103" fill="url(#courier-moon-halo)" />
+                    <path className="courier-sparkle courier-star-one" d="m27 63 2.2 5.1 5.1 2.2-5.1 2.2-2.2 5.1-2.2-5.1-5.1-2.2 5.1-2.2 2.2-5.1Z" fill="#fff0c4" />
+                    <path className="courier-sparkle courier-star-two" d="m178 39 1.7 3.8 3.8 1.7-3.8 1.7-1.7 3.8-1.7-3.8-3.8-1.7 3.8-1.7 1.7-3.8Z" fill="#ffe2a2" />
+                    <path className="courier-sparkle courier-star-three" d="m286 106 1.8 4.1 4.1 1.8-4.1 1.8-1.8 4.1-1.8-4.1-4.1-1.8 4.1-1.8 1.8-4.1Z" fill="#fff0c4" />
+                    <ellipse className="courier-sack-glow" cx="228" cy="164" rx="69" ry="49" fill="url(#courier-sack-glow)" filter="url(#courier-amber-glow)" />
+
+                    <g className="courier-sack" filter="url(#courier-soft-shadow)">
+                      <path d="M194 149c5-12 16-18 29-15 11-7 25-4 31 5 13 3 22 14 23 28 6 13 2 28-10 36-16 10-49 10-69 1-16-7-22-21-17-36 1-8 5-14 13-19Z" fill="url(#courier-sack-leather)" stroke="#f0cc8a" strokeOpacity=".8" strokeWidth="2" />
+                      <path d="M195 157c8-13 15-17 26-18-8 8-11 20-9 31 2 12 7 23 16 33-16-1-28-6-35-14-8-10-7-22 2-32Z" fill="url(#courier-sack-highlight)" opacity=".52" />
+                      <path d="M201 162c-4 10-2 21 5 29m53-31c6 10 6 19 1 28m-42-43c9 4 22 4 33-1" fill="none" stroke="#704729" strokeOpacity=".63" strokeLinecap="round" strokeWidth="1.5" />
+                      <path d="M194 149c8-9 19-12 29-8 12-7 26-4 32 3 9 2 16 7 20 15-14-5-26-6-39-3-16 4-29 3-44-7Z" fill="#a76e3c" stroke="#f2d18f" strokeWidth="2" />
+                      <ellipse cx="229" cy="157" rx="33" ry="10.5" fill="url(#courier-sack-opening)" stroke="#f5cf83" strokeWidth="2.3" />
+                      <ellipse cx="229" cy="157" rx="24" ry="5.8" fill="#613321" opacity=".62" />
+                      {courierUnreadCount > 0 && (
+                        <g className="courier-sack-peek">
+                          <path d="M205 155v-13q0-2 2-2h16v15Z" fill="url(#courier-envelope-paper)" stroke="#d5a653" strokeWidth="1" />
+                          <path d="m207 142 8 6 7-6" fill="none" stroke="#c58f42" strokeWidth="1" />
+                          <path d="M226 154v-17q0-2 2-2h18q2 0 2 2v17Z" fill="#fff8e9" stroke="#d5a653" strokeWidth="1" />
+                          <path d="m228 137 9 7 9-7" fill="none" stroke="#bf8d43" strokeWidth="1" />
+                          <path d="M240 155v-11q0-2 2-2h12v13Z" fill="#f6e5c2" stroke="#d5a653" strokeWidth="1" />
+                        </g>
+                      )}
+                      <path d="M196 151c15 8 48 10 66 1" fill="none" stroke="#ffe2a2" strokeOpacity=".9" strokeLinecap="round" strokeWidth="2.4" />
+                      <path d="M197 153c12 6 19 7 31 7 13 0 23-2 33-7" fill="none" stroke="#734a2c" strokeOpacity=".72" strokeDasharray="1.3 3.2" strokeLinecap="round" strokeWidth="1.2" />
+                      <path d="M191 177c17 10 48 13 76 2m-55 14c-7-2-12-5-16-9m51 12c9-3 15-7 19-13" fill="none" stroke="#f3d08e" strokeOpacity=".58" strokeLinecap="round" strokeWidth="1.3" />
+                      <path d="M211 139c-7-4-10-9-8-13 5 3 10 4 15 4 8-1 15-3 21-1 5 2 9 6 10 11" fill="none" stroke="url(#courier-gold)" strokeLinecap="round" strokeWidth="2.6" />
+                      <path d="M216 131c2-4 5-6 9-7 3 0 6 2 8 4l-6 5-7 1Z" fill="url(#courier-gold)" stroke="#ffe5a0" strokeWidth="1" />
+                      <path className="courier-sack-mark" d="m233 174 2.4 4.7 5.2.8-3.8 3.6.9 5.1-4.7-2.4-4.7 2.4.9-5.1-3.8-3.6 5.2-.8 2.4-4.7Z" fill="#ffe9b2" opacity=".85" />
                     </g>
-                    <path className="courier-sparkle" d="m157 56 2.3 4.6 4.7 2.2-4.7 2.3-2.3 4.6-2.2-4.6-4.7-2.3 4.7-2.2 2.2-4.6Z" fill="#ffe4a8" />
+
                     <g className="courier-santa">
-                      <path d="M37 99c2-20 14-31 34-31 19 0 32 12 35 31l-9 13H47l-10-13Z" fill="#a9414a" />
-                      <path d="M50 88c7 5 24 6 35 0l11 24H46l4-24Z" fill="#c45458" />
-                      <path d="M47 98c12 7 28 8 43 0" fill="none" stroke="#f3d9b2" strokeLinecap="round" strokeWidth="5" />
-                      <circle cx="70" cy="48" r="21" fill="#f0c49c" />
-                      <path d="M51 53c1 16 8 25 19 25 12 0 19-10 20-25-6 7-13 10-20 10-8 0-14-3-19-10Z" fill="#f6eee0" />
-                      <path d="M49 44c0-17 10-28 25-28 10 0 17 5 21 14-7-2-13-1-18 2-8 4-15 9-28 12Z" fill="#b94a50" />
-                      <path d="M50 42c8-1 16-6 24-11 6-4 13-5 20-3l-2 8c-6-2-11-1-16 2-8 5-16 9-26 10v-6Z" fill="#f6eee0" />
-                      <circle cx="52" cy="40" r="5" fill="#fff8e9" />
-                      <circle cx="69" cy="48" r="1.6" fill="#49372f" />
-                      <circle cx="81" cy="48" r="1.6" fill="#49372f" />
-                      <path d="M71 56c3 2 6 2 9 0" fill="none" stroke="#aa6557" strokeLinecap="round" strokeWidth="1.5" />
-                      <path d="M44 109c-8 3-16 2-21-3m70 4c8 2 15 1 20-4" fill="none" stroke="#e1bc80" strokeLinecap="round" strokeWidth="5" />
+                      <ellipse cx="93" cy="195" rx="71" ry="7" fill="#050a12" opacity=".24" />
+                      <path d="M43 169c-3 9-1 16 7 19 8 2 16-1 21-7l-6-12Zm54 0c-2 8 1 15 9 18 8 2 16-2 20-8l-8-12Z" fill="#33231f" stroke="#d7b889" strokeWidth="1.5" />
+                      <path d="M49 179c7 3 14 1 20-4m39 4c6 2 12 0 17-4" fill="none" stroke="#76513a" strokeLinecap="round" strokeWidth="2" />
+
+                      <path d="M43 117c6-12 19-18 39-18 24 0 42 13 47 33l-4 38c-16 14-48 18-75 7-11-4-16-14-15-27l8-33Z" fill="url(#courier-suit-velvet)" stroke="#ff9182" strokeOpacity=".52" strokeWidth="1.7" />
+                      <path d="M52 119c10-9 18-12 31-12-11 17-13 35-8 56 2 7 5 12 10 17-14 0-25-3-34-9-7-5-9-14-7-23l8-29Z" fill="url(#courier-suit-fold)" />
+                      <path d="M107 110c11 7 18 18 20 33l-3 27c-8 7-17 11-28 13 8-15 10-31 7-48-1-9-3-17-7-24Z" fill="#7f1d1d" opacity=".34" />
+                      <path d="M76 104c8 7 21 8 30 1l8 14c-10 10-31 11-44 1Z" fill="url(#courier-fur)" stroke="#fff8e8" strokeWidth="1.5" />
+                      <path d="M76 104c8 7 21 8 30 1l8 14c-10 10-31 11-44 1Z" fill="url(#courier-fur-stitch)" opacity=".48" />
+
+                      <path d="M51 159c14 8 38 11 63 1l4 14c-20 11-48 11-69 1Z" fill="#42291f" stroke="#d4a970" strokeWidth="1.3" />
+                      <path d="M81 158c9 2 17 1 25-1l4 16c-9 3-18 4-27 3Z" fill="url(#courier-gold)" stroke="#fff0b3" strokeWidth="1.5" />
+                      <path d="M86 162h14v9H86z" fill="#73502e" stroke="#f6d78e" strokeWidth="1" />
+                      <circle cx="93" cy="166.5" r="1.5" fill="#fff0b3" />
+                      <path d="M53 167c7 3 13 5 19 5m48-9-7 4" fill="none" stroke="#f88474" strokeOpacity=".7" strokeLinecap="round" strokeWidth="2" />
+                      <path d="M51 177c15 6 40 9 60 2" fill="none" stroke="url(#courier-fur)" strokeLinecap="round" strokeWidth="6" />
+                      <path d="M51 177c15 6 40 9 60 2" fill="none" stroke="url(#courier-fur-stitch)" strokeLinecap="round" strokeWidth="5" opacity=".6" />
+
+                      <path d="M49 119c-12 7-19 18-22 33l-5 11c-2 6 1 11 7 12l8 1c6 0 9-4 10-9l7-21c4-8 8-12 14-15Z" fill="url(#courier-suit-velvet)" stroke="#ff9182" strokeOpacity=".5" strokeWidth="1.5" />
+                      <path d="M25 158c-3 4-4 8-3 12 1 5 5 7 10 7l7-1c4-1 6-4 5-8l-2-7c-5 2-11 2-17-3Z" fill="url(#courier-fur)" stroke="#fff6e3" strokeWidth="1.5" />
+                      <path d="M25 158c-3 4-4 8-3 12 1 5 5 7 10 7l7-1c4-1 6-4 5-8l-2-7c-5 2-11 2-17-3Z" fill="url(#courier-fur-stitch)" opacity=".52" />
+                      <path d="M26 166c-6 0-8 5-5 10 2 4 7 5 12 3 4-1 7-5 7-9-5 1-10 0-14-4Z" fill="url(#courier-suit-velvet)" stroke="#f39279" strokeWidth="1.2" />
+                      <path d="M30 170c2 2 4 3 7 2" fill="none" stroke="#ffb79b" strokeLinecap="round" strokeWidth="1.5" />
+
+                      <g className="courier-wave-arm">
+                        <path d="M119 119c11 3 20 11 25 23l11 12c4 5 2 11-3 14l-7 4c-5 2-10 0-12-5l-11-17c-7-5-13-8-19-9Z" fill="url(#courier-suit-velvet)" stroke="#ff9584" strokeOpacity=".55" strokeWidth="1.6" />
+                        <path d="M145 148c5 1 10-1 14-5l5 8c2 4 0 8-4 11l-8 5c-4 2-8 0-10-4l-3-8Z" fill="url(#courier-fur)" stroke="#fff5e0" strokeWidth="1.5" />
+                        <path d="M145 148c5 1 10-1 14-5l5 8c2 4 0 8-4 11l-8 5c-4 2-8 0-10-4l-3-8Z" fill="url(#courier-fur-stitch)" opacity=".48" />
+                        <path d="M153 146c1-8 6-13 12-12 5 0 8 4 7 9l-2 9c-1 6-6 9-12 8-5-1-8-5-7-9Z" fill="url(#courier-skin)" stroke="#ca805e" strokeWidth="1.4" />
+                        <path d="M161 145c2-2 5-2 7 0m-9 5c2-2 5-2 7 0" fill="none" stroke="#d28b69" strokeLinecap="round" strokeWidth="1.1" />
+                      </g>
+
+                      <g className="courier-head">
+                        <path d="M61 70c-2-17 6-32 21-37 18-6 36 4 40 21 4 16-4 34-17 40-17 8-39-2-44-24Z" fill="url(#courier-skin)" stroke="#ffe2c4" strokeOpacity=".75" strokeWidth="1.5" />
+                        <path d="M67 52c4-14 17-22 31-20 12 2 19 10 21 21-7-4-14-5-20-4-10 1-19 7-28 10Z" fill="#713b2c" />
+                        <path d="M72 45c8-9 23-14 35-7" fill="none" stroke="#b36b48" strokeLinecap="round" strokeWidth="3" opacity=".58" />
+                        <ellipse className="courier-cheek" cx="70" cy="75" rx="8" ry="4.2" fill="#e98d7e" opacity=".34" />
+                        <ellipse className="courier-cheek" cx="111" cy="75" rx="8" ry="4.2" fill="#e98d7e" opacity=".34" />
+                        <g className="courier-eyes">
+                          <g className="courier-eye">
+                            <ellipse cx="81" cy="68" rx="3.4" ry="4.2" fill="#fffaf0" />
+                            <circle cx="82" cy="68" r="2.1" fill="#4b352a" />
+                            <circle cx="82.7" cy="67.1" r=".72" fill="#fff" />
+                          </g>
+                          <g className="courier-eye">
+                            <ellipse cx="103" cy="68" rx="3.4" ry="4.2" fill="#fffaf0" />
+                            <circle cx="104" cy="68" r="2.1" fill="#4b352a" />
+                            <circle cx="104.7" cy="67.1" r=".72" fill="#fff" />
+                          </g>
+                        </g>
+                        <g className="courier-spectacles" fill="none" stroke="url(#courier-gold)" strokeWidth="2.2">
+                          <circle cx="81" cy="68" r="10.3" />
+                          <circle cx="103" cy="68" r="10.3" />
+                          <path d="M91 67c1.8-2 3.2-2 4.8 0M70.8 66l-4-1m46.5 0 4-1" strokeLinecap="round" />
+                        </g>
+                        <path d="M90 73c1 3 4 4 7 2" fill="none" stroke="#c87959" strokeLinecap="round" strokeWidth="1.5" />
+                        <path d="M91 78c3 2 6 2 9 0" fill="none" stroke="#9f5548" strokeLinecap="round" strokeWidth="1.6" />
+                        <path d="M57 77c1 17 11 30 26 32 16 3 29-8 34-25-8 6-15 7-22 5-8-3-12-10-18-11-7-2-13 3-20-1Z" fill="url(#courier-fur)" stroke="#fff8e9" strokeWidth="1.4" />
+                        <path d="M57 77c1 17 11 30 26 32 16 3 29-8 34-25-8 6-15 7-22 5-8-3-12-10-18-11-7-2-13 3-20-1Z" fill="url(#courier-fur-stitch)" opacity=".46" />
+                        <path d="M62 88c5 4 10 3 14 0 5 6 12 7 17 2 5 5 12 5 17 0l4-8c-7 6-13 6-20 2-5-3-11-2-15 1-4-4-10-4-17 3Z" fill="#fffdf6" stroke="#d8cbb7" strokeWidth=".8" />
+                        <path d="M76 94c2-5 6-8 11-7 4 1 6 4 9 7 3-4 7-5 11-3 4 2 5 7 3 12-3 8-11 13-19 12-8-1-15-7-17-14Z" fill="url(#courier-fur)" stroke="#fff8e9" strokeWidth="1.4" />
+                        <path d="M80 99c4 2 8 2 11 0m6 1c4 2 8 1 12-1" fill="none" stroke="#cbbba3" strokeLinecap="round" strokeWidth="1" opacity=".8" />
+                        <path className="courier-mouth" d="M91 84c3 2 6 2 9 0" fill="none" stroke="#9b493e" strokeLinecap="round" strokeWidth="2" />
+
+                        <g className="courier-hat-tail">
+                          <path d="M108 35c13-14 23-13 34-9 8 3 12 9 9 14-3 5-10 4-15 1-7-4-13-4-20 3Z" fill="url(#courier-suit-velvet)" stroke="#ff998b" strokeOpacity=".65" strokeWidth="1.6" />
+                          <path d="M146 34c4-2 9-1 12 2 4 4 3 10-1 13-4 4-10 3-13-1-3-4-2-10 2-14Z" fill="url(#courier-fur)" stroke="#fff9ed" strokeWidth="1.4" />
+                          <path d="M146 34c4-2 9-1 12 2 4 4 3 10-1 13-4 4-10 3-13-1-3-4-2-10 2-14Z" fill="url(#courier-fur-stitch)" opacity=".45" />
+                        </g>
+                        <path d="M59 49c2-16 13-27 29-28 15-1 27 8 31 22-8-3-16-5-23-4-11 1-21 7-37 10Z" fill="url(#courier-suit-velvet)" stroke="#ff9786" strokeOpacity=".58" strokeWidth="1.7" />
+                        <path d="M69 40c7-8 16-13 27-13 8 0 14 2 19 6-12-4-20 0-28 5-6 3-12 5-20 7Z" fill="url(#courier-suit-fold)" />
+                        <path d="M60 47c15-2 22-8 31-12 9-4 18-4 27 0l3 9c-10-4-19-4-28 0-10 5-19 9-32 9Z" fill="url(#courier-fur)" stroke="#fff8e8" strokeWidth="1.4" />
+                        <path d="M60 47c15-2 22-8 31-12 9-4 18-4 27 0l3 9c-10-4-19-4-28 0-10 5-19 9-32 9Z" fill="url(#courier-fur-stitch)" opacity=".5" />
+                        <circle cx="58" cy="48" r="6.4" fill="url(#courier-fur)" stroke="#fff9ed" strokeWidth="1.3" />
+                        <circle cx="58" cy="48" r="6.4" fill="url(#courier-fur-stitch)" opacity=".48" />
+                      </g>
                     </g>
                   </svg>
                   {courierCatching && <span key={courierLandingCount} className="courier-sack-ripple" aria-hidden="true" />}

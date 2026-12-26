@@ -1753,8 +1753,8 @@ button {
 }
 
 .courier-aura-stage.is-holiday {
-  width: 13rem;
-  height: 7.4rem;
+  width: min(22rem, 100%);
+  height: 12.5rem;
 }
 
 .courier-aura-stage.is-holiday > .voice-orb {
@@ -1766,10 +1766,10 @@ button {
 .holiday-courier {
   position: absolute;
   z-index: 1;
-  bottom: -0.15rem;
-  left: -0.35rem;
-  width: 10.1rem;
-  height: 7.3rem;
+  bottom: -0.2rem;
+  left: -0.45rem;
+  width: 16rem;
+  height: 11.2rem;
   transform-origin: 50% 90%;
   pointer-events: none;
 }
@@ -1783,22 +1783,67 @@ button {
 
 .courier-sack-glow {
   opacity: 0.48;
-  transition: opacity 500ms ease;
+  transform-origin: 228px 160px;
+  transition: opacity 500ms ease, filter 500ms ease;
 }
 
 .courier-sack {
-  transform-origin: 135px 97px;
+  transform-box: view-box;
+  transform-origin: 228px 181px;
   transition: filter 500ms ease;
 }
 
 .courier-sparkle {
   opacity: 0;
-  transform-origin: 157px 63px;
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
+.courier-star-two { animation-delay: 1.3s !important; }
+.courier-star-three { animation-delay: 2.4s !important; }
+
 .courier-santa {
-  transform-origin: 70px 67px;
+  transform-box: view-box;
+  transform-origin: 97px 173px;
   animation: courier-idle-bob 4.8s ease-in-out infinite;
+}
+
+.courier-head {
+  transform-box: view-box;
+  transform-origin: 96px 70px;
+}
+
+.courier-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: courier-eye-blink 4.2s ease-in-out infinite;
+}
+
+.courier-eye:nth-child(2) { animation-delay: 80ms; }
+
+.courier-hat-tail {
+  transform-box: view-box;
+  transform-origin: 112px 35px;
+  animation: courier-hat-sway 3.8s ease-in-out infinite;
+}
+
+.courier-wave-arm {
+  transform-box: view-box;
+  transform-origin: 133px 139px;
+}
+
+.courier-sack-peek {
+  transform-origin: 228px 155px;
+  transition: opacity 280ms ease, transform 280ms ease;
+}
+
+.courier-spectacles {
+  transition: filter 400ms ease;
+}
+
+.courier-mouth {
+  transform-box: fill-box;
+  transform-origin: center;
 }
 
 .courier-drop-layer {
@@ -1831,8 +1876,8 @@ button {
 
 .courier-unread-badge {
   position: absolute;
-  top: 0.62rem;
-  right: 4.1rem;
+  top: 72%;
+  right: 1.5rem;
   display: grid;
   min-width: 1.2rem;
   height: 1.2rem;
@@ -1879,8 +1924,28 @@ button {
   filter: drop-shadow(0 0 10px rgb(255 203 103 / 56%));
 }
 
+.courier-aura-stage[data-state="speaking"] .courier-sack-glow {
+  filter: drop-shadow(0 0 8px rgb(255 202 99 / 62%));
+}
+
 .courier-aura-stage[data-state="speaking"] .courier-santa {
   animation: courier-speaking-nod 1.5s ease-in-out infinite;
+}
+
+.courier-aura-stage[data-state="speaking"] .courier-head {
+  animation: courier-head-story 1.5s ease-in-out infinite;
+}
+
+.courier-aura-stage[data-state="speaking"] .courier-mouth {
+  animation: courier-speaking-mouth 760ms ease-in-out infinite;
+}
+
+.courier-aura-stage[data-state="speaking"] .courier-spectacles {
+  filter: drop-shadow(0 0 4px rgb(255 220 140 / 96%));
+}
+
+.courier-aura-stage[data-state="speaking"] .courier-wave-arm {
+  animation: courier-story-gesture 1.5s ease-in-out infinite;
 }
 
 .courier-aura-stage[data-catching="true"] .courier-santa {
@@ -1910,8 +1975,25 @@ button {
   transition: opacity 400ms ease;
 }
 
+.courier-aura-stage[data-state="complete"] .courier-sack-peek {
+  opacity: 0;
+  transform: translateY(5px) scale(.8);
+}
+
+.courier-aura-stage[data-state="complete"] .courier-wave-arm {
+  animation: courier-wave 800ms ease-in-out infinite alternate;
+}
+
+.courier-aura-stage[data-state="complete"] .courier-sack-glow {
+  opacity: .8;
+}
+
 .courier-aura-stage[data-state="complete"] .courier-sparkle {
   animation: courier-sparkle-pop 1.8s ease-in-out infinite;
+}
+
+.courier-aura-stage[data-state="idle"] .courier-sparkle {
+  animation: courier-sparkle-idle 3.8s ease-in-out infinite;
 }
 
 @keyframes courier-idle-bob {
@@ -1923,6 +2005,43 @@ button {
   0%, 100% { transform: translateY(0) rotate(0); }
   40% { transform: translateY(-2px) rotate(-1.3deg); }
   72% { transform: translateY(0.5px) rotate(0.7deg); }
+}
+
+@keyframes courier-head-story {
+  0%, 100% { transform: rotate(0); }
+  42% { transform: rotate(-1.4deg) translateY(-1px); }
+  74% { transform: rotate(.7deg); }
+}
+
+@keyframes courier-speaking-mouth {
+  0%, 100% { transform: scaleY(.65); }
+  48% { transform: scaleY(1.7); }
+}
+
+@keyframes courier-eye-blink {
+  0%, 91%, 95%, 100% { transform: scaleY(1); }
+  93% { transform: scaleY(.08); }
+}
+
+@keyframes courier-hat-sway {
+  0%, 100% { transform: rotate(0); }
+  50% { transform: rotate(3deg); }
+}
+
+@keyframes courier-story-gesture {
+  0%, 100% { transform: rotate(0); }
+  46% { transform: rotate(-3deg); }
+  76% { transform: rotate(1deg); }
+}
+
+@keyframes courier-wave {
+  from { transform: rotate(-48deg); }
+  to { transform: rotate(-61deg); }
+}
+
+@keyframes courier-sparkle-idle {
+  0%, 100% { opacity: .14; transform: scale(.7); }
+  52% { opacity: .9; transform: scale(1.08); }
 }
 
 @keyframes courier-envelope-flight {
@@ -1989,7 +2108,16 @@ button {
 
 @media (max-width: 640px) {
   .theme-toggle { order: -1; }
-  .courier-aura-stage.is-holiday { width: min(13rem, 100%); }
+  .courier-aura-stage.is-holiday {
+    width: min(22rem, 100%);
+    height: 11.75rem;
+  }
+
+  .holiday-courier {
+    width: min(16rem, calc(100vw - 5.5rem));
+    height: auto;
+    aspect-ratio: 10 / 7;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1999,6 +2127,10 @@ button {
   .mailbox-shell[data-theme="holiday"] .courier-sack,
   .mailbox-shell[data-theme="holiday"] .courier-sparkle,
   .mailbox-shell[data-theme="holiday"] .courier-unread-badge,
+  .mailbox-shell[data-theme="holiday"] .courier-eye,
+  .mailbox-shell[data-theme="holiday"] .courier-hat-tail,
+  .mailbox-shell[data-theme="holiday"] .courier-head,
+  .mailbox-shell[data-theme="holiday"] .courier-wave-arm,
   .courier-drop-envelope,
   .courier-sack-ripple,
   .mailbox-shell .queue-card.is-courier-landing {
