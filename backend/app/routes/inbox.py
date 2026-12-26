@@ -10,7 +10,6 @@ from email import policy
 from email.header import decode_header, make_header
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
-from pathlib import Path
 from typing import Any, Literal
 
 import resend
@@ -28,14 +27,13 @@ from ..services.sarvam_client import (
     SarvamClient,
     SarvamConfigurationError,
 )
-from ..services.triage import assign_bucket, bucket_priority_rank
+from ..services.triage import assign_bucket
 from .common import get_or_create_session, list_email_records, toggle_email_flag
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
-_DEMO_EMAILS_PATH = Path(__file__).resolve().parents[2] / "data" / "demo_emails.json"
 
 
 class EmailIngestRequest(BaseModel):
@@ -338,48 +336,6 @@ def _received_email_field(email: Any, field: str) -> Any:
     if isinstance(email, dict):
         return email.get(field)
     return getattr(email, field, None)
-
-
-@router.post("/inbox/demo")
-async def load_demo_inbox(
-    session_id: str = Query(default="default", min_length=1),
-) -> dict[str, Any]:
-    """Classify, summarize, and persist the bundled demo messages."""
-    try:
-        raw_emails = json.loads(_DEMO_EMAILS_PATH.read_text(encoding="utf-8"))
-        if not isinstance(raw_emails, list):
-            raise ValueError("Demo email data must be a JSON list")
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
-        logger.exception("Could not load demo email fixture")
-        raise HTTPException(status_code=500, detail="Demo email fixture is unavailable") from exc
-
-    records: list[EmailRecord] = []
-    for item in raw_emails:
-        if not isinstance(item, dict):
-            continue
-        record = await _classify_and_summarize(
-            email_id=str(item.get("id") or uuid.uuid4()),
-            session_id=session_id,
-            sender=str(item.get("sender") or "Unknown sender"),
-            subject=str(item.get("subject") or "No subject"),
-            raw_body=str(item.get("body_clean") or item.get("body") or ""),
-            received_at=str(item.get("received_at") or datetime.now(timezone.utc).isoformat()),
-        )
-        records.append(record)
-
-    # Rank within each bucket; the response and queue endpoint order buckets explicitly.
-    bucket_positions = {bucket: 0 for bucket in TriageBucket}
-    ranked_records: list[EmailRecord] = []
-    for record in sorted(records, key=lambda email: bucket_priority_rank(email.bucket)):
-        bucket_positions[record.bucket] += 1
-        ranked = record.model_copy(update={"queue_rank": bucket_positions[record.bucket]})
-        await _store_email(ranked)
-        ranked_records.append(ranked)
-
-    counts = {bucket.value: 0 for bucket in TriageBucket}
-    for record in ranked_records:
-        counts[record.bucket.value] += 1
-    return {"counts": counts, "queue": ranked_records}
 
 
 @router.post("/inbox/ingest", response_model=EmailRecord)

@@ -140,25 +140,39 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
         yield client, emails, sessions
 
 
-def test_demo_endpoint_classifies_and_persists_all_fixture_messages(api_client) -> None:
+def ingest_test_email(
+    client: TestClient,
+    *,
+    session_id: str = "default",
+    message_id: str = "test-message",
+    subject: str = "A forwarded update",
+    text: str = "Please review this update.",
+) -> dict[str, Any]:
+    """Create an isolated route-test email through the supported ingest API."""
+    response = client.post(
+        "/inbox/ingest",
+        json={
+            "from": "sender@example.test",
+            "subject": subject,
+            "text": text,
+            "session_id": session_id,
+            "message_id": message_id,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_demo_endpoint_is_removed_and_new_inbox_is_empty(api_client) -> None:
     client, emails, _ = api_client
 
     response = client.post("/inbox/demo")
 
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["counts"] == {"URGENT": 3, "UNCERTAIN": 1, "FYI": 4, "NOISE": 4}
-    assert len(payload["queue"]) == len(emails.documents) == 12
-    assert [email["bucket"] for email in payload["queue"]] == sorted(
-        (email["bucket"] for email in payload["queue"]),
-        key=("URGENT", "UNCERTAIN", "FYI", "NOISE").index,
-    )
-
-    other_user_response = client.post("/inbox/demo?session_id=other-user")
-    assert other_user_response.status_code == 200
-    assert len(emails.documents) == 24
-    assert len(client.get("/inbox/queue?session_id=default").json()["groups"]["URGENT"]) == 3
-    assert len(client.get("/inbox/queue?session_id=other-user").json()["groups"]["URGENT"]) == 3
+    assert response.status_code == 404
+    queue = client.get("/inbox/queue?session_id=default")
+    assert queue.status_code == 200
+    assert queue.json()["groups"] == {"URGENT": [], "UNCERTAIN": [], "FYI": [], "NOISE": []}
+    assert emails.documents == []
 
 
 def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
@@ -401,7 +415,7 @@ def test_email_translation_translates_summary_and_optional_action_item(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, emails, _ = api_client
-    client.post("/inbox/demo")
+    email_response = ingest_test_email(client, message_id="translation-test")
     email = emails.documents[0]
     email["action_item"] = "Review the invitation."
     calls: list[tuple[str, str]] = []
@@ -412,7 +426,7 @@ def test_email_translation_translates_summary_and_optional_action_item(
 
     monkeypatch.setattr(inbox.sarvam_client, "translate_text", translate)
     response = client.post(
-        f"/inbox/{email['id']}/translate",
+        f"/inbox/{email_response['id']}/translate",
         json={"target_language_code": "hi-IN"},
     )
 
@@ -426,9 +440,8 @@ def test_translate_and_dictate_routes_return_explicit_errors_and_clean_text(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, emails, _ = api_client
-    client.post("/inbox/demo")
-    email_id = emails.documents[0]["id"]
+    client, _, _ = api_client
+    email_id = ingest_test_email(client, message_id="translate-errors-test")["id"]
 
     missing_email = client.post(
         "/inbox/missing-email/translate",
@@ -496,9 +509,8 @@ def test_translate_and_dictate_routes_return_explicit_errors_and_clean_text(
 
 
 def test_bulbul_can_synthesize_custom_translated_text(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
-    client, emails, _ = api_client
-    client.post("/inbox/demo")
-    email_id = emails.documents[0]["id"]
+    client, _, _ = api_client
+    email_id = ingest_test_email(client, message_id="bulbul-test")["id"]
     calls: list[tuple[str, str]] = []
 
     def synthesize(text: str, language: str) -> bytes:
@@ -536,7 +548,17 @@ def test_voice_commands_map_intents_and_update_cursor(
     expected_cursor: int,
 ) -> None:
     client, _, sessions = api_client
-    client.post("/inbox/demo?session_id=intent-session")
+    ingest_test_email(
+        client,
+        session_id="intent-session",
+        message_id="intent-first",
+    )
+    ingest_test_email(
+        client,
+        session_id="intent-session",
+        message_id="intent-second",
+        subject="Another forwarded update",
+    )
     monkeypatch.setattr(
         voice.sarvam_client,
         "transcribe_command_saaras",
@@ -585,15 +607,15 @@ def test_voice_endpoints_return_explicit_errors_for_empty_audio_and_api_failures
         raise RuntimeError("Sarvam speech service unavailable")
 
     monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", fail_synthesis)
-    client.post("/inbox/demo")
-    audio_response = client.get("/dictate/email-003")
+    email_id = ingest_test_email(client, message_id="synthesis-failure-test")["id"]
+    audio_response = client.get(f"/dictate/{email_id}")
     assert audio_response.status_code == 502
 
     def missing_api_key(*_args: Any) -> bytes:
         raise SarvamConfigurationError("SARVAM_API_KEY is missing")
 
     monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", missing_api_key)
-    configuration_response = client.get("/dictate/email-003")
+    configuration_response = client.get(f"/dictate/{email_id}")
     assert configuration_response.status_code == 503
 
 

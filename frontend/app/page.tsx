@@ -101,7 +101,6 @@ export default function InboxPage() {
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
   const [queueLoading, setQueueLoading] = useState(true);
-  const [demoLoading, setDemoLoading] = useState(false);
   const [wakingServer, setWakingServer] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -200,26 +199,6 @@ export default function InboxPage() {
       window.setTimeout(() => setAddressCopied(false), 1800);
     } catch {
       setError("Could not copy the forwarding address. Please copy it manually.");
-    }
-  }
-
-  async function loadDemoInbox() {
-    if (!sessionId) return;
-    setDemoLoading(true);
-    setError("");
-    try {
-      await showWakeupStatusOnSlowRequest(async () => {
-        const response = await fetch(
-          `${API_BASE}/inbox/demo?session_id=${encodeURIComponent(sessionId)}`,
-          { method: "POST" },
-        );
-        if (!response.ok) throw new Error(await responseError(response));
-      });
-      await refreshQueue();
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Could not load the demo inbox.");
-    } finally {
-      setDemoLoading(false);
     }
   }
 
@@ -448,7 +427,7 @@ export default function InboxPage() {
           </div>
         )}
 
-        <section className="mb-8 grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]" aria-label="Private forwarding address">
+        <section className="mb-8" aria-label="Private forwarding address">
           <div className="flex flex-col gap-4 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div className="min-w-0">
               <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#718078]">Your Private Forwarding Address</p>
@@ -468,14 +447,6 @@ export default function InboxPage() {
               {addressCopied ? "Copied!" : "Copy"}
             </button>
           </div>
-          <button
-            className="rounded-xl bg-[#176f50] px-6 py-4 text-sm font-semibold text-white shadow-md shadow-emerald-900/15 transition hover:bg-[#10593f] disabled:cursor-wait disabled:opacity-60 sm:min-w-48"
-            disabled={demoLoading || !sessionId}
-            onClick={() => void loadDemoInbox()}
-            type="button"
-          >
-            {demoLoading ? "Loading demo…" : "Load Demo Inbox"}
-          </button>
         </section>
 
         <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Inbox counts">
@@ -532,8 +503,8 @@ export default function InboxPage() {
 
           {emails.length === 0 && !queueLoading ? (
             <div className="rounded-2xl border border-dashed border-[#cbd7cd] bg-white/60 px-6 py-16 text-center">
-              <p className="text-lg font-semibold">Your inbox is ready</p>
-              <p className="mt-2 text-sm text-[#718078]">Load the demo inbox to see ranked emails and try voice playback.</p>
+              <p className="text-lg font-semibold">No emails yet</p>
+              <p className="mt-2 text-sm text-[#718078]">Forward any email to your private address above to see it summarized and read aloud here.</p>
             </div>
           ) : (
             <div className="space-y-4">

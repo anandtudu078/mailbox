@@ -43,7 +43,7 @@ if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env
 python -m uvicorn backend.app.main:app --reload
 ```
 
-The API is available at `http://127.0.0.1:8000`; interactive docs are at `http://127.0.0.1:8000/docs`. `backend/.env.example` lists the expected settings. The demo inbox and speech features need a working MongoDB connection and a valid `SARVAM_API_KEY`.
+The API is available at `http://127.0.0.1:8000`; interactive docs are at `http://127.0.0.1:8000/docs`. `backend/.env.example` lists the expected settings. Forwarded email processing and speech features need a working MongoDB connection and a valid `SARVAM_API_KEY`.
 
 ### Frontend
 
@@ -63,7 +63,6 @@ Open `http://localhost:3000`. The frontend API URL is set by `NEXT_PUBLIC_API_BA
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `GET` | `/health` | Lightweight health check. |
-| `POST` | `/inbox/demo` | Classify and load the bundled demo emails. |
 | `GET` | `/inbox/queue` | Fetch the ranked, bucketed inbox queue. |
 | `POST` | `/inbox/{email_id}/translate` | Translate an email summary and action item. |
 | `POST` | `/voice/command` | Transcribe a voice command and update playback state. |
