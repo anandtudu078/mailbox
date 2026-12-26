@@ -78,6 +78,13 @@ const EMPTY_COUNTS: Record<Bucket, number> = {
   NOISE: 0,
 };
 
+function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return remainingSeconds ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
+}
+
 async function responseError(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
   if (body && typeof body === "object" && "detail" in body) {
@@ -147,6 +154,10 @@ export default function InboxPage() {
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speechBusy, setSpeechBusy] = useState(false);
+  const [briefingQueueIds, setBriefingQueueIds] = useState<string[]>([]);
+  const [briefingClearedIds, setBriefingClearedIds] = useState<string[]>([]);
+  const [briefingActive, setBriefingActive] = useState(false);
+  const [inboxZero, setInboxZero] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(1);
   const [queueLoading, setQueueLoading] = useState(true);
@@ -188,8 +199,15 @@ export default function InboxPage() {
   const soundEnabledRef = useRef(false);
   const knownEmailIdsRef = useRef<Set<string> | null>(null);
   const emailCardRefs = useRef<Record<string, HTMLElement | null>>({});
+  const briefingQueueIdsRef = useRef<string[]>([]);
+  const briefingClearedIdsRef = useRef<Set<string>>(new Set());
+  const briefingActiveRef = useRef(false);
+  const emailsRef = useRef<EmailRecord[]>([]);
+  const playEmailRef = useRef<(email: EmailRecord) => Promise<void>>(() => Promise.resolve());
   const slowWakeupRequestsRef = useRef(0);
   const queueRequestVersionRef = useRef(0);
+
+  emailsRef.current = emails;
 
   const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
@@ -199,6 +217,25 @@ export default function InboxPage() {
     () => activeFilter === "ALL" ? emails : emails.filter((email) => email.bucket === activeFilter),
     [activeFilter, emails],
   );
+  const readyBriefingEmails = useMemo(
+    () => emails
+      .filter((email) => !email.status || email.status === "ready")
+      .sort((left, right) => BUCKETS.indexOf(left.bucket) - BUCKETS.indexOf(right.bucket)
+        || left.queue_rank - right.queue_rank),
+    [emails],
+  );
+  const briefingDurationSeconds = readyBriefingEmails.length * 12;
+  const readingWordCount = readyBriefingEmails.reduce((wordCount, email) => {
+    const sourceText = email.body_clean?.trim() || `${email.subject} ${email.summary}`;
+    return wordCount + sourceText.split(/\s+/).filter(Boolean).length;
+  }, 0);
+  const estimatedReadingSeconds = Math.ceil((readingWordCount / 200) * 60);
+  const estimatedTimeSavedSeconds = Math.max(0, estimatedReadingSeconds - briefingDurationSeconds);
+  const briefingNextEmail = briefingActive
+    ? readyBriefingEmails.find((email) => briefingQueueIds.includes(email.id)
+      && email.id !== currentEmailId
+      && !briefingClearedIds.includes(email.id)) ?? null
+    : null;
   const activeTranslation = activeEmail ? translations[activeEmail.id] : undefined;
   const currentCaption = activeEmail
     ? [
@@ -216,6 +253,15 @@ export default function InboxPage() {
       : isPlaying ? "Speaking" : "Idle";
   const voiceAuraState = turnTakingState.toLowerCase();
   const activeQueuePosition = emails.findIndex((email) => email.id === currentEmailId) + 1;
+  const briefingCtaLabel = inboxZero
+    ? `Replay Briefing · ${readyBriefingEmails.length} emails · ~${formatDuration(briefingDurationSeconds)}`
+    : briefingActive
+      ? speechBusy
+        ? "Preparing your briefing…"
+        : isPlaying ? "Pause briefing" : "Resume briefing"
+      : `Start Briefing · ${readyBriefingEmails.length} ${readyBriefingEmails.length === 1 ? "email" : "emails"} · ~${formatDuration(briefingDurationSeconds)}`;
+  const briefingCtaDisabled = readyBriefingEmails.length === 0 || (briefingActive && speechBusy);
+  const momentumTotal = briefingQueueIds.length || readyBriefingEmails.length;
 
   const playInterfaceChime = useCallback((kind: "arrival" | "start" | "stop") => {
     if (!soundEnabledRef.current || typeof window === "undefined") return;
@@ -309,8 +355,18 @@ export default function InboxPage() {
         const nextEmails = BUCKETS.flatMap((bucket) => grouped[bucket]);
         const nextIds = new Set(nextEmails.map((email) => email.id));
         const knownIds = knownEmailIdsRef.current;
-        if (silent && knownIds && [...nextIds].some((id) => !knownIds.has(id))) {
+        const hasNewEmails = knownIds !== null && [...nextIds].some((id) => !knownIds.has(id));
+        if (silent && hasNewEmails) {
           playInterfaceChime("arrival");
+        }
+        if (hasNewEmails) {
+          setInboxZero(false);
+          if (!briefingActiveRef.current) {
+            briefingQueueIdsRef.current = [];
+            briefingClearedIdsRef.current = new Set();
+            setBriefingQueueIds([]);
+            setBriefingClearedIds([]);
+          }
         }
         knownEmailIdsRef.current = nextIds;
         setEmails(nextEmails);
@@ -342,6 +398,10 @@ export default function InboxPage() {
       const result = (await response.json()) as { deleted_count: number };
 
       queueRequestVersionRef.current += 1;
+      audioRequestIdRef.current += 1;
+      briefingActiveRef.current = false;
+      briefingQueueIdsRef.current = [];
+      briefingClearedIdsRef.current = new Set();
       const player = audioRef.current;
       if (player) {
         player.onplay = null;
@@ -357,6 +417,10 @@ export default function InboxPage() {
       setCurrentEmailId(null);
       setIsPlaying(false);
       setSpeechBusy(false);
+      setBriefingQueueIds([]);
+      setBriefingClearedIds([]);
+      setBriefingActive(false);
+      setInboxZero(false);
       setPlaybackProgress(0);
       setEmails([]);
       setCounts(EMPTY_COUNTS);
@@ -714,6 +778,7 @@ export default function InboxPage() {
         }
       };
       player.onended = () => {
+        const wasCurrentPlayer = audioRef.current === player;
         setIsPlaying(false);
         setPlaybackProgress(0);
         playInterfaceChime("stop");
@@ -723,6 +788,24 @@ export default function InboxPage() {
           audioRef.current = null;
           audioEmailIdRef.current = null;
         }
+        if (!wasCurrentPlayer || !briefingActiveRef.current) return;
+
+        const briefingIds = briefingQueueIdsRef.current;
+        if (!briefingIds.includes(email.id)) return;
+        const completedIds = briefingClearedIdsRef.current;
+        completedIds.add(email.id);
+        setBriefingClearedIds([...completedIds]);
+
+        if (completedIds.size >= briefingIds.length) {
+          briefingActiveRef.current = false;
+          setBriefingActive(false);
+          setInboxZero(true);
+          return;
+        }
+
+        const nextId = briefingIds.find((id) => !completedIds.has(id));
+        const nextEmail = emailsRef.current.find((candidate) => candidate.id === nextId);
+        if (nextEmail) void playEmailRef.current(nextEmail);
       };
       await player.play();
     } catch (playError) {
@@ -732,6 +815,31 @@ export default function InboxPage() {
       }
     }
   }
+
+  function startBriefing() {
+    if (readyBriefingEmails.length === 0) return;
+    const queueIds = readyBriefingEmails.map((email) => email.id);
+    briefingQueueIdsRef.current = queueIds;
+    briefingClearedIdsRef.current = new Set();
+    briefingActiveRef.current = true;
+    setBriefingQueueIds(queueIds);
+    setBriefingClearedIds([]);
+    setBriefingActive(true);
+    setInboxZero(false);
+    void playEmail(readyBriefingEmails[0]);
+  }
+
+  function handleBriefingAction() {
+    if (inboxZero || !briefingActive) {
+      startBriefing();
+      return;
+    }
+    if (isPlaying) audioRef.current?.pause();
+    else if (activeEmail) togglePlayback();
+    else startBriefing();
+  }
+
+  playEmailRef.current = playEmail;
 
   function togglePlayback() {
     if (!activeEmail || (activeEmail.status && activeEmail.status !== "ready")) return;
@@ -1051,10 +1159,10 @@ export default function InboxPage() {
           <div className="hero-voice-controls">
             <div
               ref={voiceOrbRef}
-              className={`voice-orb ${recording ? "is-listening" : isPlaying ? "is-playing" : ""}`}
-              data-state={voiceAuraState}
+              className={`voice-orb ${recording ? "is-listening" : isPlaying ? "is-playing" : ""} ${inboxZero ? "is-inbox-zero" : ""}`}
+              data-state={inboxZero ? "complete" : voiceAuraState}
               role="img"
-              aria-label={recording ? "Listening for a voice command" : voiceBusy ? "Thinking about a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}
+              aria-label={inboxZero ? "Inbox zero. All clear." : recording ? "Listening for a voice command" : voiceBusy ? "Thinking about a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}
             >
               <svg className="voice-aura-svg" viewBox="0 0 100 100" aria-hidden="true">
                 <defs>
@@ -1082,7 +1190,9 @@ export default function InboxPage() {
             </div>
             <div className="orb-live-status" aria-live="polite">
               <p className="orb-status-line">
-                {emails.length === 0
+                {inboxZero
+                  ? "All clear. Quiet again."
+                  : emails.length === 0
                   ? "Listening for your next email..."
                   : turnTakingState === "Speaking"
                     ? "Reading your queue aloud"
@@ -1092,7 +1202,7 @@ export default function InboxPage() {
                         ? "Thinking through your request"
                         : "Ready when you are"}
               </p>
-              {emails.length > 0 && (
+              {emails.length > 0 && !inboxZero && (
                 <p className="orb-queue-counter" aria-label={`${activeQueuePosition || "No email selected"} of ${emails.length} emails`}>
                   <span className="rolling-counter" key={`${currentEmailId ?? "none"}-${emails.length}`}>
                     {activeQueuePosition || "—"}
@@ -1101,6 +1211,15 @@ export default function InboxPage() {
                 </p>
               )}
             </div>
+            <button
+              className={`briefing-cta ${inboxZero ? "is-replay" : ""}`}
+              disabled={briefingCtaDisabled}
+              onClick={handleBriefingAction}
+              type="button"
+            >
+              <span className="briefing-cta-icon" aria-hidden="true">{inboxZero ? "↻" : briefingActive && isPlaying ? "Ⅱ" : "▶"}</span>
+              {briefingCtaLabel}
+            </button>
             <div className="voice-command-chips" aria-label="Try a voice command">
               <span>Try saying</span>
               {VOICE_COMMANDS.map((command) => (
@@ -1230,7 +1349,74 @@ export default function InboxPage() {
           )}
         </section>}
 
+        {activeEmail && !inboxZero && (
+          <section className="now-playing-section" aria-label="Current email briefing">
+            <article className={`now-playing-card bucket-${activeEmail.bucket.toLowerCase()}`}>
+              <div className="now-playing-topline">
+                <div className="min-w-0">
+                  <p className="now-playing-eyebrow">{isPlaying ? "NOW PLAYING" : speechBusy ? "PREPARING YOUR BRIEFING" : "READY TO LISTEN"}</p>
+                  <p className="now-playing-sender">{activeEmail.sender}</p>
+                </div>
+                <span className={`bucket-pill bucket-${activeEmail.bucket.toLowerCase()}`}>
+                  {activeEmail.bucket === "URGENT" ? "Urgent" : activeEmail.bucket === "UNCERTAIN" ? "Uncertain" : activeEmail.bucket === "FYI" ? "FYI" : "Noise"}
+                </span>
+              </div>
+              <p className="now-playing-subject">{activeEmail.subject}</p>
+              <h2 className="now-playing-headline">{activeTranslation?.summary ?? activeEmail.summary}</h2>
+              <div className="now-playing-caption-row">
+                <span className={`turn-state state-${turnTakingState.toLowerCase()}`}>{turnTakingState}</span>
+                <p className={`now-playing-caption ${isPlaying ? "is-speaking" : ""}`} aria-live="polite">
+                  {currentCaption || "Press play to hear this email summary."}
+                </p>
+              </div>
+              <div
+                className="now-playing-progress-track"
+                role="progressbar"
+                aria-label="Current email playback progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(playbackProgress)}
+              >
+                <div className="now-playing-progress-fill" style={{ width: `${playbackProgress}%` }} />
+              </div>
+              <div className="now-playing-footer">
+                <span>{activeEmail.status === "processing" ? "Summary is processing" : `${Math.round(activeEmail.confidence * 100)}% confidence`}</span>
+                <button
+                  className="now-playing-play-button"
+                  disabled={activeEmail.status === "processing" || activeEmail.status === "failed"}
+                  onClick={togglePlayback}
+                  type="button"
+                >
+                  <span aria-hidden="true">{isPlaying ? "Ⅱ" : "▶"}</span>
+                  {isPlaying ? "Pause" : speechBusy ? "Preparing…" : "Play summary"}
+                </button>
+              </div>
+            </article>
+            {briefingActive && briefingNextEmail && (
+              <p className="up-next-line" aria-live="polite">
+                <span>UP NEXT</span>
+                <strong>{briefingNextEmail.sender}</strong>
+                <span className="up-next-subject">{briefingNextEmail.subject}</span>
+              </p>
+            )}
+          </section>
+        )}
+
         <section>
+          {momentumTotal > 0 && (
+            <div className="briefing-momentum" aria-live="polite">
+              <div className="briefing-momentum-copy">
+                <span className="momentum-overline">MORNING MOMENTUM</span>
+                <p>About <strong>{formatDuration(estimatedTimeSavedSeconds)}</strong> reading time saved · ~{formatDuration(briefingDurationSeconds)} briefing</p>
+              </div>
+              <p className="briefing-cleared-counter" aria-label={`Cleared ${briefingClearedIds.length} of ${momentumTotal} emails`}>
+                <span className="rolling-counter" key={`${briefingClearedIds.length}-${momentumTotal}`}>
+                  {briefingClearedIds.length}
+                </span>
+                <span> / {momentumTotal} cleared</span>
+              </p>
+            </div>
+          )}
           <div className="mb-4 flex items-end justify-between gap-4">
             <div>
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#718078]">Your queue</p>
@@ -1622,7 +1808,7 @@ export default function InboxPage() {
           </section>
         </div>
       )}
-      {activeEmail && (
+      {activeEmail && !inboxZero && (
         <div className="player-shell fixed inset-x-0 bottom-0 z-40 border-t border-[#dce4dc] bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur-md sm:px-6">
           <div className="player-progress-track absolute inset-x-0 top-0" role="progressbar" aria-label="Audio progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(playbackProgress)}>
             <div className="player-progress-fill" style={{ width: `${playbackProgress}%` }} />
