@@ -545,6 +545,83 @@ button.triage-quick-action:hover { transform: translateY(-1px); box-shadow: 0 3p
 .triage-quick-action.is-deadline { border-color: #f5d485; color: #92400e; background: #fffbeb; }
 .triage-quick-action.is-copied { border-color: #86efac; color: #166534; background: #f0fdf4; }
 
+.triage-sensitive-pill,
+.triage-ttl-badge {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text-muted) 5%, var(--bg-surface));
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.triage-sensitive-pill { border-color: color-mix(in srgb, #ba7d58 24%, var(--border-subtle)); color: #8a6047; background: color-mix(in srgb, #ba7d58 7%, var(--bg-surface)); }
+.triage-sensitive-pill svg { width: 13px; height: 13px; flex: 0 0 auto; }
+.triage-preview-toggle {
+  min-height: 24px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  color: #5d57bf;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.triage-preview-toggle:hover { border-color: color-mix(in srgb, #716bd0 24%, var(--border-subtle)); background: color-mix(in srgb, #716bd0 7%, var(--bg-surface)); }
+.triage-email-card.is-preview-blurred:not(:hover):not(:focus-within) .triage-email-heading,
+.triage-email-card.is-preview-blurred:not(:hover):not(:focus-within) .triage-email-sender,
+.triage-email-card.is-preview-blurred:not(:hover):not(:focus-within) .triage-email-summary,
+.triage-email-card.is-preview-blurred:not(:hover):not(:focus-within) .triage-quick-actions,
+.triage-email-card.is-preview-blurred:not(:hover):not(:focus-within) .triage-translated-label,
+.triage-email-card.is-preview-blurred:not(:hover):not(:focus-within) .triage-card-footer {
+  filter: blur(5px);
+  opacity: .76;
+  user-select: none;
+}
+.triage-email-heading,
+.triage-email-sender,
+.triage-email-summary,
+.triage-quick-actions,
+.triage-translated-label,
+.triage-card-footer { transition: filter .18s ease, opacity .18s ease; }
+
+.setup-sensitive-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  gap: 9px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+.setup-sensitive-switch { display: inline-flex; width: 34px; height: 20px; flex: 0 0 auto; align-items: center; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--text-muted) 28%, var(--bg-surface)); transition: background-color .18s ease; }
+.setup-sensitive-switch i { width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(15 23 42 / 20%); transition: transform .18s ease; }
+.setup-sensitive-toggle.is-enabled .setup-sensitive-switch { background: #625cc8; }
+.setup-sensitive-toggle.is-enabled .setup-sensitive-switch i { transform: translateX(14px); }
+.setup-sensitive-toggle > span:nth-child(2) { flex: 1; }
+.setup-sensitive-toggle b { color: var(--text-muted); font-size: 12px; font-weight: 650; }
+
+:root[data-theme="dark"] .triage-sensitive-pill { border-color: rgb(196 148 116 / 32%); color: #e2c2ad; background: rgb(186 125 88 / 12%); }
+:root[data-theme="dark"] .triage-ttl-badge { border-color: var(--border-subtle); color: var(--text-muted); background: rgb(255 255 255 / 5%); }
+:root[data-theme="dark"] .triage-preview-toggle { color: #c7c4ff; }
+:root[data-theme="dark"] .triage-preview-toggle:hover { border-color: rgb(129 140 248 / 35%); background: rgb(99 102 241 / 13%); }
+:root[data-theme="dark"] .setup-sensitive-toggle { border-color: var(--border-subtle); color: var(--text-primary); background: color-mix(in srgb, var(--bg-shell) 55%, var(--bg-surface)); }
+
 .daily-briefing-snapshot {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

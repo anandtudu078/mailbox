@@ -116,8 +116,10 @@ const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000
 const SESSION_STORAGE_KEY = "mailbox_session_id";
 const THEME_STORAGE_KEY = "mailbox_theme";
 const PLAYBACK_SPEED_STORAGE_KEY = "mailbox_playback_speed";
+const SENSITIVE_PREVIEW_STORAGE_KEY = "mailbox_auto_blur_sensitive_previews";
 const DEFAULT_INBOUND_EMAIL_DOMAIN = process.env.NEXT_PUBLIC_INBOUND_EMAIL_DOMAIN || "yiacaliesi.resend.app";
 const PLAYBACK_SPEEDS = [1, 1.25, 1.5, 2] as const;
+const EMAIL_BODY_TTL_HOURS = 72;
 const EMPTY_COUNTS: Record<Bucket, number> = {
   URGENT: 0,
   UNCERTAIN: 0,
@@ -130,6 +132,19 @@ function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainingSeconds = seconds % 60;
   return remainingSeconds ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
+}
+
+function isSensitiveEmail(email: EmailRecord): boolean {
+  return /\b(?:otp|password|bank|account|pin|cvv|statement|medical|prescription)\b/i.test(`${email.subject}\n${email.summary}`);
+}
+
+function getEmailTtlLabel(receivedAt: string | undefined, now: number): string {
+  const receivedAtMs = Date.parse(receivedAt ?? "");
+  if (!Number.isFinite(receivedAtMs)) return `TTL: ${EMAIL_BODY_TTL_HOURS}h`;
+
+  const remainingMs = receivedAtMs + EMAIL_BODY_TTL_HOURS * 60 * 60 * 1000 - now;
+  if (remainingMs <= 0) return "Auto-deletes now";
+  return `Auto-deletes in ${Math.ceil(remainingMs / (60 * 60 * 1000))}h`;
 }
 
 function getQuickActions(email: EmailRecord): QuickAction[] {
@@ -222,6 +237,9 @@ export default function InboxPage() {
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
   const [addressCopied, setAddressCopied] = useState(false);
   const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const [autoBlurSensitive, setAutoBlurSensitive] = useState(false);
+  const [revealedSensitiveEmailIds, setRevealedSensitiveEmailIds] = useState<string[]>([]);
+  const [ttlNow, setTtlNow] = useState<number | null>(null);
   const [forwardingGuide, setForwardingGuide] = useState<ForwardingGuide>("gmail");
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [testEmailError, setTestEmailError] = useState("");
@@ -646,6 +664,13 @@ export default function InboxPage() {
       setPlaybackSpeed(savedSpeed as (typeof PLAYBACK_SPEEDS)[number]);
     }
     setPlaybackSpeedReady(true);
+  }, []);
+
+  useEffect(() => {
+    setAutoBlurSensitive(window.localStorage.getItem(SENSITIVE_PREVIEW_STORAGE_KEY) === "true");
+    setTtlNow(Date.now());
+    const interval = window.setInterval(() => setTtlNow(Date.now()), 60_000);
+    return () => window.clearInterval(interval);
   }, []);
 
   useEffect(() => {
@@ -2704,11 +2729,15 @@ export default function InboxPage() {
                           : undefined;
                         const quickActions = getQuickActions(email);
                         const deadlineAction = quickActions.find((action) => action.kind === "deadline");
+                        const sensitive = isSensitiveEmail(email);
+                        const previewRevealed = revealedSensitiveEmailIds.includes(email.id);
+                        const previewBlurred = autoBlurSensitive && sensitive && !previewRevealed;
+                        const ttlLabel = ttlNow === null ? `TTL: ${EMAIL_BODY_TTL_HOURS}h` : getEmailTtlLabel(email.received_at, ttlNow);
                         const done = doneEmailIds.includes(email.id);
                         return (
                           <article
                             aria-current={email.id === currentEmailId ? "true" : undefined}
-                            className={`triage-email-card ${email.id === currentEmailId ? "is-active" : ""} ${done ? "is-done" : ""}`}
+                            className={`triage-email-card ${email.id === currentEmailId ? "is-active" : ""} ${done ? "is-done" : ""} ${previewBlurred ? "is-preview-blurred" : ""}`}
                             key={email.id}
                             ref={(element) => { emailCardRefs.current[email.id] = element; }}
                           >
@@ -2718,6 +2747,9 @@ export default function InboxPage() {
                                 {email.status === "processing" && <span className="triage-status-processing">Summarizing…</span>}
                                 {email.status === "failed" && <span className="triage-status-failed">Processing failed</span>}
                                 {email.flagged && <span className="triage-flagged">★ Flagged</span>}
+                                {sensitive && <span className="triage-sensitive-pill" title="This email may contain sensitive information"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.3" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>Sensitive</span>}
+                                {autoBlurSensitive && sensitive && <button aria-pressed={previewRevealed} className="triage-preview-toggle" onClick={() => setRevealedSensitiveEmailIds((current) => previewRevealed ? current.filter((id) => id !== email.id) : [...current, email.id])} type="button">{previewRevealed ? "Hide preview" : "Reveal preview"}</button>}
+                                <span className="triage-ttl-badge" title="Temporary raw email content is removed after 72 hours">{ttlLabel}</span>
                                 <time>{email.received_at ? email.received_at.slice(0, 16).replace("T", " ") : "Recently received"}</time>
                               </div>
                               <button className="triage-email-heading" onClick={() => { if (email.id !== currentEmailId) audioRef.current?.pause(); setCurrentEmailId(email.id); }} type="button">{email.subject}</button>
@@ -2846,6 +2878,22 @@ export default function InboxPage() {
             <div className="setup-privacy-note">
               <strong>Privacy, on your terms</strong>
               <p>Temporary raw email content is removed after 72 hours. Use <strong>Clear data</strong> in the top bar to wipe this session’s inbox sooner.</p>
+              <button
+                aria-checked={autoBlurSensitive}
+                className={`setup-sensitive-toggle ${autoBlurSensitive ? "is-enabled" : ""}`}
+                onClick={() => {
+                  const enabled = !autoBlurSensitive;
+                  setAutoBlurSensitive(enabled);
+                  window.localStorage.setItem(SENSITIVE_PREVIEW_STORAGE_KEY, String(enabled));
+                  setRevealedSensitiveEmailIds([]);
+                }}
+                role="switch"
+                type="button"
+              >
+                <span className="setup-sensitive-switch" aria-hidden="true"><i /></span>
+                <span>Auto-blur sensitive previews</span>
+                <b>{autoBlurSensitive ? "On" : "Off"}</b>
+              </button>
             </div>
 
             <div className="setup-test-action">
