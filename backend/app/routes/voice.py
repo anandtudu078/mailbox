@@ -18,6 +18,7 @@ from ..services.sarvam_client import (
     SarvamClient,
     SarvamConfigurationError,
     SPOKEN_SUMMARY_VERSION,
+    normalize_spoken_text,
     normalize_summary_language,
     prepare_spoken_summary,
 )
@@ -164,7 +165,9 @@ async def dictate_email(
         )
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
-    spoken_summary = prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
+    spoken_summary = normalize_spoken_text(
+        prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
+    )
     if not spoken_summary or len(spoken_summary) > 250:
         logger.error("Refusing invalid Bulbul input from spoken_summary (chars=%d)", len(spoken_summary))
         raise HTTPException(status_code=500, detail="Could not prepare a safe spoken summary")

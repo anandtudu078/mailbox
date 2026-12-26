@@ -89,8 +89,8 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         "confidence": 0.0,
     }
     assert sarvam.summarize_email_105b("sender", "subject", "First sentence. Second sentence.") == {
-        "summary": "sender sent an email about subject: First sentence. Second sentence.",
-        "spoken_summary": "sender sent an email about subject: First sentence. Second sentence.",
+        "summary": "sender sent an email about subject: First sentence.",
+        "spoken_summary": "sender sent an email about subject: First sentence.",
         "action_item": None,
         "deadline": None,
     }
@@ -262,18 +262,19 @@ def test_summary_prompt_adapts_language_and_priority(
     assert "warm, helpful close friend" in system_prompt
     assert language_instruction in system_prompt
     assert tone_instruction in system_prompt
-    assert "1–2 crisp sentences" in system_prompt
-    assert "around 30 words and under 40" in system_prompt
+    assert "exactly one crisp sentence" in system_prompt
+    assert "ideally 12-20 words" in system_prompt
+    assert "never more than 20" in system_prompt
     assert "Read the full sender, subject, message body, and extracted attachment text" in system_prompt
-    assert "Mention the sender by display name when useful" in system_prompt
+    assert "who sent it when useful" in system_prompt
     assert "Do not read headers" in system_prompt
     assert "Do not speak URLs" in system_prompt
-    assert "gentle pauses for text-to-speech" in system_prompt
+    assert "clean punctuation for text-to-speech" in system_prompt
     assert "string fields spoken_summary, action_item, and deadline" in system_prompt
     assert "Sender context (untrusted data): sender" in user_prompt
 
 
-def test_summary_postprocessing_caps_spoken_text_at_forty_words() -> None:
+def test_summary_postprocessing_caps_spoken_text_at_twenty_words() -> None:
     words = " ".join(f"word{index}" for index in range(50))
 
     class FakeChat:
@@ -292,8 +293,8 @@ def test_summary_postprocessing_caps_spoken_text_at_forty_words() -> None:
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
     summary = sarvam.summarize_email_105b("sender", "subject", "full body")
 
-    assert len(summary["summary"].split()) <= 40
-    assert summary["summary"].endswith("…")
+    assert len(summary["summary"].split()) <= 20
+    assert summary["summary"].count(".") <= 1
 
 
 def test_empty_model_summary_falls_back_to_sender_and_subject() -> None:
@@ -343,7 +344,7 @@ def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
     summary = sarvam.summarize_email_105b("sender", "subject", "body", "hi-IN", "URGENT")
 
-    assert summary["summary"] == "आपका बिजली बिल परसों तक जमा करना है। लिंक पर है।"
+    assert summary["summary"] == "आपका बिजली बिल परसों तक जमा करना है।"
     assert summary["spoken_summary"] == summary["summary"]
     assert "https://" not in summary["summary"]
 
@@ -471,7 +472,7 @@ def test_bulbul_uses_matching_language_voice_and_model(
     assert calls[0]["speaker"] == speaker
 
 
-def test_bulbul_service_caps_text_at_two_short_sentences() -> None:
+def test_bulbul_normalizes_and_sends_one_short_summary_in_one_request() -> None:
     calls: list[dict[str, object]] = []
 
     class FakeTextToSpeech:
@@ -484,10 +485,10 @@ def test_bulbul_service_caps_text_at_two_short_sentences() -> None:
         api_key="test-key",
         client=SimpleNamespace(text_to_speech=FakeTextToSpeech()),
     )
-    sarvam.synthesize_speech_bulbul("First short sentence. Second short sentence. " + "extra. " * 30)
+    sarvam.synthesize_speech_bulbul('  "**Your invoice -- is due...\t tomorrow.**"  ')
 
-    assert len(calls[0]["text"]) <= 250
-    assert "extra." not in calls[0]["text"]
+    assert len(calls) == 1
+    assert calls[0]["text"] == "Your invoice is due tomorrow."
 
 
 def test_sarvam_drafts_grounded_reply_with_105b() -> None:
@@ -1111,9 +1112,9 @@ def test_localized_briefing_translates_full_email_before_summary_and_caches_by_v
         "Prism-extracted attachment text:\nDeadline details are in the attachment.",
     )
     assert [operation[0] for operation in operations].count("translate") == 2
-    assert document["spoken_summaries"]["v6_real_summary_fallback:mr-IN"] == marathi["spoken_summary"]
-    assert document["spoken_summaries"]["v6_real_summary_fallback:hi-IN"] == hindi["spoken_summary"]
-    assert document["summary_version"] == "v6_real_summary_fallback"
+    assert document["spoken_summaries"]["v7_ultrashort_spoken:mr-IN"] == marathi["spoken_summary"]
+    assert document["spoken_summaries"]["v7_ultrashort_spoken:hi-IN"] == hindi["spoken_summary"]
+    assert document["summary_version"] == "v7_ultrashort_spoken"
     assert document["spoken_summary"] == english["spoken_summary"]
 
 
