@@ -27,6 +27,30 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _provider_response_body(exc: Exception) -> str:
+    """Extract a bounded provider response body without logging request headers."""
+    current: BaseException | None = exc
+    while current is not None:
+        body = getattr(current, "body", None)
+        if body is not None:
+            return str(body)[:2000]
+
+        response = getattr(current, "response", None)
+        if response is not None:
+            try:
+                body = getattr(response, "text", None)
+                if body is None:
+                    json_method = getattr(response, "json", None)
+                    body = json_method() if callable(json_method) else None
+            except Exception:
+                body = None
+            if body is not None:
+                return str(body)[:2000]
+
+        current = current.__cause__
+    return "<unavailable>"
+
+
 async def get_or_create_session(session_id: str) -> PlaybackSession:
     """Fetch a playback session, creating its default state when necessary."""
     collection = db.get_sessions_collection()
@@ -168,22 +192,42 @@ async def generate_spoken_briefing(
     if normalized_language == "en-IN":
         translated_content = full_email_context
     else:
-        translated_content = await run_in_threadpool(
-            sarvam_client.translate_full_content,
-            full_email_context,
-            normalized_language,
-        )
+        try:
+            translated_content = await run_in_threadpool(
+                sarvam_client.translate_full_content,
+                full_email_context,
+                normalized_language,
+            )
+        except Exception as exc:
+            logger.exception(
+                "Briefing step Mayura full-content translation failed "
+                "email_id=%s language=%s response_body=%s; passing source email to 105B",
+                document.get("id"),
+                normalized_language,
+                _provider_response_body(exc),
+            )
+            translated_content = full_email_context
 
     summary_sender = sender if normalized_language == "en-IN" else ""
     summary_subject = subject if normalized_language == "en-IN" else ""
-    generated = await run_in_threadpool(
-        sarvam_client.summarize_email_105b,
-        summary_sender,
-        summary_subject,
-        translated_content,
-        normalized_language,
-        priority,
-    )
+    try:
+        generated = await run_in_threadpool(
+            sarvam_client.summarize_email_105b,
+            summary_sender,
+            summary_subject,
+            translated_content,
+            normalized_language,
+            priority,
+        )
+    except Exception as exc:
+        logger.exception(
+            "Briefing step Sarvam 105B summarization failed "
+            "email_id=%s language=%s response_body=%s",
+            document.get("id"),
+            normalized_language,
+            _provider_response_body(exc),
+        )
+        raise
     spoken_summary = prepare_spoken_summary(str(generated.get("spoken_summary") or ""))
     if not spoken_summary:
         if normalized_language != "en-IN":

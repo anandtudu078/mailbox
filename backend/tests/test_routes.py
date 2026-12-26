@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from backend.app import db
 from backend.app.main import app
 from backend.app.routes import inbox, voice
-from backend.app.services.sarvam_client import SarvamConfigurationError
+from backend.app.services.sarvam_client import SarvamAPIError, SarvamConfigurationError
 
 
 class _FakeCursor:
@@ -822,6 +822,63 @@ def test_inbox_briefing_get_passes_selected_language_through_translate_then_summ
         "mr-IN",
         "FYI",
     )
+
+
+def test_inbox_briefing_get_falls_back_to_105b_when_mayura_is_unavailable(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="mayura-outage-session",
+        message_id="mayura-outage-message",
+        subject="Placement form due tonight",
+        text="Please submit the placement form by 11:59 PM tonight.",
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def translate_full_content(_content: str, _language: str) -> str:
+        error = SarvamAPIError("Mayura unavailable")
+        error.response = SimpleNamespace(text='{"message":"temporarily unavailable"}')
+        raise error
+
+    def summarize(
+        sender: str,
+        subject: str,
+        body: str,
+        language: str = "en",
+        priority: str = "FYI",
+    ) -> dict[str, str | None]:
+        calls.append((sender, subject, body, language, priority))
+        return {
+            "spoken_summary": "प्लेसमेंट फॉर्म आज रात 11:59 तक जमा करना है।",
+            "action_item": "फॉर्म जमा करें",
+            "deadline": "आज रात 11:59",
+        }
+
+    monkeypatch.setattr(inbox.sarvam_client, "translate_full_content", translate_full_content)
+    monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
+
+    response = client.get(
+        "/inbox/briefing",
+        params={"session_id": "mayura-outage-session", "language": "hi-IN"},
+    )
+
+    assert response.status_code == 200
+    assert "प्लेसमेंट फॉर्म आज रात 11:59 तक जमा करना है।" in response.json()["summary"]
+    assert calls == [
+        (
+            "",
+            "",
+            "Sender: " + stored["sender"]
+            + "\nSubject: Placement form due tonight\n"
+            "Complete email body and extracted attachment text:\n"
+            "Please submit the placement form by 11:59 PM tonight.",
+            "hi-IN",
+            "FYI",
+        )
+    ]
 
 
 def test_draft_reply_uses_email_context_and_session_scope(

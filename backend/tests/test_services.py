@@ -14,7 +14,11 @@ from backend.app.config import load_settings
 from backend.app.models import TriageBucket
 from backend.app.routes.common import generate_spoken_briefing
 from backend.app.services.sanitizer import sanitize_email_body
-from backend.app.services.sarvam_client import SarvamClient, SarvamConfigurationError
+from backend.app.services.sarvam_client import (
+    SarvamAPIError,
+    SarvamClient,
+    SarvamConfigurationError,
+)
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
 
@@ -684,6 +688,68 @@ def test_localized_briefing_translates_full_email_before_summary_and_caches_by_v
     assert document["spoken_summaries"]["v5_translate_then_summary:hi-IN"] == hindi["spoken_summary"]
     assert document["summary_version"] == "v5_translate_then_summary"
     assert document["spoken_summary"] == english["spoken_summary"]
+
+
+def test_localized_briefing_falls_back_to_direct_105b_when_mayura_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class FakeCollection:
+        async def update_one(self, _query, _update):
+            return None
+
+    monkeypatch.setattr(db, "get_emails_collection", lambda: FakeCollection())
+    document = {
+        "id": "email-mayura-fallback",
+        "session_id": "session-mayura-fallback",
+        "sender": "Placement Office",
+        "subject": "Submit the form tonight",
+        "body_clean": "The placement form is due tonight at 11:59 PM.",
+        "bucket": "URGENT",
+    }
+    calls: list[tuple[str, ...]] = []
+
+    class TranslationError(SarvamAPIError):
+        response = SimpleNamespace(text='{"message":"Mayura temporarily unavailable"}')
+
+    class FakeSarvam:
+        @staticmethod
+        def translate_full_content(_content: str, _language: str) -> str:
+            raise TranslationError("translation failed")
+
+        @staticmethod
+        def summarize_email_105b(
+            sender: str,
+            subject: str,
+            body: str,
+            language: str,
+            priority: str,
+        ) -> dict[str, str | None]:
+            calls.append((sender, subject, body, language, priority))
+            return {
+                "spoken_summary": "प्लेसमेंट ऑफिस ने आज रात फॉर्म जमा करने को कहा है।",
+                "action_item": "फॉर्म जमा करें",
+                "deadline": "आज रात 11:59",
+            }
+
+    with caplog.at_level(logging.ERROR, logger="backend.app.routes.common"):
+        result = asyncio.run(
+            generate_spoken_briefing(document, "hi-IN", FakeSarvam())
+        )
+
+    assert result["spoken_summary"] == "प्लेसमेंट ऑफिस ने आज रात फॉर्म जमा करने को कहा है।"
+    assert len(calls) == 1
+    assert calls[0][0:2] == ("", "")
+    assert calls[0][2] == (
+        "Sender: Placement Office\n"
+        "Subject: Submit the form tonight\n"
+        "Complete email body and extracted attachment text:\n"
+        "The placement form is due tonight at 11:59 PM."
+    )
+    assert calls[0][3:] == ("hi-IN", "URGENT")
+    assert "Mayura full-content translation failed" in caplog.text
+    assert "Mayura temporarily unavailable" in caplog.text
+    assert any(record.exc_info for record in caplog.records)
 
 
 def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.MonkeyPatch) -> None:

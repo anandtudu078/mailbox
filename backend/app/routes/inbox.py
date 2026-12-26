@@ -895,10 +895,10 @@ async def localize_email_briefing(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Unsupported briefing language") from exc
     except SarvamAPIError as exc:
-        logger.warning("Sarvam 105B localized briefing failed")
+        logger.exception("Briefing step Sarvam 105B failed")
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
     except Exception as exc:
-        logger.warning("Localized briefing failed (%s)", type(exc).__name__)
+        logger.exception("Localized briefing preparation failed")
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
     spoken_summary = prepare_spoken_summary(str(summary.get("spoken_summary") or ""))
@@ -944,10 +944,10 @@ async def get_inbox_briefing(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Unsupported briefing language") from exc
         except SarvamAPIError as exc:
-            logger.warning("Sarvam localized inbox briefing failed")
+            logger.exception("Inbox briefing step Sarvam 105B failed")
             raise HTTPException(status_code=502, detail="Briefing service failed") from exc
         except Exception as exc:
-            logger.warning("Could not prepare inbox briefing (%s)", type(exc).__name__)
+            logger.exception("Inbox briefing preparation failed")
             raise HTTPException(status_code=502, detail="Briefing service failed") from exc
         summary_parts = [
             str(localized.get("spoken_summary") or record.subject.strip() or "An email needs your attention.")

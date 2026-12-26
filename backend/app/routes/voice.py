@@ -22,6 +22,7 @@ from ..services.sarvam_client import (
     prepare_spoken_summary,
 )
 from .common import (
+    _provider_response_body,
     generate_spoken_briefing,
     get_or_create_session,
     list_email_records,
@@ -139,12 +140,22 @@ async def dictate_email(
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
-        logger.warning("Sarvam localized briefing failed")
+        logger.exception(
+            "Briefing step Sarvam 105B failed email_id=%s language=%s response_body=%s",
+            email_id,
+            lang,
+            _provider_response_body(exc),
+        )
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
     except Exception as exc:
-        logger.warning("Could not prepare localized briefing (%s)", type(exc).__name__)
+        logger.exception(
+            "Email briefing preparation failed email_id=%s language=%s response_body=%s",
+            email_id,
+            lang,
+            _provider_response_body(exc),
+        )
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
     spoken_summary = prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
@@ -178,12 +189,22 @@ async def dictate_email(
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
-        logger.warning("Sarvam Bulbul synthesis failed")
+        logger.exception(
+            "Briefing step Bulbul synthesis failed email_id=%s language=%s response_body=%s",
+            email_id,
+            normalized_language,
+            _provider_response_body(exc),
+        )
         raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Email has no text to synthesize") from exc
     except Exception as exc:
-        logger.warning("Sarvam Bulbul synthesis failed (%s)", type(exc).__name__)
+        logger.exception(
+            "Briefing step Bulbul synthesis failed email_id=%s language=%s response_body=%s",
+            email_id,
+            normalized_language,
+            _provider_response_body(exc),
+        )
         raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
     if not audio:
         raise HTTPException(status_code=502, detail="Speech synthesis returned empty audio")
