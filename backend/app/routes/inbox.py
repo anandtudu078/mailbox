@@ -26,11 +26,12 @@ from ..services.sarvam_client import (
     SarvamAPIError,
     SarvamClient,
     SarvamConfigurationError,
+    SPOKEN_SUMMARY_VERSION,
     fallback_spoken_summary,
     prepare_spoken_summary,
 )
 from ..services.triage import assign_bucket
-from .common import get_or_create_session, list_email_records, toggle_email_flag
+from .common import ensure_spoken_summary, get_or_create_session, list_email_records, toggle_email_flag
 
 
 logger = logging.getLogger(__name__)
@@ -146,13 +147,17 @@ async def _classify_and_summarize(
         probabilities["confidence"],
         settings,
     )
-    summary = await run_in_threadpool(
+    summary_result = await run_in_threadpool(
         sarvam_client.summarize_email_105b,
         sender,
         subject,
         summary_input,
         "en",
         bucket.value,
+    )
+    spoken_summary = (
+        prepare_spoken_summary(str(summary_result.get("spoken_summary") or ""))
+        or fallback_spoken_summary(sender, subject)
     )
     return EmailRecord(
         id=email_id,
@@ -164,12 +169,11 @@ async def _classify_and_summarize(
         received_at=received_at,
         bucket=bucket,
         confidence=probabilities["confidence"],
-        summary=(
-            prepare_spoken_summary(str(summary.get("summary") or ""))
-            or fallback_spoken_summary(sender, subject)
-        ),
-        action_item=summary.get("action_item"),
-        deadline=summary.get("deadline"),
+        summary=spoken_summary,
+        spoken_summary=spoken_summary,
+        summary_version=SPOKEN_SUMMARY_VERSION,
+        action_item=summary_result.get("action_item"),
+        deadline=summary_result.get("deadline"),
         queue_rank=queue_rank,
     )
 
@@ -809,10 +813,7 @@ async def translate_email_summary(
         logger.warning("Stored email is invalid for translation")
         raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
 
-    source_summary = prepare_spoken_summary(email.summary) or fallback_spoken_summary(
-        email.sender,
-        email.subject,
-    )
+    source_summary = await ensure_spoken_summary(document, sarvam_client)
     try:
         translated_summary = await run_in_threadpool(
             sarvam_client.translate_text,
@@ -838,11 +839,12 @@ async def translate_email_summary(
         logger.warning("Sarvam Mayura translation failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Translation service failed") from exc
 
-    await _store_spoken_summary(
-        email.id,
-        email.session_id,
-        payload.target_language_code,
-        translated_summary,
+    translations = document.get("translations")
+    updated_translations = dict(translations) if isinstance(translations, dict) else {}
+    updated_translations[payload.target_language_code] = translated_summary
+    await db.get_emails_collection().update_one(
+        {"id": email.id, "session_id": email.session_id},
+        {"$set": {"translations": updated_translations}},
     )
 
     return {
@@ -875,10 +877,7 @@ async def localize_email_briefing(
         logger.warning("Stored email is invalid for briefing")
         raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
 
-    source_summary = prepare_spoken_summary(email.summary) or fallback_spoken_summary(
-        email.sender,
-        email.subject,
-    )
+    source_summary = await ensure_spoken_summary(document, sarvam_client)
     try:
         summary = await run_in_threadpool(
             sarvam_client.summarize_email_105b,
@@ -897,7 +896,10 @@ async def localize_email_briefing(
         logger.warning("Localized briefing failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
-    spoken_summary = prepare_spoken_summary(summary.get("summary") or "") or source_summary
+    spoken_summary = (
+        prepare_spoken_summary(str(summary.get("spoken_summary") or ""))
+        or source_summary
+    )
     await _store_spoken_summary(email.id, email.session_id, payload.language, spoken_summary)
 
     return {

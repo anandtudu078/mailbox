@@ -17,16 +17,16 @@ from ..services.sarvam_client import (
     SarvamAPIError,
     SarvamClient,
     SarvamConfigurationError,
-    fallback_spoken_summary,
+    SPOKEN_SUMMARY_VERSION,
     prepare_spoken_summary,
 )
-from .common import get_or_create_session, list_email_records, toggle_email_flag
+from .common import ensure_spoken_summary, get_or_create_session, list_email_records, toggle_email_flag
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
-_AUDIO_CACHE_VERSION = "v3_summary_only"
+_AUDIO_CACHE_VERSION = SPOKEN_SUMMARY_VERSION
 _MAX_AUDIO_BYTES = 10 * 1024 * 1024
 _AUDIO_FILE_EXTENSIONS = {
     ".aac",
@@ -120,7 +120,7 @@ async def dictate_email(
     lang: str = Query(default="en", min_length=2),
     session_id: str = Query(default="default", min_length=1),
 ) -> Response:
-    """Synthesize only the stored or server-generated short email summary."""
+    """Synthesize only a versioned Sarvam 105B spoken summary."""
     document = await db.get_emails_collection().find_one(
         {"id": email_id, "session_id": session_id}
     )
@@ -130,58 +130,49 @@ async def dictate_email(
     sender = str(document.get("sender") or "Someone")
     subject = str(document.get("subject") or "a new message")
     priority = str(document.get("bucket") or "FYI").upper()
-    body_clean = str(document.get("body_clean") or "")
-    summary = prepare_spoken_summary(str(document.get("summary") or ""))
+    canonical_summary = await ensure_spoken_summary(document, sarvam_client)
     summaries = document.get("spoken_summaries")
     spoken_summaries = dict(summaries) if isinstance(summaries, dict) else {}
-    if not summary:
-        try:
-            generated = await run_in_threadpool(
-                sarvam_client.summarize_email_105b,
-                sender,
-                subject,
-                body_clean,
-                "en",
-                priority,
-            )
-            summary = prepare_spoken_summary(str(generated.get("summary") or ""))
-        except Exception as exc:
-            logger.warning("Could not generate missing email summary (%s)", type(exc).__name__)
-        summary = summary or fallback_spoken_summary(sender, subject)
-        document["summary"] = summary
-
-    speech_text = prepare_spoken_summary(str(spoken_summaries.get(lang) or ""))
-    if not speech_text:
-        if lang.casefold() in {"en", "en-in", "english"}:
-            speech_text = summary
-        else:
+    language_is_english = lang.casefold() in {"en", "en-in", "english"}
+    spoken_summary = canonical_summary
+    if not language_is_english:
+        spoken_summary = prepare_spoken_summary(str(spoken_summaries.get(lang) or ""))
+        if not spoken_summary:
             try:
                 localized = await run_in_threadpool(
                     sarvam_client.summarize_email_105b,
                     sender,
                     subject,
-                    summary,
+                    canonical_summary,
                     lang,
                     priority,
                 )
-                speech_text = prepare_spoken_summary(str(localized.get("summary") or ""))
+                spoken_summary = prepare_spoken_summary(
+                    str(localized.get("spoken_summary") or "")
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
             except Exception as exc:
                 logger.warning("Could not localize spoken email summary (%s)", type(exc).__name__)
-            speech_text = speech_text or summary
-        spoken_summaries[lang] = speech_text
+            spoken_summary = spoken_summary or canonical_summary
+            spoken_summaries[lang] = spoken_summary
+            document["spoken_summaries"] = spoken_summaries
+            try:
+                await db.get_emails_collection().update_one(
+                    {"id": email_id, "session_id": session_id},
+                    {"$set": {"spoken_summaries": spoken_summaries}},
+                )
+            except Exception as exc:
+                logger.warning("Could not cache localized spoken summary (%s)", type(exc).__name__)
 
-    document["spoken_summaries"] = spoken_summaries
-    try:
-        await db.get_emails_collection().update_one(
-            {"id": email_id, "session_id": session_id},
-            {"$set": {"summary": summary, "spoken_summaries": spoken_summaries}},
-        )
-    except Exception as exc:
-        logger.warning("Could not cache spoken email summary (%s)", type(exc).__name__)
+    spoken_summary = prepare_spoken_summary(spoken_summary)
+    if not spoken_summary or len(spoken_summary) > 250:
+        logger.error("Refusing invalid Bulbul input from spoken_summary (chars=%d)", len(spoken_summary))
+        raise HTTPException(status_code=500, detail="Could not prepare a safe spoken summary")
+    logger.info("Bulbul input verified: source=spoken_summary chars=%d", len(spoken_summary))
+    assert 0 < len(spoken_summary) <= 250
 
-    cache_key = _audio_cache_key(email_id, lang, speech_text)
+    cache_key = _audio_cache_key(email_id, lang, spoken_summary)
     audio_cache = document.get("audio_cache")
     cached_audio_base64 = (
         audio_cache.get(cache_key) if isinstance(audio_cache, dict) else None
@@ -199,7 +190,7 @@ async def dictate_email(
     try:
         audio = await run_in_threadpool(
             sarvam_client.synthesize_speech_bulbul,
-            speech_text,
+            spoken_summary,
             lang,
         )
     except SarvamConfigurationError as exc:

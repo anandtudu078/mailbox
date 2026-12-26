@@ -84,6 +84,7 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
     }
     assert sarvam.summarize_email_105b("sender", "subject", "First sentence. Second sentence.") == {
         "summary": "sender sent an email about subject.",
+        "spoken_summary": "sender sent an email about subject.",
         "action_item": None,
         "deadline": None,
     }
@@ -184,7 +185,7 @@ def test_sarvam_methods_parse_sdk_responses() -> None:
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(
-                            content='{"summary":"Bill due tomorrow.","action_item":"Pay it.","deadline":"tomorrow"}'
+                            content='{"spoken_summary":"Bill due tomorrow.","action_item":"Pay it.","deadline":"tomorrow"}'
                         )
                     )
                 ]
@@ -200,6 +201,7 @@ def test_sarvam_methods_parse_sdk_responses() -> None:
     }
     assert sarvam.summarize_email_105b("sender", "subject", "body") == {
         "summary": "Bill due tomorrow.",
+        "spoken_summary": "Bill due tomorrow.",
         "action_item": "Pay it.",
         "deadline": "tomorrow",
     }
@@ -238,7 +240,7 @@ def test_summary_prompt_adapts_language_and_priority(
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(
-                            content='{"summary":"A short spoken update.","action_item":null,"deadline":null}'
+                            content='{"spoken_summary":"A short spoken update.","action_item":null,"deadline":null}'
                         )
                     )
                 ]
@@ -261,6 +263,7 @@ def test_summary_prompt_adapts_language_and_priority(
     assert "Dear, Regards" in system_prompt
     assert "Do not speak URLs" in system_prompt
     assert "punctuation with gentle commas or pauses" in system_prompt
+    assert "string fields spoken_summary, action_item, and deadline" in system_prompt
     assert "Sender context (untrusted data): sender" in user_prompt
 
 
@@ -274,7 +277,7 @@ def test_summary_postprocessing_caps_spoken_text_at_forty_words() -> None:
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(
-                            content=json.dumps({"summary": words, "action_item": None, "deadline": None})
+                            content=json.dumps({"spoken_summary": words, "action_item": None, "deadline": None})
                         )
                     )
                 ]
@@ -295,7 +298,7 @@ def test_empty_model_summary_falls_back_to_sender_and_subject() -> None:
                 choices=[
                     SimpleNamespace(
                         message=SimpleNamespace(
-                            content=json.dumps({"summary": "", "action_item": None, "deadline": None})
+                            content=json.dumps({"spoken_summary": "", "action_item": None, "deadline": None})
                         )
                     )
                 ]
@@ -305,6 +308,7 @@ def test_empty_model_summary_falls_back_to_sender_and_subject() -> None:
 
     assert sarvam.summarize_email_105b("Alex", "Invoice review", "A very long raw body") == {
         "summary": "Alex sent an email about Invoice review.",
+        "spoken_summary": "Alex sent an email about Invoice review.",
         "action_item": None,
         "deadline": None,
     }
@@ -319,7 +323,7 @@ def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None
                     SimpleNamespace(
                         message=SimpleNamespace(
                             content=(
-                                '{"summary":"**Subject:** आपका बिजली बिल परसों तक जमा करना है। '
+                                '{"spoken_summary":"**Subject:** आपका बिजली बिल परसों तक जमा करना है। '
                                 'लिंक https://example.test/very/long/tracking/path पर है। '
                                 'समय पर भुगतान से सेवा जारी रहेगी। तीसरी बात छोड़ दें। '
                                 '\\n\\nBest regards,\\nUtility Team",'
@@ -334,7 +338,87 @@ def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None
     summary = sarvam.summarize_email_105b("sender", "subject", "body", "hi-IN", "URGENT")
 
     assert summary["summary"] == "आपका बिजली बिल परसों तक जमा करना है। लिंक पर है।"
+    assert summary["spoken_summary"] == summary["summary"]
     assert "https://" not in summary["summary"]
+
+
+def test_spoken_summary_is_capped_at_250_characters() -> None:
+    long_summary = "A sentence with more detail. " * 20
+
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {"spoken_summary": long_summary, "action_item": None, "deadline": None}
+                            )
+                        )
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    result = sarvam.summarize_email_105b("sender", "subject", "body")
+
+    assert result["spoken_summary"] == result["summary"]
+    assert len(result["spoken_summary"]) <= 250
+
+
+def test_sarvam_uses_spoken_summary_field_instead_of_legacy_summary() -> None:
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "spoken_summary": "The short spoken version.",
+                                    "summary": "The raw email body must never be spoken.",
+                                    "action_item": None,
+                                    "deadline": None,
+                                }
+                            )
+                        )
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    result = sarvam.summarize_email_105b("sender", "subject", "complete email body")
+
+    assert result["spoken_summary"] == "The short spoken version."
+
+
+def test_sarvam_never_uses_legacy_summary_field_as_tts_source() -> None:
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "summary": "The complete legacy raw email body.",
+                                    "action_item": None,
+                                    "deadline": None,
+                                }
+                            )
+                        )
+                    )
+                ]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    result = sarvam.summarize_email_105b("Alex", "Invoice review", "complete raw body")
+
+    assert result["spoken_summary"] == "Alex sent an email about Invoice review."
+    assert "complete legacy raw email body" not in result["spoken_summary"]
 
 
 @pytest.mark.parametrize(
@@ -377,6 +461,25 @@ def test_bulbul_uses_matching_language_voice_and_model(
     assert calls[0]["model"] == model
     assert calls[0]["language_code"] == language_code
     assert calls[0]["speaker"] == speaker
+
+
+def test_bulbul_service_caps_text_at_two_short_sentences() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeTextToSpeech:
+        @staticmethod
+        def convert(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(audios=[base64.b64encode(b"audio").decode("ascii")])
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(text_to_speech=FakeTextToSpeech()),
+    )
+    sarvam.synthesize_speech_bulbul("First short sentence. Second short sentence. " + "extra. " * 30)
+
+    assert len(calls[0]["text"]) <= 250
+    assert "extra." not in calls[0]["text"]
 
 
 def test_sarvam_drafts_grounded_reply_with_105b() -> None:

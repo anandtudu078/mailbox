@@ -27,6 +27,8 @@ class EmailRecord(BaseModel):
     bucket: TriageBucket
     confidence: float
     summary: str
+    spoken_summary: str | None = None
+    summary_version: str | None = None
     action_item: str | None
     deadline: str | None
     queue_rank: int

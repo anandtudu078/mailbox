@@ -153,6 +153,7 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
         "summarize_email_105b",
         lambda _sender, subject, _body, _language="en", _priority="FYI": {
             "summary": f"Summary for {subject}.",
+            "spoken_summary": f"Summary for {subject}.",
             "action_item": None,
             "deadline": None,
         },
@@ -279,7 +280,12 @@ def test_ingestion_passes_full_body_and_extracted_attachment_text_to_105b(
         _priority: str = "FYI",
     ) -> dict[str, str | None]:
         captured.append(full_email)
-        return {"summary": "The update needs confirmation by 6 PM.", "action_item": None, "deadline": None}
+        return {
+            "summary": "The update needs confirmation by 6 PM.",
+            "spoken_summary": "The update needs confirmation by 6 PM.",
+            "action_item": None,
+            "deadline": None,
+        }
 
     monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
     response = client.post(
@@ -658,7 +664,7 @@ def test_email_translation_translates_summary_and_optional_action_item(
     assert response.json()["summary"] == f"hi-IN: {email['summary']}"
     assert response.json()["action_item"] == "hi-IN: Review the invitation."
     assert calls == [(email["summary"], "hi-IN"), ("Review the invitation.", "hi-IN")]
-    assert email["spoken_summaries"]["hi-IN"] == response.json()["summary"]
+    assert email["translations"]["hi-IN"] == response.json()["summary"]
 
 
 def test_localized_briefing_uses_requested_language_priority_and_session(
@@ -683,7 +689,12 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         priority: str = "FYI",
     ) -> dict[str, str | None]:
         calls.append((sender, subject, body, language, priority))
-        return {"summary": f"{language}: a friendly heads-up.", "action_item": "Confirm today", "deadline": "today"}
+        return {
+            "summary": f"{language}: a friendly heads-up.",
+            "spoken_summary": f"{language}: a friendly heads-up.",
+            "action_item": "Confirm today",
+            "deadline": "today",
+        }
 
     monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
     response = client.post(
@@ -931,7 +942,12 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
         priority: str = "FYI",
     ) -> dict[str, str | None]:
         summary_calls.append((sender, subject, body, language, priority))
-        return {"summary": "A short localized summary.", "action_item": None, "deadline": None}
+        return {
+            "summary": "A short localized summary.",
+            "spoken_summary": "A short localized summary.",
+            "action_item": None,
+            "deadline": None,
+        }
 
     monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", synthesize)
     monkeypatch.setattr(voice.sarvam_client, "summarize_email_105b", summarize)
@@ -961,13 +977,15 @@ def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
         subject="Payment confirmation needed",
         text="Do not use this full body as spoken audio.",
     )
-    emails.documents[0]["summary"] = ""
+    emails.documents[0]["summary"] = "LEGACY RAW EMAIL TEXT MUST NEVER BE SPOKEN"
+    emails.documents[0].pop("spoken_summary", None)
+    emails.documents[0]["summary_version"] = "v3_summary_only"
     summary_inputs: list[str] = []
     speech_inputs: list[str] = []
 
     def summarize(_sender: str, _subject: str, body: str, *_args: str) -> dict[str, str | None]:
         summary_inputs.append(body)
-        return {"summary": "", "action_item": None, "deadline": None}
+        return {"summary": "", "spoken_summary": "", "action_item": None, "deadline": None}
 
     monkeypatch.setattr(voice.sarvam_client, "summarize_email_105b", summarize)
     monkeypatch.setattr(
@@ -982,6 +1000,7 @@ def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
     assert "Do not use this full body as spoken audio." in summary_inputs[0]
     assert speech_inputs == ["sender sent an email about Payment confirmation needed."]
     assert "Do not use this full body as spoken audio." not in speech_inputs[0]
+    assert "LEGACY RAW EMAIL TEXT MUST NEVER BE SPOKEN" not in speech_inputs[0]
 
 
 def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
@@ -999,6 +1018,17 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     legacy_audio = base64.b64encode(b"old formal cached audio").decode("ascii")
     emails.documents[0]["audio_cache"] = {legacy_cache_key: legacy_audio}
     calls: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "summarize_email_105b",
+        lambda _sender, _subject, _summary, language="en", _priority="FYI": {
+            "summary": f"{language}: a short localized briefing.",
+            "spoken_summary": f"{language}: a short localized briefing.",
+            "action_item": None,
+            "deadline": None,
+        },
+    )
 
     def synthesize(text: str, language: str) -> bytes:
         calls.append((text, language))
@@ -1028,7 +1058,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v3_summary_only_")
+        key.startswith("v4_strict_summary_only_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )

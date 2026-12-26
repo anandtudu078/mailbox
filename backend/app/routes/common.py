@@ -1,11 +1,23 @@
 """Shared helpers for inbox and playback-session routes."""
 
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from fastapi.concurrency import run_in_threadpool
+
 from .. import db
 from ..models import EmailRecord, PlaybackSession
+from ..services.sarvam_client import (
+    SPOKEN_SUMMARY_VERSION,
+    SarvamClient,
+    fallback_spoken_summary,
+    prepare_spoken_summary,
+)
 from ..services.triage import bucket_priority_rank
+
+
+logger = logging.getLogger(__name__)
 
 
 def _now_iso() -> str:
@@ -51,6 +63,62 @@ async def list_email_records(session_id: str) -> list[EmailRecord]:
             record.id,
         ),
     )
+
+
+async def ensure_spoken_summary(
+    document: dict[str, Any],
+    sarvam_client: SarvamClient,
+) -> str:
+    """Return the versioned 105B spoken summary, migrating legacy records safely."""
+    spoken_summary = ""
+    if document.get("summary_version") == SPOKEN_SUMMARY_VERSION:
+        spoken_summary = prepare_spoken_summary(str(document.get("spoken_summary") or ""))
+    if spoken_summary:
+        return spoken_summary
+
+    sender = str(document.get("sender") or "Someone")
+    subject = str(document.get("subject") or "a new message")
+    body_clean = str(document.get("body_clean") or "")
+    priority = str(document.get("bucket") or "FYI").upper()
+    try:
+        generated = await run_in_threadpool(
+            sarvam_client.summarize_email_105b,
+            sender,
+            subject,
+            body_clean,
+            "en",
+            priority,
+        )
+        spoken_summary = prepare_spoken_summary(
+            str(generated.get("spoken_summary") or "")
+        )
+    except Exception as exc:
+        logger.warning("Could not generate missing spoken summary (%s)", type(exc).__name__)
+
+    spoken_summary = spoken_summary or fallback_spoken_summary(sender, subject)
+    document.update(
+        {
+            "spoken_summary": spoken_summary,
+            "summary": spoken_summary,
+            "summary_version": SPOKEN_SUMMARY_VERSION,
+            "spoken_summaries": {},
+        }
+    )
+    try:
+        await db.get_emails_collection().update_one(
+            {"id": document.get("id"), "session_id": document.get("session_id")},
+            {
+                "$set": {
+                    "spoken_summary": spoken_summary,
+                    "summary": spoken_summary,
+                    "summary_version": SPOKEN_SUMMARY_VERSION,
+                    "spoken_summaries": {},
+                }
+            },
+        )
+    except Exception as exc:
+        logger.warning("Could not persist migrated spoken summary (%s)", type(exc).__name__)
+    return spoken_summary
 
 
 async def toggle_email_flag(
