@@ -77,6 +77,7 @@ interface CourierWalker {
   x: number;
   targetX: number;
   phase: "idle" | "dispatch" | "to-pickup" | "collecting" | "to-dock" | "depositing";
+  direction: "left" | "right";
 }
 
 const TRANSLATION_LANGUAGES = [
@@ -567,6 +568,13 @@ export default function InboxPage() {
   }, []);
 
   const activeCourierDropId = courierDropQueue[0] ?? null;
+  const visibleCourier = courierWalker ?? {
+    emailId: "",
+    x: 90,
+    targetX: 90,
+    phase: "idle" as const,
+    direction: "left" as const,
+  };
   useEffect(() => {
     if (theme !== "holiday" || reducedMotion) {
       courierQueuedIdsRef.current.clear();
@@ -582,9 +590,9 @@ export default function InboxPage() {
     if (!activeCourierDropId || courierDropFlight || courierPendingPickups.length >= 4) return;
 
     const bounds = holidayCourierRef.current?.getBoundingClientRect();
-    const landingX = 8 + Math.random() * 67;
+    const landingX = 12 + Math.random() * 64;
     const targetX = bounds ? bounds.left + bounds.width * landingX / 100 : window.innerWidth * landingX / 100;
-    const targetY = bounds ? bounds.bottom - 43 : window.innerHeight * 0.74;
+    const targetY = bounds ? bounds.bottom - 27 : window.innerHeight * 0.74;
     const startX = window.innerWidth * (0.06 + Math.random() * 0.88);
     const startY = -48;
     const deltaX = targetX - startX;
@@ -623,9 +631,10 @@ export default function InboxPage() {
       if (nextPickup) {
         setCourierWalker({
           emailId: nextPickup.emailId,
-          x: courierWalker?.x ?? 93,
+          x: courierWalker?.x ?? 90,
           targetX: nextPickup.x,
           phase: "dispatch",
+          direction: nextPickup.x < (courierWalker?.x ?? 90) ? "left" : "right",
         });
       }
       return;
@@ -648,7 +657,7 @@ export default function InboxPage() {
     } else if (courierWalker.phase === "collecting") {
       timeout = window.setTimeout(() => {
         setCourierWalker((current) => current?.emailId === courierWalker.emailId
-          ? { ...current, x: 93, phase: "to-dock" }
+          ? { ...current, x: 90, phase: "to-dock", direction: current.x < 90 ? "right" : "left" }
           : current);
         setCourierCatching(false);
       }, 380);
@@ -668,7 +677,7 @@ export default function InboxPage() {
         setCourierLandingCount((count) => count + 1);
         setCourierCatching(true);
         playInterfaceChime("arrival");
-        setCourierWalker({ emailId: "", x: 93, targetX: 93, phase: "idle" });
+        setCourierWalker({ emailId: "", x: 90, targetX: 90, phase: "idle", direction: "left" });
       }, 320);
     }
     return () => window.clearTimeout(timeout);
@@ -1720,38 +1729,105 @@ export default function InboxPage() {
                   </svg>
                 </div>
               ))}
-            {courierWalker && (
-              <div
-                className="courier-walker"
-                data-phase={courierWalker.phase}
-                style={{ left: `${courierWalker.x}%` }}
+            <div
+              className="courier-walker"
+              data-direction={visibleCourier.direction}
+              data-phase={visibleCourier.phase}
+              data-voice-state={courierState}
+              style={{ left: `clamp(3.25rem, ${visibleCourier.x}%, calc(100% - 7.5rem))` }}
+            >
+              <svg
+                className="courier-santa-art"
+                data-direction={visibleCourier.direction}
+                viewBox="0 0 120 150"
+                preserveAspectRatio="xMidYMax meet"
+                focusable="false"
               >
-                <svg viewBox="0 0 72 92" focusable="false">
-                  <defs>
-                    <radialGradient id="route-lantern-glow">
-                      <stop offset="0%" stopColor="#ffe9a7" stopOpacity=".9" />
-                      <stop offset="100%" stopColor="#ffbd55" stopOpacity="0" />
-                    </radialGradient>
-                  </defs>
-                  <ellipse cx="37" cy="84" rx="23" ry="5" fill="#050a12" opacity=".55" />
-                  <circle cx="53" cy="43" r="20" fill="url(#route-lantern-glow)" />
-                  <path d="M19 48c3-10 10-16 18-16 8 0 14 6 16 15l4 25H13l6-24Z" fill="#17212d" stroke="#d1a96a" strokeWidth="1.5" />
-                  <path d="m17 54-5 20h35l-5-23c-7 7-17 8-25 3Z" fill="#253342" />
-                  <path d="M23 39c0-11 5-18 13-18s13 7 13 17c-7 4-18 4-26 1Z" fill="#182331" stroke="#cfaa71" strokeWidth="1.4" />
-                  <path d="m27 25 9-12 8 13c-5-2-11-2-17-1Z" fill="#a93b3b" stroke="#dc9a66" strokeWidth="1.2" />
-                  <path d="M16 52c-7 5-8 13-4 18l7 2 7-16m15-3c7 2 12 6 15 12" fill="none" stroke="#17212d" strokeWidth="7" strokeLinecap="round" />
-                  <path d="M48 58h11v16H48z" fill="#664529" stroke="#e8bd76" strokeWidth="1.5" />
-                  <path d="M50 58v-4h7v4m-5 5h3v5h-3z" fill="none" stroke="#ffe2a0" strokeWidth="1.5" />
-                  <path d="M23 75 20 83m22-8 3 8" stroke="#34261f" strokeWidth="5" strokeLinecap="round" />
-                  {courierWalker.phase === "to-dock" || courierWalker.phase === "depositing" ? (
-                    <g className="courier-carried-envelope">
-                      <rect x="5" y="46" width="15" height="11" rx="2" fill="#fff4d8" stroke="#d5a653" strokeWidth="1" />
-                      <path d="m6 48 6.5 5 6.5-5" fill="none" stroke="#bf8d43" strokeWidth=".9" />
-                    </g>
-                  ) : null}
-                </svg>
-              </div>
-            )}
+                <defs>
+                  <radialGradient id="santa-sack-glow">
+                    <stop offset="0" stopColor="#f4d18a" stopOpacity=".58" />
+                    <stop offset="1" stopColor="#f4d18a" stopOpacity="0" />
+                  </radialGradient>
+                  <filter id="santa-ground-blur" x="-30%" y="-100%" width="160%" height="300%">
+                    <feGaussianBlur stdDeviation="2.5" />
+                  </filter>
+                </defs>
+                <ellipse cx="60" cy="143" rx="30" ry="4" fill="#080706" opacity=".48" filter="url(#santa-ground-blur)" />
+                <ellipse className="courier-sack-aura" cx="97" cy="74" rx="24" ry="32" fill="url(#santa-sack-glow)" />
+
+                <g className="santa-sack" fill="#937c52" stroke="#1c1917" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M78 53c1-8 7-13 15-13 5 0 9 3 12 7l10 9-3 31c-7 9-24 10-35 2l-4-24c-1-5 1-9 5-12Z" />
+                  <path d="M79 62c9 5 22 5 34 0M78 69c9 5 22 6 34 2" fill="none" stroke="#b7a176" strokeWidth="1.2" />
+                  <path d="M81 78c8 5 18 6 27 3M85 86c8 3 15 3 22 0" fill="none" stroke="#6c5a3d" strokeWidth="1.2" />
+                  <path d="M81 53c5 5 17 7 25 2l-2 8c-8 4-17 3-24-1Z" fill="#806a46" />
+                  <path d="M83 52c7 4 15 4 22 0" fill="none" stroke="#1c1917" strokeWidth="2.2" />
+                  <path d="M87 49c5 3 10 3 14 0" fill="none" stroke="#d9a441" strokeWidth="2" />
+                </g>
+
+                <g className="santa-leg-left" stroke="#1c1917" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M48 105c-2 8-4 18-3 25l12 1 2-16-1-10Z" fill="#842f2c" />
+                  <path d="M46 129c-4 2-6 5-6 9 5 2 13 2 18 0l-1-7Z" fill="#2d2926" />
+                  <path d="M43 136h14" fill="none" stroke="#46403a" strokeWidth="1" />
+                </g>
+                <g className="santa-leg-right" stroke="#1c1917" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M64 105c2 8 4 18 3 25l-12 1-2-16 1-10Z" fill="#a63a35" />
+                  <path d="M67 129c4 2 6 5 6 9-5 2-13 2-18 0l1-7Z" fill="#2d2926" />
+                  <path d="M57 136h14" fill="none" stroke="#46403a" strokeWidth="1" />
+                </g>
+
+                <g className="santa-torso" stroke="#1c1917" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M40 68c4-5 11-8 19-8s15 3 19 8l5 36c-12 8-36 8-49 0Z" fill="#a63a35" />
+                  <path d="M44 69c5 5 10 6 15 6s10-2 15-6l4 30c-11 6-27 6-39 0Z" fill="#b84b42" stroke="none" />
+                  <path d="M40 101c10 5 28 5 42 0l1 8c-13 6-31 6-44 0Z" fill="#211e1b" />
+                  <path d="M54 101h15v12H54z" fill="#d9a441" />
+                  <path d="M58 104h7v6h-7z" fill="none" stroke="#6c4a22" strokeWidth="1.5" />
+                  <path d="M46 77c3 3 6 4 9 4m15-4c-3 3-6 4-9 4" fill="none" stroke="#e98372" strokeOpacity=".55" strokeWidth="1.4" />
+                  <path d="M53 62c2 4 5 6 8 6s6-2 8-6" fill="none" stroke="#f5f0e6" strokeWidth="5" />
+                  <path d="M48 67v8m26-8v8" fill="none" stroke="#f5f0e6" strokeWidth="4.4" />
+                </g>
+
+                <path className="santa-sack-strap" d="M72 69c8-13 13-23 17-31l9 5c-8 12-12 23-13 36" fill="none" stroke="#6e5c3c" strokeWidth="5" strokeLinecap="round" />
+                <path d="M72 67c8-13 13-23 17-31" fill="none" stroke="#c1aa78" strokeWidth="1.2" strokeLinecap="round" />
+
+                <g className="santa-arm-sack" stroke="#1c1917" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M74 70c7 2 11 7 14 14l-6 5c-6-6-10-10-15-12Z" fill="#a63a35" />
+                  <path d="M82 84c4 1 7 4 7 7-2 3-6 3-9 1l-4-4Z" fill="#f0b89a" />
+                </g>
+
+                <g className="santa-arm-wave" stroke="#1c1917" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M42 70c-7 1-12 6-16 13l-6-3c2-11 8-18 19-20Z" fill="#a63a35" />
+                  <g className="santa-wave-hand">
+                    <path d="M25 81c-2-3-4-8-3-12 1-3 4-3 5 0l1 4 1-7c1-3 4-2 4 1l-1 8 2-5c2-2 4 0 3 3-1 5-4 9-8 11Z" fill="#f0b89a" />
+                    <path d="M28 80c2 3 4 4 7 4" fill="none" stroke="#d88d73" strokeWidth="1.1" />
+                  </g>
+                </g>
+
+                <g className="santa-head" stroke="#1c1917" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M39 37c0-14 8-23 20-23 13 0 21 10 21 23 0 13-9 23-21 23S39 50 39 37Z" fill="#f0b89a" />
+                  <path d="M40 42c2 8 8 14 16 15 9 1 17-4 21-13-6 4-12 5-19 4-7-1-13-4-18-6Z" fill="#f5f0e6" />
+                  <path d="M44 46c-4-2-6-1-8 2 3 5 8 7 14 5m18-7c5-3 9-2 12 2-3 5-9 7-15 4Z" fill="#f5f0e6" />
+                  <path d="M48 33c2-2 4-2 6 0m9 0c2-2 4-2 6 0" fill="none" stroke="#744a3d" strokeWidth="1.3" />
+                  <circle className="santa-eye" cx="52" cy="37" r="1.65" fill="#1c1917" stroke="none" />
+                  <circle className="santa-eye" cx="66" cy="37" r="1.65" fill="#1c1917" stroke="none" />
+                  <path d="M57 38c0 3 1 5 4 5 2 0 3-1 3-2" fill="#e79a7b" stroke="#b87563" strokeWidth="1.3" />
+                  <path className="santa-smile" d="M56 48c2 2 5 3 8 1" fill="none" stroke="#9f5549" strokeWidth="1.3" />
+                  <ellipse className="santa-speaking-mouth" cx="60" cy="49" rx="3.1" ry="2.1" fill="#702e2b" stroke="#1c1917" strokeWidth="1" />
+                  <path d="M42 28c-2-8 3-16 12-19 10-3 20 2 23 10l-6-2-5 3-8-3-8 5-5-1Z" fill="#a63a35" />
+                  <path d="M40 26c10-4 24-5 37 0l-1 6c-13-3-26-2-36 2Z" fill="#f5f0e6" />
+                  <path d="M40 27c10-4 24-5 37 0" fill="none" stroke="#d9d1c4" strokeWidth="1.1" />
+                  <path d="M70 18c5 1 8 4 9 9 1 5-1 8-4 10" fill="none" stroke="#a63a35" strokeWidth="4" />
+                  <circle cx="80" cy="29" r="5" fill="#f5f0e6" />
+                  <path d="M77 26c2-2 5-2 7 1" fill="none" stroke="#d9d1c4" strokeWidth="1.2" />
+                </g>
+
+                {(visibleCourier.phase === "to-dock" || visibleCourier.phase === "depositing") && (
+                  <g className="courier-carried-envelope">
+                    <rect x="84" y="56" width="15" height="11" rx="2" fill="#fff4d8" stroke="#1c1917" strokeWidth="1.1" />
+                    <path d="m85 58 6.5 5 6.5-5" fill="none" stroke="#bf8d43" strokeWidth="1" />
+                  </g>
+                )}
+              </svg>
+            </div>
             <div className={`courier-dock ${courierWalker?.phase === "depositing" || (courierCatching && courierWalker?.phase === "idle") ? "is-storing" : ""}`}>
               <svg viewBox="0 0 64 58" focusable="false">
                 <ellipse cx="32" cy="53" rx="23" ry="4" fill="#050a12" opacity=".45" />
