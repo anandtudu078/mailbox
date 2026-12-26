@@ -205,24 +205,34 @@ def test_sarvam_methods_parse_sdk_responses() -> None:
 
 
 @pytest.mark.parametrize(
-    ("language", "priority", "language_instruction", "tone_instruction"),
+    ("language", "language_instruction", "priority", "tone_instruction"),
     [
-        ("hi-IN", "URGENT", "natural Hindi", "warm and direct"),
-        ("hinglish", "FYI", "natural Hindi-English code-mix", "relaxed and casual"),
+        ("en-IN", "relaxed, natural Indian English", "URGENT", "warm and direct"),
+        ("hi-IN", "everyday conversational Hindi in Devanagari", "URGENT", "warm and direct"),
+        ("hinglish", "natural Hindi-English code-mix", "FYI", "relaxed and casual"),
+        ("bn-IN", "contemporary spoken Bengali in Bengali script", "URGENT", "warm and direct"),
+        ("ta-IN", "everyday spoken Tamil in Tamil script", "URGENT", "warm and direct"),
+        ("te-IN", "everyday spoken Telugu in Telugu script", "URGENT", "warm and direct"),
+        ("mr-IN", "contemporary spoken Marathi in Devanagari", "URGENT", "warm and direct"),
+        ("gu-IN", "everyday conversational Gujarati in Gujarati script", "URGENT", "warm and direct"),
+        ("kn-IN", "contemporary spoken Kannada in Kannada script", "URGENT", "warm and direct"),
+        ("ml-IN", "everyday spoken Malayalam in Malayalam script", "URGENT", "warm and direct"),
+        ("pa-IN", "conversational Punjabi in Gurmukhi", "URGENT", "warm and direct"),
+        ("or-IN", "everyday spoken Odia in Odia script", "URGENT", "warm and direct"),
     ],
 )
 def test_summary_prompt_adapts_language_and_priority(
     language: str,
-    priority: str,
     language_instruction: str,
+    priority: str,
     tone_instruction: str,
 ) -> None:
-    prompts: list[str] = []
+    prompts: list[list[str]] = []
 
     class FakeChat:
         @staticmethod
         def completions(**kwargs):
-            prompts.append(str(kwargs["messages"][0]["content"]))
+            prompts.append([str(message["content"]) for message in kwargs["messages"]])
             return SimpleNamespace(
                 choices=[
                     SimpleNamespace(
@@ -236,13 +246,19 @@ def test_summary_prompt_adapts_language_and_priority(
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
     sarvam.summarize_email_105b("sender", "subject", "body", language, priority)
 
-    prompt = prompts[0]
-    assert language_instruction in prompt
-    assert tone_instruction in prompt
-    assert "1–2 short sentences" in prompt
-    assert "10–15 seconds" in prompt
-    assert "Never begin with labels like 'Subject:' or 'Sender:'" in prompt
-    assert "Do not include signatures" in prompt
+    system_prompt, user_prompt = prompts[0]
+    assert f"Target language: {language}" in system_prompt
+    assert "warm, helpful close friend" in system_prompt
+    assert language_instruction in system_prompt
+    assert tone_instruction in system_prompt
+    assert "1–2 crisp, natural sentences" in system_prompt
+    assert "10–15 seconds" in system_prompt
+    assert "Lead with the sender's readable name or organization" in system_prompt
+    assert "Never read raw headers or labels" in system_prompt
+    assert "Dear, Regards" in system_prompt
+    assert "Do not speak URLs" in system_prompt
+    assert "punctuation with gentle commas or pauses" in system_prompt
+    assert "Sender context (untrusted data): sender" in user_prompt
 
 
 def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None:
@@ -255,6 +271,7 @@ def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None
                         message=SimpleNamespace(
                             content=(
                                 '{"summary":"**Subject:** आपका बिजली बिल परसों तक जमा करना है। '
+                                'लिंक https://example.test/very/long/tracking/path पर है। '
                                 'समय पर भुगतान से सेवा जारी रहेगी। तीसरी बात छोड़ दें। '
                                 '\\n\\nBest regards,\\nUtility Team",'
                                 '"action_item":"Pay the bill","deadline":"in two days"}'
@@ -267,15 +284,25 @@ def test_summary_postprocessing_removes_labels_markdown_and_signatures() -> None
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
     summary = sarvam.summarize_email_105b("sender", "subject", "body", "hi-IN", "URGENT")
 
-    assert summary["summary"] == "आपका बिजली बिल परसों तक जमा करना है। समय पर भुगतान से सेवा जारी रहेगी।"
+    assert summary["summary"] == "आपका बिजली बिल परसों तक जमा करना है। लिंक पर है।"
+    assert "https://" not in summary["summary"]
 
 
 @pytest.mark.parametrize(
     ("language", "model", "language_code", "speaker"),
     [
         ("en", "bulbul:v3", "en-IN", "shubh"),
+        ("hi-IN", "bulbul:v3", "hi-IN", "ritu"),
         ("hinglish", "bulbul:v3", "hi-IN", "simran"),
+        ("bn-IN", "bulbul:v3", "bn-IN", "roopa"),
+        ("ta-IN", "bulbul:v3", "ta-IN", "gokul"),
+        ("te-IN", "bulbul:v3", "te-IN", "kavitha"),
+        ("mr-IN", "bulbul:v3", "mr-IN", "ishita"),
+        ("gu-IN", "bulbul:v3", "gu-IN", "anand"),
+        ("kn-IN", "bulbul:v3", "kn-IN", "kavitha"),
         ("ml-IN", "bulbul:v3", "ml-IN", "shubh"),
+        ("pa-IN", "bulbul:v3", "pa-IN", "anand"),
+        ("od-IN", "bulbul:v3", "od-IN", "shubh"),
         ("or-IN", "bulbul:v3", "od-IN", "shubh"),
     ],
 )
@@ -348,6 +375,8 @@ def test_sarvam_translation_and_dictate_reply_use_expected_models() -> None:
             translation_calls.append(kwargs)
             assert kwargs["source_language_code"] == "auto"
             assert kwargs["model"] == "mayura:v1"
+            assert kwargs["mode"] == "modern-colloquial"
+            assert kwargs["numerals_format"] == "international"
             return SimpleNamespace(translated_text="आपका बिल कल देय है।")
 
     class FakeDictate:
@@ -367,7 +396,34 @@ def test_sarvam_translation_and_dictate_reply_use_expected_models() -> None:
 
     assert sarvam.translate_text("Your bill is due tomorrow.", "hi-IN") == "आपका बिल कल देय है।"
     assert sarvam.translate_text("Odia text", "or-IN") == "आपका बिल कल देय है।"
-    assert [call["target_language_code"] for call in translation_calls] == ["hi-IN", "od-IN"]
+    assert sarvam.translate_text("Hello", "en-IN") == "आपका बिल कल देय है।"
+    regional_languages = (
+        "bn-IN",
+        "gu-IN",
+        "hi-IN",
+        "kn-IN",
+        "ml-IN",
+        "mr-IN",
+        "od-IN",
+        "pa-IN",
+        "ta-IN",
+        "te-IN",
+    )
+    for language in regional_languages:
+        sarvam.translate_text("An everyday update.", language)
+
+    assert [call["target_language_code"] for call in translation_calls] == [
+        "hi-IN",
+        "od-IN",
+        "en-IN",
+        *regional_languages,
+    ]
+    assert [call.get("output_script") for call in translation_calls] == [
+        "spoken-form-in-native",
+        "spoken-form-in-native",
+        None,
+        *(["spoken-form-in-native"] * len(regional_languages)),
+    ]
     assert sarvam.dictate_reply(audio_bytes, "reply.wav", "en-IN", "codemix") == (
         "Please send the updated file."
     )

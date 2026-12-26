@@ -24,6 +24,7 @@ from .common import get_or_create_session, list_email_records, toggle_email_flag
 logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
+_AUDIO_CACHE_VERSION = "v2_friendly"
 _MAX_AUDIO_BYTES = 10 * 1024 * 1024
 _AUDIO_FILE_EXTENSIONS = {
     ".aac",
@@ -65,13 +66,13 @@ def _spoken_details(email: EmailRecord) -> str:
 
 
 def _audio_cache_key(email_id: str, language: str, speech_text: str) -> str:
-    """Hash the email, language, and exact speech text to avoid stale audio reuse."""
+    """Version the summary voice so old cached clips cannot shadow new briefings."""
     digest = hashlib.sha256()
     for value in (email_id, language, speech_text):
         encoded = value.encode("utf-8")
         digest.update(len(encoded).to_bytes(8, "big"))
         digest.update(encoded)
-    return digest.hexdigest()
+    return f"{_AUDIO_CACHE_VERSION}_{digest.hexdigest()}"
 
 
 def _audio_response(email_id: str, audio: bytes) -> Response:

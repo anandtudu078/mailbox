@@ -895,6 +895,14 @@ def test_bulbul_audio_cache_uses_email_language_and_spoken_text(
 ) -> None:
     client, emails, _ = api_client
     email_id = ingest_test_email(client, message_id="audio-cache-test")["id"]
+    legacy_digest = hashlib.sha256()
+    for value in (email_id, "hi-IN", emails.documents[0]["summary"]):
+        encoded = value.encode("utf-8")
+        legacy_digest.update(len(encoded).to_bytes(8, "big"))
+        legacy_digest.update(encoded)
+    legacy_cache_key = legacy_digest.hexdigest()
+    legacy_audio = base64.b64encode(b"old formal cached audio").decode("ascii")
+    emails.documents[0]["audio_cache"] = {legacy_cache_key: legacy_audio}
     calls: list[tuple[str, str]] = []
 
     def synthesize(text: str, language: str) -> bytes:
@@ -922,7 +930,13 @@ def test_bulbul_audio_cache_uses_email_language_and_spoken_text(
     assert cached.content == first.content
     assert cached_translation.content == translated_text.content
     assert len(calls) == 3
-    assert len(emails.documents[0]["audio_cache"]) == 3
+    assert len(emails.documents[0]["audio_cache"]) == 4
+    assert legacy_cache_key in emails.documents[0]["audio_cache"]
+    assert all(
+        key.startswith("v2_friendly_")
+        for key in emails.documents[0]["audio_cache"]
+        if key != legacy_cache_key
+    )
 
 
 @pytest.mark.parametrize(
