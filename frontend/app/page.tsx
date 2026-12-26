@@ -1147,8 +1147,12 @@ export default function InboxPage() {
     email: EmailRecord,
     language: PlaybackLanguage,
   ): Promise<TranslationResult> {
+    const query = new URLSearchParams({
+      session_id: sessionId ?? "",
+      language,
+    });
     const response = await fetch(
-      `${API_BASE}/inbox/${encodeURIComponent(email.id)}/briefing?session_id=${encodeURIComponent(sessionId ?? "")}`,
+      `${API_BASE}/inbox/${encodeURIComponent(email.id)}/briefing?${query.toString()}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

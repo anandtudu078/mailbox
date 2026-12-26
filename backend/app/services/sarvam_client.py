@@ -12,7 +12,7 @@ from ..config import normalize_api_key, settings
 
 
 logger = logging.getLogger(__name__)
-SPOKEN_SUMMARY_VERSION = "v4_strict_summary_only"
+SPOKEN_SUMMARY_VERSION = "v5_translate_then_summary"
 _MAYURA_LANGUAGES = frozenset(
     {
         "bn-IN",
@@ -189,8 +189,9 @@ class SarvamClient:
     ) -> dict[str, str | None]:
         """Return a warm, concise spoken summary and explicit action/deadline details.
 
-        If the key is absent or the model call fails, a short sender-and-subject
-        heads-up is returned without exposing the raw email body to speech.
+        English can use a short sender-and-subject fallback when unavailable. A
+        non-English request fails explicitly rather than caching English speech
+        under the requested locale.
         """
         requested_language = language.strip().casefold()
         language_key = _SUMMARY_LANGUAGE_ALIASES.get(requested_language, requested_language)
@@ -202,6 +203,10 @@ class SarvamClient:
         if normalized_priority not in {"URGENT", "UNCERTAIN", "FYI", "NOISE"}:
             normalized_priority = "FYI"
         if not self.api_key or self._client is None:
+            if language_key != "en-in":
+                raise SarvamConfigurationError(
+                    "SARVAM_API_KEY is required for a localized spoken summary"
+                )
             return _summary_fallback(sender, subject)
 
         tone = {
@@ -217,7 +222,9 @@ class SarvamClient:
             "or literal translations of English idioms.\n"
             f"Target language: {language} ({language_name}). {register_guidance}\n"
             "Read the complete sender, subject, body, and any extracted attachment text before "
-            "deciding what matters; check the ending as carefully as the beginning. "
+            "deciding what matters; check the ending as carefully as the beginning. The supplied "
+            "email content may already have been translated into the target language; summarize "
+            "that supplied content faithfully rather than reverting to another language. "
             "Write 1–2 crisp, natural sentences, aiming for 30–40 words and never exceeding 40. "
             "Lead with "
             "the sender's readable name or organization and the core ask, amount, or deadline; "
@@ -259,9 +266,18 @@ class SarvamClient:
                         parsed["action_item"],
                         parsed["deadline"],
                     )
+                if language_key != "en-in":
+                    raise SarvamAPIError("Sarvam returned no localized spoken summary")
                 return _summary_fallback(sender, subject)
+        except SarvamServiceError:
+            raise
         except Exception as exc:
             _log_api_failure("Sarvam email summarization", exc)
+            if language_key != "en-in":
+                raise SarvamAPIError("Sarvam localized email summarization failed") from exc
+
+        if language_key != "en-in":
+            raise SarvamAPIError("Sarvam returned no localized spoken summary")
 
         return _summary_fallback(sender, subject)
 
@@ -366,7 +382,7 @@ class SarvamClient:
             raise SarvamAPIError("Sarvam speech-to-text request failed") from exc
 
     def translate_text(self, text: str, target_language_code: str) -> str:
-        """Translate short text to an Indian language with Mayura v1."""
+        """Translate up to 1000 characters to an Indian language with Mayura v1."""
         input_text = text.strip()
         if not input_text:
             raise ValueError("Text to translate cannot be empty")
@@ -401,6 +417,29 @@ class SarvamClient:
         except Exception as exc:
             _log_api_failure("Sarvam Mayura translation", exc)
             raise SarvamAPIError("Sarvam text translation request failed") from exc
+
+    def translate_full_content(self, text: str, target_language_code: str) -> str:
+        """Translate a complete email context before it is sent to 105B.
+
+        Mayura accepts at most 1000 characters per request, so long emails are
+        split at whitespace boundaries and translated in order. Hinglish uses
+        Mayura's Hindi output as context; 105B then produces the code-mixed
+        spoken summary requested by the caller.
+        """
+        full_content = text.strip()
+        if not full_content:
+            raise ValueError("Email content to translate cannot be empty")
+
+        language = normalize_summary_language(target_language_code)
+        if language == "en-IN":
+            return full_content
+
+        mayura_language = "hi-IN" if language == "hinglish" else language
+        translated_chunks = [
+            self.translate_text(chunk, mayura_language)
+            for chunk in _split_translation_chunks(full_content)
+        ]
+        return "\n".join(translated_chunks)
 
     def dictate_reply(
         self,
@@ -453,6 +492,37 @@ def _field(value: Any, name: str) -> Any:
     if isinstance(value, Mapping):
         return value[name]
     return getattr(value, name)
+
+
+def normalize_summary_language(language: str) -> str:
+    """Return a supported canonical language name/code for summaries and caches."""
+    requested_language = language.strip().casefold()
+    language_key = _SUMMARY_LANGUAGE_ALIASES.get(requested_language, requested_language)
+    if language_key not in _SUMMARY_LANGUAGE_PROFILES:
+        raise ValueError("Unsupported summary language")
+    if language_key == "hinglish":
+        return language_key
+    language_prefix = language_key.split("-", 1)[0]
+    return f"{language_prefix}-IN"
+
+
+def _split_translation_chunks(text: str, max_chars: int = 1000) -> list[str]:
+    """Split long text without dropping words or exceeding Mayura's input limit."""
+    remaining = text.strip()
+    chunks: list[str] = []
+    while len(remaining) > max_chars:
+        split_at = remaining.rfind("\n", 0, max_chars + 1)
+        if split_at < max_chars // 2:
+            split_at = remaining.rfind(" ", 0, max_chars + 1)
+        if split_at <= 0:
+            split_at = max_chars
+        chunk = remaining[:split_at].strip()
+        if chunk:
+            chunks.append(chunk)
+        remaining = remaining[split_at:].strip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
 
 
 def _log_api_failure(operation: str, exc: Exception) -> None:

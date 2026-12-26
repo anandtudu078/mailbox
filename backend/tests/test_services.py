@@ -12,6 +12,7 @@ import pytest
 from backend.app import db
 from backend.app.config import load_settings
 from backend.app.models import TriageBucket
+from backend.app.routes.common import generate_spoken_briefing
 from backend.app.services.sanitizer import sanitize_email_body
 from backend.app.services.sarvam_client import SarvamClient, SarvamConfigurationError
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
@@ -88,6 +89,8 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         "action_item": None,
         "deadline": None,
     }
+    with pytest.raises(SarvamConfigurationError):
+        sarvam.summarize_email_105b("sender", "subject", "पूरा ईमेल", "hi-IN")
     with pytest.raises(SarvamConfigurationError):
         sarvam.synthesize_speech_bulbul("hello")
     with pytest.raises(SarvamConfigurationError):
@@ -579,6 +582,108 @@ def test_sarvam_translation_and_dictate_reply_use_expected_models() -> None:
     assert sarvam.dictate_reply(audio_bytes, "reply.wav", "en-IN", "codemix") == (
         "Please send the updated file."
     )
+
+
+def test_sarvam_translates_full_content_in_supported_chunks_and_maps_hinglish() -> None:
+    translation_calls: list[dict[str, str]] = []
+
+    class FakeText:
+        @staticmethod
+        def translate(**kwargs):
+            translation_calls.append(kwargs)
+            return SimpleNamespace(translated_text=kwargs["input"])
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(text=FakeText()),
+    )
+    full_content = "Sender: Hiring Team\nSubject: Interview\n" + "deadline tomorrow, " * 100
+
+    translated = sarvam.translate_full_content(full_content, "mr-IN")
+    hinglish = sarvam.translate_full_content("पूरा ईमेल", "hinglish")
+
+    assert translated.startswith("Sender: Hiring Team")
+    assert translated.replace("\n", " ").count("deadline tomorrow") == 100
+    assert all(len(call["input"]) <= 1000 for call in translation_calls)
+    assert [call["target_language_code"] for call in translation_calls] == [
+        "mr-IN",
+        "mr-IN",
+        "hi-IN",
+    ]
+    assert hinglish == "पूरा ईमेल"
+
+
+def test_localized_briefing_translates_full_email_before_summary_and_caches_by_version_and_locale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operations: list[tuple[str, ...]] = []
+
+    class FakeCollection:
+        async def update_one(self, _query, update):
+            operations.append(("cache", update["$set"].get("summary_version", "localized-only")))
+
+    monkeypatch.setattr(db, "get_emails_collection", lambda: FakeCollection())
+    document = {
+        "id": "email-1",
+        "session_id": "session-1",
+        "sender": "Recruiter",
+        "subject": "Interview confirmation",
+        "body_clean": (
+            "The full body starts here.\n\n"
+            "Prism-extracted attachment text:\nDeadline details are in the attachment."
+        ),
+        "bucket": "URGENT",
+        "summary": "Old English summary must not be used.",
+        "summary_version": "v4_strict_summary_only",
+    }
+
+    class FakeSarvam:
+        @staticmethod
+        def translate_full_content(content: str, language: str) -> str:
+            operations.append(("translate", content, language))
+            return f"Translated {language}: {content}"
+
+        @staticmethod
+        def summarize_email_105b(
+            sender: str,
+            subject: str,
+            translated_content: str,
+            language: str,
+            priority: str,
+        ) -> dict[str, str | None]:
+            operations.append(("summarize", sender, subject, translated_content, language, priority))
+            return {
+                "spoken_summary": f"Localized summary in {language}.",
+                "action_item": "Confirm today",
+                "deadline": "today",
+            }
+
+    sarvam = FakeSarvam()
+    marathi = asyncio.run(generate_spoken_briefing(document, "mr-IN", sarvam))
+    repeated_marathi = asyncio.run(generate_spoken_briefing(document, "mr-IN", sarvam))
+    hindi = asyncio.run(generate_spoken_briefing(document, "hi-IN", sarvam))
+    english = asyncio.run(generate_spoken_briefing(document, "en-IN", sarvam))
+
+    assert marathi["spoken_summary"] == "Localized summary in mr-IN."
+    assert repeated_marathi == marathi
+    assert hindi["spoken_summary"] == "Localized summary in hi-IN."
+    assert english["spoken_summary"] == "Localized summary in en-IN."
+    assert operations[0][0] == "translate"
+    assert "The full body starts here." in operations[0][1]
+    assert "Deadline details are in the attachment." in operations[0][1]
+    assert operations[1] == (
+        "summarize",
+        "",
+        "",
+        f"Translated mr-IN: {operations[0][1]}",
+        "mr-IN",
+        "URGENT",
+    )
+    assert [operation[0] for operation in operations].count("translate") == 2
+    assert document["spoken_summaries"]["v5_translate_then_summary:mr-IN"] == marathi["spoken_summary"]
+    assert document["spoken_summaries"]["v5_translate_then_summary:hi-IN"] == hindi["spoken_summary"]
+    assert document["summary_version"] == "v5_translate_then_summary"
+    assert document["spoken_summary"] == english["spoken_summary"]
 
 
 def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,9 +9,11 @@ from fastapi.concurrency import run_in_threadpool
 from .. import db
 from ..models import EmailRecord, PlaybackSession
 from ..services.sarvam_client import (
+    SarvamAPIError,
     SPOKEN_SUMMARY_VERSION,
     SarvamClient,
     fallback_spoken_summary,
+    normalize_summary_language,
     prepare_spoken_summary,
 )
 from ..services.triage import bucket_priority_rank
@@ -119,6 +121,117 @@ async def ensure_spoken_summary(
     except Exception as exc:
         logger.warning("Could not persist migrated spoken summary (%s)", type(exc).__name__)
     return spoken_summary
+
+
+async def generate_spoken_briefing(
+    document: dict[str, Any],
+    language: str,
+    sarvam_client: SarvamClient,
+) -> dict[str, str | None]:
+    """Translate the complete email first, then cache its 105B summary by version and locale."""
+    normalized_language = normalize_summary_language(language)
+    cache_key = f"{SPOKEN_SUMMARY_VERSION}:{normalized_language}"
+    summaries_value = document.get("spoken_summaries")
+    spoken_summaries = dict(summaries_value) if isinstance(summaries_value, dict) else {}
+    details_value = document.get("localized_briefings")
+    localized_briefings = dict(details_value) if isinstance(details_value, dict) else {}
+
+    if normalized_language == "en-IN" and document.get("summary_version") == SPOKEN_SUMMARY_VERSION:
+        canonical_summary = prepare_spoken_summary(str(document.get("spoken_summary") or ""))
+        if canonical_summary:
+            return {
+                "spoken_summary": canonical_summary,
+                "action_item": document.get("action_item"),
+                "deadline": document.get("deadline"),
+            }
+
+    cached_summary = prepare_spoken_summary(str(spoken_summaries.get(cache_key) or ""))
+    if cached_summary:
+        details = localized_briefings.get(cache_key)
+        details = details if isinstance(details, dict) else {}
+        return {
+            "spoken_summary": cached_summary,
+            "action_item": details.get("action_item"),
+            "deadline": details.get("deadline"),
+        }
+
+    sender = str(document.get("sender") or "Someone")
+    subject = str(document.get("subject") or "a new message")
+    body_clean = str(document.get("body_clean") or "")
+    priority = str(document.get("bucket") or "FYI").upper()
+    full_email_context = (
+        f"Sender: {sender}\n"
+        f"Subject: {subject}\n"
+        "Complete email body and extracted attachment text:\n"
+        f"{body_clean}"
+    )
+    if normalized_language == "en-IN":
+        translated_content = full_email_context
+    else:
+        translated_content = await run_in_threadpool(
+            sarvam_client.translate_full_content,
+            full_email_context,
+            normalized_language,
+        )
+
+    summary_sender = sender if normalized_language == "en-IN" else ""
+    summary_subject = subject if normalized_language == "en-IN" else ""
+    generated = await run_in_threadpool(
+        sarvam_client.summarize_email_105b,
+        summary_sender,
+        summary_subject,
+        translated_content,
+        normalized_language,
+        priority,
+    )
+    spoken_summary = prepare_spoken_summary(str(generated.get("spoken_summary") or ""))
+    if not spoken_summary:
+        if normalized_language != "en-IN":
+            raise SarvamAPIError("Sarvam returned no localized spoken summary")
+        spoken_summary = fallback_spoken_summary(sender, subject)
+    details = {
+        "spoken_summary": spoken_summary,
+        "action_item": generated.get("action_item"),
+        "deadline": generated.get("deadline"),
+    }
+    spoken_summaries[cache_key] = spoken_summary
+    localized_briefings[cache_key] = {
+        "action_item": details["action_item"],
+        "deadline": details["deadline"],
+    }
+    document.update(
+        {
+            "spoken_summaries": spoken_summaries,
+            "localized_briefings": localized_briefings,
+        }
+    )
+    update_fields: dict[str, Any] = {
+        "spoken_summaries": spoken_summaries,
+        "localized_briefings": localized_briefings,
+    }
+    if normalized_language == "en-IN":
+        document.update(
+            {
+                "spoken_summary": spoken_summary,
+                "summary": spoken_summary,
+                "summary_version": SPOKEN_SUMMARY_VERSION,
+            }
+        )
+        update_fields.update(
+            {
+                "spoken_summary": spoken_summary,
+                "summary": spoken_summary,
+                "summary_version": SPOKEN_SUMMARY_VERSION,
+            }
+        )
+    try:
+        await db.get_emails_collection().update_one(
+            {"id": document.get("id"), "session_id": document.get("session_id")},
+            {"$set": update_fields},
+        )
+    except Exception as exc:
+        logger.warning("Could not cache localized briefing (%s)", type(exc).__name__)
+    return details
 
 
 async def toggle_email_flag(

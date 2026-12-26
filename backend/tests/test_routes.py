@@ -679,7 +679,11 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         subject="Interview confirmation needed",
         text="Please confirm your interview time today.",
     )
-    calls: list[tuple[str, str, str, str, str]] = []
+    calls: list[tuple[str, ...]] = []
+
+    def translate_full_content(full_email: str, language: str) -> str:
+        calls.append(("translate", full_email, language))
+        return f"Translated full email in {language}: {full_email}"
 
     def summarize(
         sender: str,
@@ -688,7 +692,7 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         language: str = "en",
         priority: str = "FYI",
     ) -> dict[str, str | None]:
-        calls.append((sender, subject, body, language, priority))
+        calls.append(("summarize", sender, subject, body, language, priority))
         return {
             "summary": f"{language}: a friendly heads-up.",
             "spoken_summary": f"{language}: a friendly heads-up.",
@@ -696,23 +700,30 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
             "deadline": "today",
         }
 
+    monkeypatch.setattr(inbox.sarvam_client, "translate_full_content", translate_full_content)
     monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
     response = client.post(
-        f"/inbox/{stored['id']}/briefing?session_id=briefing-session",
+        f"/inbox/{stored['id']}/briefing?session_id=briefing-session&language=hinglish",
         json={"language": "hinglish"},
     )
 
     assert response.status_code == 200
     assert response.json()["summary"] == "hinglish: a friendly heads-up."
     assert response.json()["target_language_code"] == "hinglish"
-    assert calls == [(
-        stored["sender"],
-        stored["subject"],
-        stored["summary"],
+    assert calls[0][0] == "translate"
+    assert "Sender: " + stored["sender"] in calls[0][1]
+    assert "Subject: " + stored["subject"] in calls[0][1]
+    assert "Please confirm your interview time today." in calls[0][1]
+    assert calls[0][2] == "hinglish"
+    assert calls[1] == (
+        "summarize",
+        "",
+        "",
+        f"Translated full email in hinglish: {calls[0][1]}",
         "hinglish",
         "URGENT",
-    )]
-    assert emails.documents[0]["spoken_summaries"]["hinglish"] == response.json()["summary"]
+    )
+    assert emails.documents[0]["spoken_summaries"]["v5_translate_then_summary:hinglish"] == response.json()["summary"]
     assert client.post(
         f"/inbox/{stored['id']}/briefing?session_id=another-session",
         json={"language": "hi-IN"},
@@ -757,6 +768,60 @@ def test_inbox_briefing_uses_only_ready_emails_from_requested_session(api_client
     assert response.json()["summary"].startswith("1 email is ready for your briefing.")
     assert own_email["summary"] in response.json()["summary"]
     assert "Private order update" not in response.json()["summary"]
+
+
+def test_inbox_briefing_get_passes_selected_language_through_translate_then_summarize(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="localized-get-session",
+        message_id="localized-get-message",
+        subject="Placement notice",
+        text="Submit the form by tonight at 11:59 PM.",
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def translate_full_content(full_email: str, language: str) -> str:
+        calls.append(("translate", full_email, language))
+        return "मराठी पूर्ण ईमेल मजकूर"
+
+    def summarize(
+        sender: str,
+        subject: str,
+        body: str,
+        language: str = "en",
+        priority: str = "FYI",
+    ) -> dict[str, str | None]:
+        calls.append(("summarize", sender, subject, body, language, priority))
+        return {
+            "spoken_summary": "मराठीमध्ये थोडक्यात माहिती.",
+            "action_item": "फॉर्म भरा",
+            "deadline": "आज रात्री 11:59",
+        }
+
+    monkeypatch.setattr(inbox.sarvam_client, "translate_full_content", translate_full_content)
+    monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
+
+    response = client.get(
+        "/inbox/briefing",
+        params={"session_id": "localized-get-session", "language": "mr-IN"},
+    )
+
+    assert response.status_code == 200
+    assert "मराठीमध्ये थोडक्यात माहिती." in response.json()["summary"]
+    assert "Submit the form by tonight at 11:59 PM." in calls[0][1]
+    assert calls[0][2] == "mr-IN"
+    assert calls[1] == (
+        "summarize",
+        "",
+        "",
+        "मराठी पूर्ण ईमेल मजकूर",
+        "mr-IN",
+        "FYI",
+    )
 
 
 def test_draft_reply_uses_email_context_and_session_scope(
@@ -949,6 +1014,11 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
             "deadline": None,
         }
 
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "translate_full_content",
+        lambda full_email, language: f"Translated {language}: {full_email}",
+    )
     monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", synthesize)
     monkeypatch.setattr(voice.sarvam_client, "summarize_email_105b", summarize)
     response = client.get(
@@ -959,11 +1029,18 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     assert response.status_code == 200
     assert response.content == b"translated audio"
     assert summary_calls == [
-        (stored["sender"], stored["subject"], stored["summary"], "hi-IN", "FYI")
+        (
+            "",
+            "",
+            f"Translated hi-IN: Sender: {stored['sender']}\nSubject: {stored['subject']}\n"
+            f"Complete email body and extracted attachment text:\n{stored['body_clean']}",
+            "hi-IN",
+            "FYI",
+        )
     ]
     assert calls == [("A short localized summary.", "hi-IN")]
     assert "RAW BODY MUST NOT BE SPOKEN" not in calls[0][0]
-    assert emails.documents[0]["spoken_summaries"]["hi-IN"] == "A short localized summary."
+    assert emails.documents[0]["spoken_summaries"]["v5_translate_then_summary:hi-IN"] == "A short localized summary."
 
 
 def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
@@ -1021,6 +1098,11 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
 
     monkeypatch.setattr(
         voice.sarvam_client,
+        "translate_full_content",
+        lambda full_email, language: f"Translated {language}: {full_email}",
+    )
+    monkeypatch.setattr(
+        voice.sarvam_client,
         "summarize_email_105b",
         lambda _sender, _subject, _summary, language="en", _priority="FYI": {
             "summary": f"{language}: a short localized briefing.",
@@ -1058,7 +1140,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v4_strict_summary_only_")
+        key.startswith("v5_translate_then_summary_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )

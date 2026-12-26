@@ -31,7 +31,13 @@ from ..services.sarvam_client import (
     prepare_spoken_summary,
 )
 from ..services.triage import assign_bucket
-from .common import ensure_spoken_summary, get_or_create_session, list_email_records, toggle_email_flag
+from .common import (
+    ensure_spoken_summary,
+    generate_spoken_briefing,
+    get_or_create_session,
+    list_email_records,
+    toggle_email_flag,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -120,7 +126,6 @@ async def _classify_and_summarize(
     queue_rank: int = 0,
 ) -> EmailRecord:
     """Run the shared sanitation, classification, and summary pipeline."""
-    body_clean = sanitize_email_body(raw_body)
     complete_body = sanitize_email_body(raw_body, max_chars=max(6000, len(raw_body)))
     attachment_parts = (
         [attachment_text]
@@ -135,6 +140,7 @@ async def _classify_and_summarize(
     summary_input = complete_body
     if clean_attachments:
         summary_input += "\n\nPrism-extracted attachment text:\n" + "\n\n".join(clean_attachments)
+    body_clean = summary_input
     probabilities = await run_in_threadpool(
         sarvam_client.classify_email_prism,
         sender,
@@ -860,8 +866,9 @@ async def localize_email_briefing(
     email_id: str,
     payload: BriefingLanguageRequest,
     session_id: str = Query(default="default", min_length=1),
+    language: str | None = Query(default=None, min_length=2, max_length=12),
 ) -> dict[str, str | None]:
-    """Adapt the stored short summary into the requested spoken language."""
+    """Translate the complete email, then create its short localized 105B briefing."""
     try:
         document = await db.get_emails_collection().find_one(
             {"id": email_id, "session_id": session_id}
@@ -877,16 +884,14 @@ async def localize_email_briefing(
         logger.warning("Stored email is invalid for briefing")
         raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
 
-    source_summary = await ensure_spoken_summary(document, sarvam_client)
     try:
-        summary = await run_in_threadpool(
-            sarvam_client.summarize_email_105b,
-            email.sender,
-            email.subject,
-            source_summary,
-            payload.language,
-            email.bucket.value,
+        summary = await generate_spoken_briefing(
+            document,
+            language or payload.language,
+            sarvam_client,
         )
+    except SarvamConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Unsupported briefing language") from exc
     except SarvamAPIError as exc:
@@ -896,15 +901,11 @@ async def localize_email_briefing(
         logger.warning("Localized briefing failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
-    spoken_summary = (
-        prepare_spoken_summary(str(summary.get("spoken_summary") or ""))
-        or source_summary
-    )
-    await _store_spoken_summary(email.id, email.session_id, payload.language, spoken_summary)
+    spoken_summary = prepare_spoken_summary(str(summary.get("spoken_summary") or ""))
 
     return {
         "email_id": email.id,
-        "target_language_code": payload.language,
+        "target_language_code": language or payload.language,
         "summary": spoken_summary,
         "action_item": summary.get("action_item"),
         "deadline": summary.get("deadline"),
@@ -914,8 +915,10 @@ async def localize_email_briefing(
 @router.get("/inbox/briefing")
 async def get_inbox_briefing(
     session_id: str = Query(default="default", min_length=1),
+    language: str = Query(default="en-IN", min_length=2, max_length=12),
+    lang: str | None = Query(default=None, min_length=2, max_length=12),
 ) -> dict[str, str | int]:
-    """Return a session's current briefing, including a useful empty fallback."""
+    """Return a session's briefing in the requested language, including an empty fallback."""
     try:
         records = await list_email_records(session_id)
     except Exception as exc:
@@ -926,9 +929,29 @@ async def get_inbox_briefing(
     if not ready_records:
         summary = "Your inbox is clear. No emails are ready for a briefing yet."
     else:
+        requested_language = lang or language
+        try:
+            localized_summaries = [
+                await generate_spoken_briefing(
+                    record.model_dump(mode="json"),
+                    requested_language,
+                    sarvam_client,
+                )
+                for record in ready_records[:5]
+            ]
+        except SarvamConfigurationError as exc:
+            raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Unsupported briefing language") from exc
+        except SarvamAPIError as exc:
+            logger.warning("Sarvam localized inbox briefing failed")
+            raise HTTPException(status_code=502, detail="Briefing service failed") from exc
+        except Exception as exc:
+            logger.warning("Could not prepare inbox briefing (%s)", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Briefing service failed") from exc
         summary_parts = [
-            record.summary.strip() or record.subject.strip() or "An email needs your attention."
-            for record in ready_records[:5]
+            str(localized.get("spoken_summary") or record.subject.strip() or "An email needs your attention.")
+            for record, localized in zip(ready_records[:5], localized_summaries, strict=True)
         ]
         count_phrase = (
             "1 email is ready for your briefing."
