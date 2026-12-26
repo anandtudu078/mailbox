@@ -131,6 +131,8 @@ export default function InboxPage() {
   const [addressCopied, setAddressCopied] = useState(false);
   const [emails, setEmails] = useState<EmailRecord[]>([]);
   const [counts, setCounts] = useState(EMPTY_COUNTS);
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [flaggedActionId, setFlaggedActionId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<QueueFilter>("ALL");
   const [focusMode, setFocusMode] = useState(false);
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
@@ -162,6 +164,14 @@ export default function InboxPage() {
   const audioUrlRef = useRef<string | null>(null);
   const audioEmailIdRef = useRef<string | null>(null);
   const audioRequestIdRef = useRef(0);
+  const voiceOrbRef = useRef<HTMLDivElement | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const audioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const audioSourceElementRef = useRef<HTMLAudioElement | null>(null);
+  const analyserFrameRef = useRef<number | null>(null);
+  const soundEnabledRef = useRef(false);
+  const knownEmailIdsRef = useRef<Set<string> | null>(null);
   const emailCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const slowWakeupRequestsRef = useRef(0);
 
@@ -187,6 +197,62 @@ export default function InboxPage() {
     : voiceBusy || speechBusy || Object.values(translatingIds).some(Boolean)
       ? "Thinking"
       : isPlaying ? "Speaking" : "Idle";
+  const voiceAuraState = turnTakingState.toLowerCase();
+  const activeQueuePosition = emails.findIndex((email) => email.id === currentEmailId) + 1;
+
+  const playInterfaceChime = useCallback((kind: "arrival" | "start" | "stop") => {
+    if (!soundEnabledRef.current || typeof window === "undefined") return;
+    try {
+      let context = audioContextRef.current;
+      if (!context) {
+        if (!window.AudioContext) return;
+        context = new window.AudioContext();
+        audioContextRef.current = context;
+      }
+
+      const playTone = () => {
+        if (context?.state !== "running") return;
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        const now = context.currentTime;
+        const frequency = kind === "arrival" ? 880 : kind === "start" ? 660 : 440;
+        oscillator.type = "sine";
+        oscillator.frequency.setValueAtTime(frequency, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.018, now + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(now);
+        oscillator.stop(now + 0.14);
+      };
+
+      if (context.state === "suspended") void context.resume().then(playTone).catch(() => undefined);
+      else playTone();
+    } catch {
+      // Audio cues are optional; keep inbox controls working if Web Audio is unavailable.
+    }
+  }, []);
+
+  const toggleInterfaceSounds = useCallback(() => {
+    const enabled = !soundEnabledRef.current;
+    soundEnabledRef.current = enabled;
+    setSoundEnabled(enabled);
+    if (enabled) playInterfaceChime("start");
+  }, [playInterfaceChime]);
+
+  async function prepareAudioContextForPlayback() {
+    try {
+      let context = audioContextRef.current;
+      if (!context && window.AudioContext) {
+        context = new window.AudioContext();
+        audioContextRef.current = context;
+      }
+      if (context?.state === "suspended") await context.resume().catch(() => undefined);
+    } catch {
+      // The audio element remains usable without an analyser context.
+    }
+  }
 
   const showWakeupStatusOnSlowRequest = useCallback(async <T,>(request: () => Promise<T>): Promise<T> => {
     let wakeupShown = false;
@@ -221,7 +287,14 @@ export default function InboxPage() {
         const grouped = Object.fromEntries(
           BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
         ) as Record<Bucket, EmailRecord[]>;
-        setEmails(BUCKETS.flatMap((bucket) => grouped[bucket]));
+        const nextEmails = BUCKETS.flatMap((bucket) => grouped[bucket]);
+        const nextIds = new Set(nextEmails.map((email) => email.id));
+        const knownIds = knownEmailIdsRef.current;
+        if (silent && knownIds && [...nextIds].some((id) => !knownIds.has(id))) {
+          playInterfaceChime("arrival");
+        }
+        knownEmailIdsRef.current = nextIds;
+        setEmails(nextEmails);
         setCounts(
           Object.fromEntries(BUCKETS.map((bucket) => [bucket, grouped[bucket].length])) as Record<Bucket, number>,
         );
@@ -235,7 +308,7 @@ export default function InboxPage() {
     } finally {
       if (!silent) setQueueLoading(false);
     }
-  }, [sessionId, showWakeupStatusOnSlowRequest]);
+  }, [playInterfaceChime, sessionId, showWakeupStatusOnSlowRequest]);
 
   useEffect(() => {
     setSessionId(getPersistentSessionId());
@@ -255,6 +328,15 @@ export default function InboxPage() {
         replyRecorderRef.current.stop();
       }
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      if (analyserFrameRef.current !== null) window.cancelAnimationFrame(analyserFrameRef.current);
+      audioSourceRef.current?.disconnect();
+      audioSourceRef.current = null;
+      audioSourceElementRef.current = null;
+      if (audioContextRef.current && audioContextRef.current.state !== "closed") {
+        void audioContextRef.current.close().catch(() => undefined);
+      }
+      audioContextRef.current = null;
+      analyserRef.current = null;
     };
   }, [refreshQueue, sessionId]);
 
@@ -280,6 +362,85 @@ export default function InboxPage() {
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = playbackSpeed;
   }, [playbackSpeed]);
+
+  useEffect(() => {
+    const orb = voiceOrbRef.current;
+    if (!isPlaying || !orb) {
+      if (analyserFrameRef.current !== null) {
+        window.cancelAnimationFrame(analyserFrameRef.current);
+        analyserFrameRef.current = null;
+      }
+      orb?.style.setProperty("--voice-energy", "0");
+      orb?.style.setProperty("--voice-scale", "1");
+      orb?.style.setProperty("--voice-ring-width", "0.6px");
+      orb?.style.setProperty("--voice-ring-opacity", "0.6");
+      return;
+    }
+
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    let analyser: AnalyserNode | null = null;
+    try {
+      let context = audioContextRef.current;
+      if (!context) {
+        if (!window.AudioContext) return;
+        context = new window.AudioContext();
+        audioContextRef.current = context;
+      }
+      if (context.state !== "running") return;
+      analyser = analyserRef.current;
+      if (!analyser) {
+        analyser = context.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.82;
+        analyser.connect(context.destination);
+        analyserRef.current = analyser;
+      }
+      if (audioSourceElementRef.current !== audio) {
+        audioSourceRef.current?.disconnect();
+        const source = context.createMediaElementSource(audio);
+        source.connect(analyser);
+        audioSourceRef.current = source;
+        audioSourceElementRef.current = audio;
+      }
+    } catch {
+      analyser = null;
+    }
+
+    if (!analyser) return;
+    const samples = new Uint8Array(analyser.fftSize);
+    const spectrum = new Uint8Array(analyser.frequencyBinCount);
+    const lastSpeechBin = Math.min(36, spectrum.length);
+    let energy = 0;
+    const sampleAudio = () => {
+      analyser?.getByteTimeDomainData(samples);
+      analyser?.getByteFrequencyData(spectrum);
+      let sum = 0;
+      for (const sample of samples) {
+        const amplitude = (sample - 128) / 128;
+        sum += amplitude * amplitude;
+      }
+      const rms = Math.sqrt(sum / samples.length);
+      let spectralSum = 0;
+      for (let bin = 2; bin < lastSpeechBin; bin += 1) spectralSum += spectrum[bin];
+      const spectralLevel = spectralSum / Math.max(1, lastSpeechBin - 2) / 255;
+      energy += (Math.min(1, Math.max(rms * 2.8, spectralLevel * 1.35)) - energy) * 0.2;
+      orb.style.setProperty("--voice-energy", energy.toFixed(3));
+      orb.style.setProperty("--voice-scale", (1 + energy * 0.2 + spectralLevel * 0.08).toFixed(3));
+      orb.style.setProperty("--voice-ring-width", `${(0.45 + energy * 0.9).toFixed(2)}px`);
+      orb.style.setProperty("--voice-ring-opacity", (0.32 + energy * 0.65).toFixed(3));
+      analyserFrameRef.current = window.requestAnimationFrame(sampleAudio);
+    };
+    analyserFrameRef.current = window.requestAnimationFrame(sampleAudio);
+
+    return () => {
+      if (analyserFrameRef.current !== null) {
+        window.cancelAnimationFrame(analyserFrameRef.current);
+        analyserFrameRef.current = null;
+      }
+    };
+  }, [isPlaying]);
 
   useEffect(() => {
     const handlePlaybackShortcut = (event: KeyboardEvent) => {
@@ -366,6 +527,7 @@ export default function InboxPage() {
 
   async function playEmail(email: EmailRecord) {
     if (!sessionId) return;
+    await prepareAudioContextForPlayback();
     const requestId = ++audioRequestIdRef.current;
     setError("");
     setCurrentEmailId(email.id);
@@ -405,10 +567,12 @@ export default function InboxPage() {
       player.onplay = () => {
         setSpeechBusy(false);
         setIsPlaying(true);
+        playInterfaceChime("start");
       };
       player.onpause = () => {
         setSpeechBusy(false);
         setIsPlaying(false);
+        if (!player.ended) playInterfaceChime("stop");
       };
       player.ontimeupdate = () => {
         if (Number.isFinite(player.duration) && player.duration > 0) {
@@ -418,6 +582,7 @@ export default function InboxPage() {
       player.onended = () => {
         setIsPlaying(false);
         setPlaybackProgress(0);
+        playInterfaceChime("stop");
         URL.revokeObjectURL(audioUrl);
         if (audioUrlRef.current === audioUrl) audioUrlRef.current = null;
         if (audioRef.current === player) {
@@ -442,7 +607,7 @@ export default function InboxPage() {
       return;
     }
     if (player && audioEmailIdRef.current === currentEmailId) {
-      void player.play().catch((playError: unknown) => {
+      void prepareAudioContextForPlayback().then(() => player.play()).catch((playError: unknown) => {
         setError(playError instanceof Error ? playError.message : "Could not resume audio playback.");
       });
       return;
@@ -468,6 +633,8 @@ export default function InboxPage() {
     if (!response.ok) throw new Error(await responseError(response));
     const result = (await response.json()) as { email: EmailRecord };
     setEmails((current) => current.map((item) => item.id === result.email.id ? result.email : item));
+    setFlaggedActionId(email.id);
+    window.setTimeout(() => setFlaggedActionId((current) => current === email.id ? null : current), 460);
     return result.email;
   }
 
@@ -651,7 +818,13 @@ export default function InboxPage() {
   }
 
   return (
-    <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36">
+    <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36" data-voice-state={voiceAuraState}>
+      <div className="ambient-mesh" aria-hidden="true">
+        <span className="ambient-layer ambient-idle" />
+        <span className="ambient-layer ambient-listening" />
+        <span className="ambient-layer ambient-thinking" />
+        <span className="ambient-layer ambient-speaking" />
+      </div>
       <div className="mx-auto max-w-6xl">
         <header className="mb-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
@@ -664,6 +837,15 @@ export default function InboxPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-3">
+            <button
+              aria-pressed={soundEnabled}
+              aria-label={soundEnabled ? "Mute interface sounds" : "Enable interface sounds"}
+              className={`sound-toggle rounded-xl border border-[#dce4dc] px-3 py-3 text-xs font-semibold ${soundEnabled ? "is-enabled" : ""}`}
+              onClick={toggleInterfaceSounds}
+              type="button"
+            >
+              <span aria-hidden="true">{soundEnabled ? "♪" : "◌"}</span> Sound {soundEnabled ? "on" : "off"}
+            </button>
             <button
               className="rounded-xl border border-[#dce4dc] bg-white px-4 py-3 text-sm font-semibold text-[#33423a] transition hover:border-[#9db6a6] disabled:cursor-wait disabled:opacity-60"
               disabled={queueLoading || !sessionId}
@@ -686,10 +868,57 @@ export default function InboxPage() {
             <p className="mt-3">A calm, priority-ranked listening queue—so the messages that matter find their way to you.</p>
           </div>
           <div className="hero-voice-controls">
-            <div className={`voice-orb ${recording || voiceBusy ? "is-listening" : isPlaying ? "is-playing" : ""}`} role="img" aria-label={recording || voiceBusy ? "Listening for a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}>
-              <div className="orb-bars" aria-hidden="true">
-                {Array.from({ length: 7 }, (_, index) => <span key={index} />)}
+            <div
+              ref={voiceOrbRef}
+              className={`voice-orb ${recording ? "is-listening" : isPlaying ? "is-playing" : ""}`}
+              data-state={voiceAuraState}
+              role="img"
+              aria-label={recording ? "Listening for a voice command" : voiceBusy ? "Thinking about a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}
+            >
+              <svg className="voice-aura-svg" viewBox="0 0 100 100" aria-hidden="true">
+                <defs>
+                  <linearGradient id="aura-line" x1="0" x2="1" y1="0" y2="1">
+                    <stop offset="0%" stopColor="rgb(255 255 255 / 0.8)" />
+                    <stop offset="45%" stopColor="rgb(110 231 183 / 0.65)" />
+                    <stop offset="100%" stopColor="rgb(129 140 248 / 0.18)" />
+                  </linearGradient>
+                  <radialGradient id="aura-core">
+                    <stop offset="0%" stopColor="rgb(255 255 255 / 0.46)" />
+                    <stop offset="62%" stopColor="rgb(110 231 183 / 0.16)" />
+                    <stop offset="100%" stopColor="rgb(99 102 241 / 0.02)" />
+                  </radialGradient>
+                </defs>
+                <circle className="aura-core-fill" cx="50" cy="50" r="34" fill="url(#aura-core)" />
+                <ellipse className="aura-orbit aura-orbit-one" cx="50" cy="50" rx="41" ry="25" />
+                <ellipse className="aura-orbit aura-orbit-two" cx="50" cy="50" rx="42" ry="25" />
+                <path className="aura-current" d="M50 8 C66 22 75 29 92 50 C75 68 66 78 50 92 C34 77 25 68 8 50 C25 32 35 21 50 8Z" />
+              </svg>
+              <div className="voice-orb-core" aria-hidden="true">
+                <div className="orb-bars" aria-hidden="true">
+                  {Array.from({ length: 7 }, (_, index) => <span key={index} />)}
+                </div>
               </div>
+            </div>
+            <div className="orb-live-status" aria-live="polite">
+              <p className="orb-status-line">
+                {emails.length === 0
+                  ? "Listening for your next email..."
+                  : turnTakingState === "Speaking"
+                    ? "Reading your queue aloud"
+                    : turnTakingState === "Listening"
+                      ? "Listening for a voice command"
+                      : turnTakingState === "Thinking"
+                        ? "Thinking through your request"
+                        : "Ready when you are"}
+              </p>
+              {emails.length > 0 && (
+                <p className="orb-queue-counter" aria-label={`${activeQueuePosition || "No email selected"} of ${emails.length} emails`}>
+                  <span className="rolling-counter" key={`${currentEmailId ?? "none"}-${emails.length}`}>
+                    {activeQueuePosition || "—"}
+                  </span>
+                  <span> / {emails.length} in queue</span>
+                </p>
+              )}
             </div>
             <div className="voice-command-chips" aria-label="Try a voice command">
               <span>Try saying</span>
@@ -902,7 +1131,7 @@ export default function InboxPage() {
               </nav>
 
               {focusMode && focusEmail ? (
-                <article className="focus-card" aria-label="Focused email">
+                <article className={`focus-card ${focusEmail.id === flaggedActionId ? "is-flag-action" : ""}`} aria-label="Focused email">
                   <div className="mb-5 flex flex-wrap items-center gap-2">
                     <span className={`bucket-pill bucket-${focusEmail.bucket.toLowerCase()} rounded-full px-3 py-1 text-xs font-bold tracking-[0.13em]`}>
                       {focusEmail.bucket === "URGENT" ? "Urgent" : focusEmail.bucket === "UNCERTAIN" ? "Uncertain" : focusEmail.bucket === "FYI" ? "FYI" : "Noise"}
@@ -958,7 +1187,17 @@ export default function InboxPage() {
                   key={`${activeFilter}-${email.id}`}
                   ref={(element) => { emailCardRefs.current[email.id] = element; }}
                   aria-current={email.id === currentEmailId ? "true" : undefined}
-                  className={`queue-card scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm sm:p-6 ${email.id === currentEmailId ? "is-active" : ""}`}
+                  className={`queue-card scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm sm:p-6 ${email.id === currentEmailId ? "is-active" : ""} ${email.id === flaggedActionId ? "is-flag-action" : ""}`}
+                  onPointerMove={(event) => {
+                    if (event.pointerType !== "mouse") return;
+                    const bounds = event.currentTarget.getBoundingClientRect();
+                    event.currentTarget.style.setProperty("--spotlight-x", `${((event.clientX - bounds.left) / bounds.width) * 100}%`);
+                    event.currentTarget.style.setProperty("--spotlight-y", `${((event.clientY - bounds.top) / bounds.height) * 100}%`);
+                  }}
+                  onPointerLeave={(event) => {
+                    event.currentTarget.style.removeProperty("--spotlight-x");
+                    event.currentTarget.style.removeProperty("--spotlight-y");
+                  }}
                 >
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">

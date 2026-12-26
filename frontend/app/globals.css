@@ -49,6 +49,57 @@ button {
   pointer-events: none;
 }
 
+.ambient-mesh {
+  position: fixed;
+  z-index: -1;
+  inset: -14%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ambient-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 900ms ease;
+}
+
+.ambient-idle {
+  background:
+    radial-gradient(ellipse at 18% 24%, rgb(99 102 241 / 15%), transparent 36%),
+    radial-gradient(ellipse at 80% 34%, rgb(34 211 238 / 8%), transparent 34%),
+    radial-gradient(ellipse at 53% 86%, rgb(16 185 129 / 7%), transparent 38%);
+  opacity: 0.48;
+}
+
+.ambient-listening {
+  background:
+    radial-gradient(ellipse at 18% 24%, rgb(34 211 238 / 17%), transparent 36%),
+    radial-gradient(ellipse at 80% 34%, rgb(52 211 153 / 14%), transparent 34%),
+    radial-gradient(ellipse at 53% 86%, rgb(16 185 129 / 9%), transparent 38%);
+}
+
+.ambient-thinking {
+  background:
+    radial-gradient(ellipse at 18% 24%, rgb(167 139 250 / 17%), transparent 36%),
+    radial-gradient(ellipse at 80% 34%, rgb(251 191 36 / 10%), transparent 34%),
+    radial-gradient(ellipse at 53% 86%, rgb(129 140 248 / 10%), transparent 38%);
+}
+
+.ambient-speaking {
+  background:
+    radial-gradient(ellipse at 18% 24%, rgb(52 211 153 / 17%), transparent 36%),
+    radial-gradient(ellipse at 80% 34%, rgb(240 253 250 / 10%), transparent 34%),
+    radial-gradient(ellipse at 53% 86%, rgb(45 212 191 / 11%), transparent 38%);
+}
+
+.mailbox-shell[data-voice-state="listening"] .ambient-idle,
+.mailbox-shell[data-voice-state="thinking"] .ambient-idle,
+.mailbox-shell[data-voice-state="speaking"] .ambient-idle { opacity: 0; }
+.mailbox-shell[data-voice-state="listening"] .ambient-listening { opacity: 0.72; }
+.mailbox-shell[data-voice-state="thinking"] .ambient-thinking { opacity: 0.64; }
+.mailbox-shell[data-voice-state="speaking"] .ambient-speaking { opacity: 0.7; }
+
 /* Translate the existing Tailwind light-surface utilities into a cohesive dark glass theme. */
 .mailbox-shell [class*="bg-white"],
 .mailbox-shell [class*="bg-[#f"] {
@@ -191,6 +242,10 @@ button {
 }
 
 .voice-orb {
+  --orb-accent: 99 102 241;
+  --orb-accent-alt: 129 140 248;
+  --voice-energy: 0;
+  --voice-scale: 1;
   position: relative;
   z-index: 1;
   display: grid;
@@ -198,35 +253,142 @@ button {
   height: 5.5rem;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid rgb(167 243 208 / 23%);
+  border: 1px solid rgb(var(--orb-accent) / 30%);
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 28%, rgb(110 231 183 / 36%), rgb(16 185 129 / 8%) 54%, rgb(9 9 11 / 45%));
-  box-shadow: 0 0 40px rgb(16 185 129 / 13%), inset 0 0 22px rgb(110 231 183 / 8%);
+  background: radial-gradient(circle at 35% 28%, rgb(var(--orb-accent) / 24%), rgb(var(--orb-accent-alt) / 8%) 54%, rgb(9 9 11 / 45%));
+  box-shadow: 0 0 42px rgb(var(--orb-accent) / 17%), inset 0 0 22px rgb(var(--orb-accent-alt) / 10%);
   animation: orb-breathe 3.8s ease-in-out infinite;
+  isolation: isolate;
+  transition: border-color 500ms ease, background 500ms ease, box-shadow 500ms ease, filter 220ms ease;
 }
 
 .voice-orb::before,
 .voice-orb::after {
   position: absolute;
   inset: -0.45rem;
-  border: 1px solid rgb(110 231 183 / 13%);
+  border: 1px solid rgb(var(--orb-accent) / 20%);
   border-radius: inherit;
   content: "";
   animation: orb-ring 4s ease-out infinite;
+  pointer-events: none;
+  transition: border-color 500ms ease;
 }
 
 .voice-orb::after {
   animation-delay: 2s;
 }
 
-.voice-orb.is-playing {
+.voice-orb[data-state="listening"] {
+  --orb-accent: 34 211 238;
+  --orb-accent-alt: 52 211 153;
+}
+
+.voice-orb[data-state="thinking"] {
+  --orb-accent: 167 139 250;
+  --orb-accent-alt: 251 191 36;
+}
+
+.voice-orb[data-state="speaking"] {
+  --orb-accent: 110 231 183;
+  --orb-accent-alt: 255 255 255;
   box-shadow: 0 0 50px rgb(16 185 129 / 30%), inset 0 0 24px rgb(110 231 183 / 18%);
 }
 
-.voice-orb.is-listening {
-  border-color: rgb(251 113 133 / 60%);
-  background: radial-gradient(circle at 35% 28%, rgb(251 113 133 / 44%), rgb(244 63 94 / 12%) 58%, rgb(9 9 11 / 45%));
-  box-shadow: 0 0 55px rgb(244 63 94 / 34%), inset 0 0 24px rgb(251 113 133 / 17%);
+.voice-orb[data-state="listening"] {
+  border-color: rgb(34 211 238 / 56%);
+  box-shadow: 0 0 45px rgb(34 211 238 / 25%), 0 0 70px rgb(52 211 153 / 12%), inset 0 0 24px rgb(52 211 153 / 17%);
+}
+
+.voice-orb[data-state="thinking"]::before,
+.voice-orb[data-state="thinking"]::after {
+  animation-duration: 2.2s;
+}
+
+.voice-orb[data-state="listening"]::before,
+.voice-orb[data-state="listening"]::after {
+  animation-duration: 1.15s;
+}
+
+.voice-aura-svg {
+  position: absolute;
+  z-index: 0;
+  inset: -7%;
+  width: 114%;
+  height: 114%;
+  overflow: visible;
+  filter: drop-shadow(0 0 7px rgb(var(--orb-accent) / 28%));
+  pointer-events: none;
+  transform: scale(var(--voice-scale));
+  transform-origin: center;
+  transition: filter 550ms ease, transform 85ms linear;
+}
+
+.aura-core-fill {
+  opacity: 0.68;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity 400ms ease, transform 100ms linear;
+}
+
+.voice-orb.is-playing .aura-core-fill {
+  opacity: 0.8;
+  transform: scale(var(--voice-scale));
+}
+
+.aura-orbit {
+  fill: none;
+  stroke: rgb(var(--orb-accent) / 58%);
+  stroke-dasharray: 1.2 3.2;
+  stroke-linecap: round;
+  stroke-width: 0.6;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: aura-spin 18s linear infinite;
+  transition: stroke 500ms ease;
+}
+
+.aura-orbit-two {
+  stroke: rgb(var(--orb-accent-alt) / 44%);
+  stroke-dasharray: 0.8 4.5;
+  animation-direction: reverse;
+  animation-duration: 13s;
+}
+
+.voice-orb.is-playing .aura-orbit {
+  stroke-width: var(--voice-ring-width, 0.6px);
+  opacity: var(--voice-ring-opacity, 0.6);
+}
+
+.aura-current {
+  fill: none;
+  stroke: url(#aura-line);
+  stroke-dasharray: 22 15 8 18;
+  stroke-linecap: round;
+  stroke-width: 0.8;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: aura-current 9s ease-in-out infinite;
+}
+
+.voice-orb[data-state="thinking"] .aura-orbit-one { animation-duration: 7s; }
+.voice-orb[data-state="thinking"] .aura-orbit-two { animation-duration: 5.5s; }
+.voice-orb[data-state="listening"] .aura-orbit { stroke-width: 0.9; }
+.voice-orb[data-state="speaking"] .aura-current { animation-duration: 3.5s; }
+
+.voice-orb-core {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  width: 72%;
+  height: 72%;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 9%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 32%, rgb(255 255 255 / 10%), rgb(9 9 11 / 12%) 72%);
+  box-shadow: inset 0 0 15px rgb(var(--orb-accent) / 15%);
+  transform: scale(var(--voice-scale));
+  transition: box-shadow 450ms ease, transform 100ms linear;
+  will-change: transform;
 }
 
 .orb-bars {
@@ -246,13 +408,28 @@ button {
 }
 
 .voice-orb.is-playing .orb-bars span,
-.voice-orb.is-listening .orb-bars span {
+.voice-orb.is-listening .orb-bars span,
+.voice-orb[data-state="thinking"] .orb-bars span {
   animation: orb-wave 680ms ease-in-out infinite alternate;
 }
 
 .orb-bars span:nth-child(2n) { animation-delay: 120ms !important; }
 .orb-bars span:nth-child(3n) { animation-delay: 240ms !important; }
-.voice-orb.is-listening .orb-bars span { background: #fecdd3; }
+.voice-orb.is-listening .orb-bars span { background: #a5f3fc; }
+.voice-orb[data-state="thinking"] .orb-bars span { background: #ddd6fe; }
+.voice-orb.is-playing .orb-bars span { background: #d1fae5; }
+
+@media (hover: hover) and (pointer: fine) {
+  .voice-orb:hover {
+    filter: brightness(1.14);
+    box-shadow: 0 0 58px rgb(var(--orb-accent) / 26%), inset 0 0 25px rgb(var(--orb-accent-alt) / 14%);
+  }
+
+  .voice-orb:hover::before,
+  .voice-orb:hover::after { animation-duration: 1.6s; }
+
+  .voice-orb:hover .aura-current { animation-duration: 3.2s; }
+}
 
 .mailbox-shell .queue-card {
   position: relative;
@@ -262,6 +439,32 @@ button {
   box-shadow: inset 0 1px rgb(255 255 255 / 4%), 0 14px 42px rgb(0 0 0 / 18%);
   transition: border-color 220ms ease, background 220ms ease, box-shadow 220ms ease, transform 220ms ease;
   animation: card-arrive 480ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.mailbox-shell .queue-card::before {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(260px circle at var(--spotlight-x, 50%) var(--spotlight-y, 0%), rgb(110 231 183 / 13%), transparent 76%);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.mailbox-shell .queue-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.mailbox-shell .queue-card.is-active {
+  animation: card-active-arrive 440ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+
+.mailbox-shell .queue-card.is-flag-action,
+.mailbox-shell .focus-card.is-flag-action {
+  animation: card-flag-tap 460ms cubic-bezier(0.2, 0.9, 0.2, 1) both;
 }
 
 .mailbox-shell .queue-card:hover {
@@ -276,6 +479,11 @@ button {
     radial-gradient(ellipse at 0% 0%, rgb(16 185 129 / 12%), transparent 29rem),
     linear-gradient(145deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 2%)) !important;
   box-shadow: 0 0 0 1px rgb(110 231 183 / 12%), 0 0 48px rgb(16 185 129 / 10%), 0 20px 55px rgb(0 0 0 / 28%);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .mailbox-shell .queue-card { --spotlight-x: 50%; --spotlight-y: 0%; }
+  .mailbox-shell .queue-card:hover::before { opacity: 1; }
 }
 
 .queue-card:nth-child(2) { animation-delay: 45ms; }
@@ -315,6 +523,44 @@ button {
 .copy-button.is-copied { border-color: rgb(110 231 183 / 30%) !important; color: #6ee7b7 !important; }
 
 .live-dot { animation: live-pulse 2s ease-out infinite; }
+
+.sound-toggle {
+  color: #a1a1aa;
+  background: rgb(255 255 255 / 3%);
+  transition: border-color 200ms ease, color 200ms ease, background 200ms ease;
+}
+
+.sound-toggle.is-enabled {
+  border-color: rgb(110 231 183 / 30%) !important;
+  color: #a7f3d0;
+  background: rgb(16 185 129 / 9%);
+}
+
+.orb-live-status {
+  min-height: 2.2rem;
+  text-align: center;
+}
+
+.orb-status-line {
+  color: #a1a1aa;
+  font-size: 0.7rem;
+  font-weight: 550;
+  letter-spacing: 0.015em;
+}
+
+.orb-queue-counter {
+  margin-top: 0.2rem;
+  color: #71717a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.62rem;
+}
+
+.rolling-counter {
+  display: inline-block;
+  min-width: 1ch;
+  color: #d4d4d8;
+  animation: counter-roll 340ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
 
 .player-shell {
   border-top: 1px solid rgb(255 255 255 / 10%) !important;
@@ -373,8 +619,35 @@ button {
   to { transform: scaleY(1.65); }
 }
 
+@keyframes aura-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes aura-current {
+  0%, 100% { transform: rotate(-8deg) scale(0.96); opacity: 0.68; }
+  50% { transform: rotate(8deg) scale(1.04); opacity: 1; }
+}
+
 @keyframes card-arrive {
   from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes card-active-arrive {
+  0% { opacity: 0.62; transform: translate3d(12px, 8px, 0) scale(0.985); }
+  72% { opacity: 1; transform: translate3d(-2px, 0, 0) scale(1.004); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+@keyframes card-flag-tap {
+  0% { transform: scale(1); }
+  38% { transform: scale(1.012) translateY(-2px); }
+  72% { transform: scale(0.997); }
+  100% { transform: scale(1); }
+}
+
+@keyframes counter-roll {
+  from { opacity: 0.25; transform: translateY(0.45em); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -636,7 +909,9 @@ button {
 
 @media (max-width: 640px) {
   .hero-panel { flex-direction: column; align-items: flex-start; }
-  .hero-voice-controls { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
+  .hero-voice-controls { width: 100%; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: center; }
+  .orb-live-status { flex: 1 0 100%; order: 3; }
+  .voice-command-chips { order: 2; }
   .voice-command-chips { max-width: min(75%, 22rem); justify-content: flex-end; }
   .voice-command-chips > span { text-align: right; }
   .queue-tabs { gap: 0.25rem; }
