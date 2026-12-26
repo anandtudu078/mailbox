@@ -99,9 +99,12 @@ async def dictate_email(
     email_id: str,
     lang: str = Query(default="hi-IN", min_length=2),
     text: str | None = Query(default=None, max_length=1000),
+    session_id: str = Query(default="default", min_length=1),
 ) -> Response:
     """Synthesize an email summary and return playable WAV audio."""
-    document = await db.get_emails_collection().find_one({"id": email_id})
+    document = await db.get_emails_collection().find_one(
+        {"id": email_id, "session_id": session_id}
+    )
     if document is None:
         raise HTTPException(status_code=404, detail="Email not found")
     email = EmailRecord.model_validate(document)
@@ -143,6 +146,7 @@ async def dictate_reply(
     audio: UploadFile = File(...),
     language_code: Literal["en-IN", "hi-IN"] = Form(default="hi-IN"),
     mode: Literal["codemix"] = Form(default="codemix"),
+    session_id: str = Form(default="default", min_length=1),
 ) -> dict[str, str]:
     """Clean an uploaded reply recording into punctuated text using Dictate."""
     content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
@@ -233,7 +237,7 @@ async def voice_command(
 
     intent = _parse_intent(transcript)
     session = await get_or_create_session(session_id)
-    records = await list_email_records()
+    records = await list_email_records(session_id)
     cursor_index = min(max(session.cursor_index, 0), len(records))
     current = _current_email(records, cursor_index)
 

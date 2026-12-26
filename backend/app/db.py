@@ -30,7 +30,30 @@ def get_sessions_collection() -> AsyncIOMotorCollection:
 
 
 async def init_indexes() -> None:
-    """Create the unique identifiers and queue ordering index."""
-    await get_emails_collection().create_index("id", unique=True)
-    await get_emails_collection().create_index("queue_rank")
+    """Migrate legacy email ownership and create per-session indexes."""
+    emails = get_emails_collection()
+    # Older installs used a globally unique id; it prevents separate sessions
+    # from storing the same stable demo or provider message identifier.
+    try:
+        await emails.drop_index("id_1")
+    except Exception as exc:
+        if getattr(exc, "code", None) != 27:
+            raise
+
+    await emails.update_many(
+        {"session_id": {"$exists": False}},
+        {"$set": {"session_id": "default"}},
+    )
+    await emails.create_index(
+        [("session_id", 1), ("id", 1)],
+        unique=True,
+        name="session_id_id_unique",
+    )
+    await emails.create_index(
+        [("session_id", 1), ("message_id", 1)],
+        unique=True,
+        partialFilterExpression={"message_id": {"$type": "string"}},
+        name="session_id_message_id_unique",
+    )
+    await emails.create_index([("session_id", 1), ("bucket", 1), ("queue_rank", 1)])
     await get_sessions_collection().create_index("session_id", unique=True)

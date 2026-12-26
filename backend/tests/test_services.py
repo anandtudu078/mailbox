@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend.app import db
+from backend.app.config import load_settings
 from backend.app.models import TriageBucket
 from backend.app.services.sanitizer import sanitize_email_body
 from backend.app.services.sarvam_client import SarvamClient, SarvamConfigurationError
@@ -56,6 +57,16 @@ def test_assign_bucket_uses_confidence_gate_and_thresholds(
 
 def test_bucket_priority_rank() -> None:
     assert [bucket_priority_rank(bucket) for bucket in TriageBucket] == [1, 2, 3, 4]
+
+
+def test_settings_load_resend_key_and_inbound_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RESEND_API_KEY", "  'resend-test-key'  ")
+    monkeypatch.setenv("INBOUND_EMAIL_DOMAIN", "Mail.Example.Test")
+
+    settings = load_settings()
+
+    assert settings.RESEND_API_KEY == "resend-test-key"
+    assert settings.INBOUND_EMAIL_DOMAIN == "mail.example.test"
 
 
 def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
@@ -224,10 +235,16 @@ def test_sarvam_translation_and_dictate_reply_use_expected_models() -> None:
 def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeCollection:
         def __init__(self) -> None:
-            self.indexes: list[tuple[str, bool]] = []
+            self.indexes: list[tuple[object, dict[str, object]]] = []
 
-        async def create_index(self, field: str, unique: bool = False) -> None:
-            self.indexes.append((field, unique))
+        async def drop_index(self, _name: str) -> None:
+            return None
+
+        async def update_many(self, *_args: object) -> None:
+            return None
+
+        async def create_index(self, fields: object, **options: object) -> None:
+            self.indexes.append((fields, options))
 
     emails = FakeCollection()
     sessions = FakeCollection()
@@ -236,5 +253,11 @@ def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.Mon
 
     asyncio.run(db.init_indexes())
 
-    assert emails.indexes == [("id", True), ("queue_rank", False)]
-    assert sessions.indexes == [("session_id", True)]
+    assert [index[0] for index in emails.indexes] == [
+        [("session_id", 1), ("id", 1)],
+        [("session_id", 1), ("message_id", 1)],
+        [("session_id", 1), ("bucket", 1), ("queue_rank", 1)],
+    ]
+    assert emails.indexes[0][1]["unique"] is True
+    assert emails.indexes[1][1]["partialFilterExpression"] == {"message_id": {"$type": "string"}}
+    assert sessions.indexes == [("session_id", {"unique": True})]

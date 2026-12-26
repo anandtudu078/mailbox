@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -37,6 +38,12 @@ class _FakeCollection:
         return True
 
     async def create_index(self, *_: Any, **__: Any) -> None:
+        return None
+
+    async def drop_index(self, _name: str) -> None:
+        return None
+
+    async def update_many(self, *_args: Any) -> None:
         return None
 
     async def find_one(self, query: dict[str, Any]) -> dict[str, Any] | None:
@@ -147,6 +154,12 @@ def test_demo_endpoint_classifies_and_persists_all_fixture_messages(api_client) 
         key=("URGENT", "UNCERTAIN", "FYI", "NOISE").index,
     )
 
+    other_user_response = client.post("/inbox/demo?session_id=other-user")
+    assert other_user_response.status_code == 200
+    assert len(emails.documents) == 24
+    assert len(client.get("/inbox/queue?session_id=default").json()["groups"]["URGENT"]) == 3
+    assert len(client.get("/inbox/queue?session_id=other-user").json()["groups"]["URGENT"]) == 3
+
 
 def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     client, emails, sessions = api_client
@@ -159,7 +172,7 @@ def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     )
 
     response = client.post(
-        "/inbox/ingest",
+        "/inbox/ingest?session_id=route-session",
         content=eml,
         headers={"content-type": "message/rfc822"},
     )
@@ -177,19 +190,210 @@ def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     assert queue_response.json()["cursor"]["current_email_id"] == "route-test@example.test"
     assert queue_response.json()["groups"]["FYI"][0]["id"] == "route-test@example.test"
 
-    dictate_response = client.get("/dictate/route-test@example.test")
+    dictate_response = client.get("/dictate/route-test@example.test?session_id=route-session")
     assert dictate_response.content == b"audio"
     assert dictate_response.headers["content-type"] == "audio/wav"
 
     command_response = client.post(
         "/voice/command",
         files={"audio": ("command.webm", b"webm audio", "audio/webm")},
-        data={"session_id": "playback-session"},
+        data={"session_id": "route-session"},
     )
     assert command_response.status_code == 200
     assert command_response.json()["intent"] == "next"
     assert command_response.json()["cursor_index"] == 1
     assert emails.documents[0]["flagged"] is True
+
+
+def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client) -> None:
+    client, emails, _ = api_client
+    payload = {
+        "to": ["inbox-ab12cd34@mail.example.test"],
+        "from": "sender@example.test",
+        "subject": "Forwarded update",
+        "html": "<html><style>.x{display:none}</style><script>ignore()</script><p>Read this update</p></html>",
+        "message_id": "provider-message-123",
+    }
+
+    first = client.post("/webhooks/inbound", json=payload)
+    duplicate = client.post("/webhooks/inbound", json=payload)
+
+    assert first.status_code == duplicate.status_code == 200
+    assert first.json()["session_id"] == "ab12cd34"
+    assert first.json()["message_id"] == "provider-message-123"
+    assert first.json()["body_clean"] == "Read this update"
+    assert len(emails.documents) == 1
+    assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
+    assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
+
+    other_session_payload = {**payload, "to": ["inbox-8765zzab@mail.example.test"]}
+    other_session = client.post("/webhooks/inbound", json=other_session_payload)
+    assert other_session.status_code == 200
+    assert other_session.json()["session_id"] == "8765zzab"
+    assert len(emails.documents) == 2
+    assert client.get("/dictate/provider-message-123?session_id=otheruser").status_code == 404
+
+
+def test_resend_email_received_fetches_body_and_deduplicates(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    monkeypatch.setattr(inbox.settings, "resend_api_key", "resend-test-key")
+    fetches: list[str] = []
+
+    def fetch_received_email(*, email_id: str) -> dict[str, str]:
+        fetches.append(email_id)
+        return {
+            "text": "",
+            "html": "<html><style>.hide{display:none}</style><p>Fetched body</p></html>",
+            "created_at": "2026-12-26T12:00:00Z",
+        }
+
+    monkeypatch.setattr(
+        inbox,
+        "resend",
+        SimpleNamespace(
+            api_key="",
+            Emails=SimpleNamespace(Receiving=SimpleNamespace(get=fetch_received_email)),
+        ),
+    )
+    event = {
+        "type": "email.received",
+        "data": {
+            "email_id": "resend-email-123",
+            "from": "sender@example.test",
+            "to": ["inbox-resend12@mail.example.test"],
+            "subject": "Resend delivery",
+            "message_id": "provider-message-456",
+        },
+    }
+
+    first = client.post("/webhooks/inbound", json=event)
+    duplicate = client.post("/webhooks/inbound", json=event)
+
+    assert first.status_code == duplicate.status_code == 200
+    assert first.json()["id"] == "resend-email-123"
+    assert first.json()["session_id"] == "resend12"
+    assert first.json()["message_id"] == "provider-message-456"
+    assert first.json()["body_clean"] == "Fetched body"
+    assert first.json()["received_at"] == "2026-12-26T12:00:00Z"
+    assert len(emails.documents) == 1
+    assert fetches == ["resend-email-123"]
+
+
+def test_inbound_webhook_ignores_other_resend_events(api_client) -> None:
+    client, emails, _ = api_client
+
+    response = client.post("/webhooks/inbound", json={"type": "email.bounced", "data": {}})
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ignored"}
+    assert emails.documents == []
+
+
+def test_resend_event_accepts_explicit_top_level_session_id(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    monkeypatch.setattr(inbox.settings, "resend_api_key", "resend-test-key")
+    monkeypatch.setattr(
+        inbox,
+        "resend",
+        SimpleNamespace(
+            api_key="",
+            Emails=SimpleNamespace(
+                Receiving=SimpleNamespace(
+                    get=lambda **_: {"text": "Email for local session", "html": None}
+                )
+            ),
+        ),
+    )
+    event = {
+        "type": "email.received",
+        "session_id": "local-session",
+        "data": {
+            "email_id": "resend-local-123",
+            "from": "sender@example.test",
+            "to": ["test@example.test"],
+            "subject": "Local test",
+        },
+    }
+
+    response = client.post("/webhooks/inbound", json=event)
+
+    assert response.status_code == 200
+    assert response.json()["session_id"] == "local-session"
+
+
+def test_resend_webhook_reports_missing_key_and_fetch_failures(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    monkeypatch.setattr(inbox.settings, "resend_api_key", "")
+    event = {
+        "type": "email.received",
+        "data": {
+            "email_id": "resend-email-123",
+            "from": "sender@example.test",
+            "to": "inbox-resend12@mail.example.test",
+            "subject": "Resend delivery",
+            "message_id": "provider-message-456",
+        },
+    }
+
+    missing_key = client.post("/webhooks/inbound", json=event)
+    assert missing_key.status_code == 503
+
+    monkeypatch.setattr(inbox.settings, "resend_api_key", "resend-test-key")
+    monkeypatch.setattr(
+        inbox,
+        "resend",
+        SimpleNamespace(
+            api_key="",
+            Emails=SimpleNamespace(
+                Receiving=SimpleNamespace(get=lambda **_: (_ for _ in ()).throw(RuntimeError("provider unavailable")))
+            ),
+        ),
+    )
+    failed_fetch = client.post("/webhooks/inbound", json=event)
+    assert failed_fetch.status_code == 502
+
+
+def test_direct_json_ingest_uses_request_session_and_webhook_secret(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    direct = client.post(
+        "/inbox/ingest",
+        json={
+            "from": "direct@example.test",
+            "subject": "Direct email",
+            "text": "A plain text message.",
+            "session_id": "direct-user",
+            "message_id": "direct-message",
+        },
+    )
+    assert direct.status_code == 200
+    assert direct.json()["session_id"] == "direct-user"
+    assert direct.json()["body_clean"] == "A plain text message."
+
+    monkeypatch.setattr(inbox.settings, "inbound_webhook_secret", "test-webhook-secret")
+    unauthorized = client.post(
+        "/webhooks/inbound?session_id=secret-user",
+        json={"from": "s@example.test", "subject": "Secured", "text": "Hi", "message_id": "secure-1"},
+    )
+    assert unauthorized.status_code == 401
+    authorized = client.post(
+        "/webhooks/inbound?session_id=secret-user",
+        json={"from": "s@example.test", "subject": "Secured", "text": "Hi", "message_id": "secure-1"},
+        headers={"x-webhook-secret": "test-webhook-secret"},
+    )
+    assert authorized.status_code == 200
+    assert len(emails.documents) == 2
 
 
 def test_email_translation_translates_summary_and_optional_action_item(
@@ -332,7 +536,7 @@ def test_voice_commands_map_intents_and_update_cursor(
     expected_cursor: int,
 ) -> None:
     client, _, sessions = api_client
-    client.post("/inbox/demo")
+    client.post("/inbox/demo?session_id=intent-session")
     monkeypatch.setattr(
         voice.sarvam_client,
         "transcribe_command_saaras",

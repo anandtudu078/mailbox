@@ -36,9 +36,9 @@ async def get_or_create_session(session_id: str) -> PlaybackSession:
     return PlaybackSession.model_validate(session)
 
 
-async def list_email_records() -> list[EmailRecord]:
-    """Return saved emails in stable triage-priority and queue order."""
-    cursor = db.get_emails_collection().find({})
+async def list_email_records(session_id: str) -> list[EmailRecord]:
+    """Return one session's emails in stable triage-priority and queue order."""
+    cursor = db.get_emails_collection().find({"session_id": session_id})
     documents: list[dict[str, Any]] = await cursor.to_list(length=None)
     records = [EmailRecord.model_validate(document) for document in documents]
     return sorted(
@@ -57,12 +57,13 @@ async def toggle_email_flag(
 ) -> tuple[EmailRecord, PlaybackSession] | None:
     """Toggle an email flag and keep the selected session's flag list aligned."""
     emails = db.get_emails_collection()
-    document = await emails.find_one({"id": email_id})
+    email_filter = {"id": email_id, "session_id": session_id}
+    document = await emails.find_one(email_filter)
     if document is None:
         return None
 
     flagged = not bool(document.get("flagged", False))
-    await emails.update_one({"id": email_id}, {"$set": {"flagged": flagged}})
+    await emails.update_one(email_filter, {"$set": {"flagged": flagged}})
 
     await get_or_create_session(session_id)
     sessions = db.get_sessions_collection()

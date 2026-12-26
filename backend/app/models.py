@@ -18,6 +18,8 @@ class EmailRecord(BaseModel):
     """A cleaned email and its triage result."""
 
     id: str
+    session_id: str = "default"
+    message_id: str | None = None
     sender: str
     subject: str
     body_clean: str

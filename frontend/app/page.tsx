@@ -21,6 +21,7 @@ interface EmailRecord {
 interface QueueResponse {
   groups: Record<Bucket, EmailRecord[]>;
   cursor: { cursor_index: number; current_email_id: string | null };
+  inbound_email_domain?: string;
 }
 
 interface VoiceResponse {
@@ -55,7 +56,8 @@ const TRANSLATION_LANGUAGES = [
 ] as const;
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
-const SESSION_ID = "mailbox-web";
+const SESSION_STORAGE_KEY = "mailbox_session_id";
+const DEFAULT_INBOUND_EMAIL_DOMAIN = "mail.yourdomain.com";
 const EMPTY_COUNTS: Record<Bucket, number> = {
   URGENT: 0,
   UNCERTAIN: 0,
@@ -79,7 +81,22 @@ function audioExtension(mimeType: string): string {
   return "webm";
 }
 
+function getPersistentSessionId(): string {
+  const savedSessionId = window.localStorage.getItem(SESSION_STORAGE_KEY);
+  if (savedSessionId && /^[a-z0-9]{8}$/.test(savedSessionId)) return savedSessionId;
+
+  const randomBytes = new Uint8Array(8);
+  if (window.crypto?.getRandomValues) window.crypto.getRandomValues(randomBytes);
+  else randomBytes.forEach((_, index) => { randomBytes[index] = Math.floor(Math.random() * 256); });
+  const sessionId = Array.from(randomBytes, (byte) => (byte % 36).toString(36)).join("");
+  window.localStorage.setItem(SESSION_STORAGE_KEY, sessionId);
+  return sessionId;
+}
+
 export default function InboxPage() {
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
+  const [addressCopied, setAddressCopied] = useState(false);
   const [emails, setEmails] = useState<EmailRecord[]>([]);
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
@@ -126,15 +143,17 @@ export default function InboxPage() {
   }, []);
 
   const refreshQueue = useCallback(async (showWakeupStatus = false) => {
+    if (!sessionId) return;
     setQueueLoading(true);
     try {
       const loadQueue = async () => {
         const response = await fetch(
-          `${API_BASE}/inbox/queue?session_id=${encodeURIComponent(SESSION_ID)}`,
+          `${API_BASE}/inbox/queue?session_id=${encodeURIComponent(sessionId)}`,
           { cache: "no-store" },
         );
         if (!response.ok) throw new Error(await responseError(response));
         const payload = (await response.json()) as QueueResponse;
+        setInboundEmailDomain(payload.inbound_email_domain || DEFAULT_INBOUND_EMAIL_DOMAIN);
         const grouped = Object.fromEntries(
           BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
         ) as Record<Bucket, EmailRecord[]>;
@@ -150,9 +169,14 @@ export default function InboxPage() {
     } finally {
       setQueueLoading(false);
     }
-  }, [showWakeupStatusOnSlowRequest]);
+  }, [sessionId, showWakeupStatusOnSlowRequest]);
 
   useEffect(() => {
+    setSessionId(getPersistentSessionId());
+  }, []);
+
+  useEffect(() => {
+    if (!sessionId) return;
     void refreshQueue(true).catch((loadError: unknown) => {
       setError(loadError instanceof Error ? loadError.message : "Could not connect to the mailbox API.");
     });
@@ -166,14 +190,29 @@ export default function InboxPage() {
       }
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     };
-  }, [refreshQueue]);
+  }, [refreshQueue, sessionId]);
+
+  async function copyForwardingAddress() {
+    if (!sessionId) return;
+    try {
+      await navigator.clipboard.writeText(`inbox-${sessionId}@${inboundEmailDomain}`);
+      setAddressCopied(true);
+      window.setTimeout(() => setAddressCopied(false), 1800);
+    } catch {
+      setError("Could not copy the forwarding address. Please copy it manually.");
+    }
+  }
 
   async function loadDemoInbox() {
+    if (!sessionId) return;
     setDemoLoading(true);
     setError("");
     try {
       await showWakeupStatusOnSlowRequest(async () => {
-        const response = await fetch(`${API_BASE}/inbox/demo`, { method: "POST" });
+        const response = await fetch(
+          `${API_BASE}/inbox/demo?session_id=${encodeURIComponent(sessionId)}`,
+          { method: "POST" },
+        );
         if (!response.ok) throw new Error(await responseError(response));
       });
       await refreshQueue();
@@ -185,15 +224,19 @@ export default function InboxPage() {
   }
 
   async function translateEmail(email: EmailRecord) {
+    if (!sessionId) return;
     const targetLanguage = targetLanguages[email.id] ?? "hi-IN";
     setTranslatingIds((current) => ({ ...current, [email.id]: true }));
     setError("");
     try {
-      const response = await fetch(`${API_BASE}/inbox/${encodeURIComponent(email.id)}/translate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target_language_code: targetLanguage }),
-      });
+      const response = await fetch(
+        `${API_BASE}/inbox/${encodeURIComponent(email.id)}/translate?session_id=${encodeURIComponent(sessionId)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_language_code: targetLanguage }),
+        },
+      );
       if (!response.ok) throw new Error(await responseError(response));
       const result = (await response.json()) as TranslationResult;
       setTranslations((current) => ({ ...current, [email.id]: result }));
@@ -205,6 +248,7 @@ export default function InboxPage() {
   }
 
   async function playEmail(email: EmailRecord) {
+    if (!sessionId) return;
     setError("");
     audioRef.current?.pause();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
@@ -219,7 +263,11 @@ export default function InboxPage() {
       ].filter(Boolean).join(" ");
       const language = translation?.target_language_code ?? "hi-IN";
       const speechLanguage = language === "or-IN" ? "od-IN" : language;
-      const query = new URLSearchParams({ lang: speechLanguage, text: spokenText });
+      const query = new URLSearchParams({
+        lang: speechLanguage,
+        text: spokenText,
+        session_id: sessionId,
+      });
       const response = await fetch(
         `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
       );
@@ -239,6 +287,7 @@ export default function InboxPage() {
   }
 
   async function uploadDictateReply(email: EmailRecord, recording: Blob | File) {
+    if (!sessionId) return;
     setDictatingIds((current) => ({ ...current, [email.id]: true }));
     setError("");
     try {
@@ -251,6 +300,7 @@ export default function InboxPage() {
       form.append("audio", file);
       form.append("language_code", replyLanguages[email.id] ?? "hi-IN");
       form.append("mode", "codemix");
+      form.append("session_id", sessionId);
       const response = await fetch(`${API_BASE}/voice/dictate`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await responseError(response));
       const result = (await response.json()) as DictateResponse;
@@ -304,6 +354,7 @@ export default function InboxPage() {
   }
 
   async function uploadVoiceCommand(blob: Blob) {
+    if (!sessionId) return;
     setVoiceBusy(true);
     setError("");
     try {
@@ -313,7 +364,7 @@ export default function InboxPage() {
       });
       const form = new FormData();
       form.append("audio", audioFile);
-      form.append("session_id", SESSION_ID);
+      form.append("session_id", sessionId);
       const response = await fetch(`${API_BASE}/voice/command`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await responseError(response));
       setVoiceResult((await response.json()) as VoiceResponse);
@@ -382,19 +433,11 @@ export default function InboxPage() {
           <div className="flex flex-wrap gap-3">
             <button
               className="rounded-xl border border-[#dce4dc] bg-white px-4 py-3 text-sm font-semibold text-[#33423a] transition hover:border-[#9db6a6] disabled:cursor-wait disabled:opacity-60"
-              disabled={queueLoading}
+              disabled={queueLoading || !sessionId}
               onClick={() => void refreshQueue().catch((refreshError: unknown) => setError(String(refreshError)))}
               type="button"
             >
               {queueLoading ? "Refreshing…" : "Refresh inbox"}
-            </button>
-            <button
-              className="rounded-xl bg-[#176f50] px-5 py-3 text-sm font-semibold text-white shadow-md shadow-emerald-900/15 transition hover:bg-[#10593f] disabled:cursor-wait disabled:opacity-60"
-              disabled={demoLoading}
-              onClick={() => void loadDemoInbox()}
-              type="button"
-            >
-              {demoLoading ? "Loading demo…" : "Load Demo Inbox"}
             </button>
           </div>
         </header>
@@ -404,6 +447,36 @@ export default function InboxPage() {
             Waking up server… (first load on Render free tier takes ~30–45s)
           </div>
         )}
+
+        <section className="mb-8 grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto]" aria-label="Private forwarding address">
+          <div className="flex flex-col gap-4 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#718078]">Your Private Forwarding Address</p>
+              <p className="mt-2 break-all font-mono text-lg font-semibold text-[#243b30]">
+                {sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your private address…"}
+              </p>
+              <p className="mt-2 max-w-3xl text-sm leading-6 text-[#718078]">
+                Forward any email here — or add it in Gmail Settings → Forwarding and POP/IMAP — and it appears in your queue in seconds.
+              </p>
+            </div>
+            <button
+              className="shrink-0 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-wait disabled:opacity-60"
+              disabled={!sessionId}
+              onClick={() => void copyForwardingAddress()}
+              type="button"
+            >
+              {addressCopied ? "Copied!" : "Copy"}
+            </button>
+          </div>
+          <button
+            className="rounded-xl bg-[#176f50] px-6 py-4 text-sm font-semibold text-white shadow-md shadow-emerald-900/15 transition hover:bg-[#10593f] disabled:cursor-wait disabled:opacity-60 sm:min-w-48"
+            disabled={demoLoading || !sessionId}
+            onClick={() => void loadDemoInbox()}
+            type="button"
+          >
+            {demoLoading ? "Loading demo…" : "Load Demo Inbox"}
+          </button>
+        </section>
 
         <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Inbox counts">
           {BUCKETS.map((bucket) => (

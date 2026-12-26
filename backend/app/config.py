@@ -25,16 +25,24 @@ class Settings(BaseModel):
     """Typed configuration for backend integrations and triage thresholds."""
 
     sarvam_api_key: str = ""
+    resend_api_key: str = ""
     mongo_uri: str = ""
     mongo_db_name: str = "mailbox"
     prism_urgent_threshold: float = 0.65
     prism_noise_threshold: float = 0.70
     prism_min_confidence: float = 0.55
+    inbound_email_domain: str = "mail.yourdomain.com"
+    inbound_webhook_secret: str = ""
 
     @property
     def SARVAM_API_KEY(self) -> str:
         """Expose the environment-style name used by service integrations."""
         return self.sarvam_api_key
+
+    @property
+    def RESEND_API_KEY(self) -> str:
+        """Return the optional Resend API key used to retrieve inbound content."""
+        return self.resend_api_key
 
     @property
     def MONGO_URI(self) -> str:
@@ -61,6 +69,16 @@ class Settings(BaseModel):
         """Return the minimum confidence required for automatic triage."""
         return self.prism_min_confidence
 
+    @property
+    def INBOUND_EMAIL_DOMAIN(self) -> str:
+        """Return the domain used for per-session inbound forwarding addresses."""
+        return self.inbound_email_domain
+
+    @property
+    def INBOUND_WEBHOOK_SECRET(self) -> str:
+        """Return the optional shared secret used to authenticate inbound webhooks."""
+        return self.inbound_webhook_secret
+
 
 def load_settings() -> Settings:
     """Build settings from environment variables, falling back to defaults."""
@@ -74,11 +92,14 @@ def load_settings() -> Settings:
 
     return Settings(
         sarvam_api_key=api_key,
+        resend_api_key=normalize_api_key(os.getenv("RESEND_API_KEY")),
         mongo_uri=os.getenv("MONGO_URI", ""),
         mongo_db_name=os.getenv("MONGO_DB_NAME", "mailbox"),
         prism_urgent_threshold=os.getenv("PRISM_URGENT_THRESHOLD", "0.65"),
         prism_noise_threshold=os.getenv("PRISM_NOISE_THRESHOLD", "0.70"),
         prism_min_confidence=os.getenv("PRISM_MIN_CONFIDENCE", "0.55"),
+        inbound_email_domain=os.getenv("INBOUND_EMAIL_DOMAIN", "mail.yourdomain.com").strip().lower(),
+        inbound_webhook_secret=os.getenv("INBOUND_WEBHOOK_SECRET", "").strip(),
     )
 
 

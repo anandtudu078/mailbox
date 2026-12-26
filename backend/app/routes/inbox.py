@@ -1,7 +1,9 @@
 """Inbox ingestion, queue, and flagging endpoints."""
 
+import hmac
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from email import policy
@@ -11,9 +13,11 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Literal
 
+import resend
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pymongo.errors import DuplicateKeyError
 
 from .. import db
 from ..config import settings
@@ -35,15 +39,22 @@ _DEMO_EMAILS_PATH = Path(__file__).resolve().parents[2] / "data" / "demo_emails.
 
 
 class EmailIngestRequest(BaseModel):
-    """Optional JSON shape accepted by the raw-email ingestion endpoint."""
+    """Normalized email fields accepted by direct and inbound ingestion."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     id: str | None = None
+    message_id: str | None = None
+    email_id: str | None = None
+    session_id: str | None = None
+    to: str | list[str] | None = None
+    from_address: str | None = Field(default=None, alias="from")
     sender: str = "Unknown sender"
     subject: str = "No subject"
     body: str | None = None
     body_clean: str | None = None
+    text: str | None = None
+    html: str | None = None
     received_at: str | None = None
 
 
@@ -68,6 +79,8 @@ class EmailTranslationRequest(BaseModel):
 async def _classify_and_summarize(
     *,
     email_id: str,
+    session_id: str,
+    message_id: str | None = None,
     sender: str,
     subject: str,
     raw_body: str,
@@ -96,6 +109,8 @@ async def _classify_and_summarize(
     )
     return EmailRecord(
         id=email_id,
+        session_id=session_id,
+        message_id=message_id,
         sender=sender,
         subject=subject,
         body_clean=body_clean,
@@ -110,10 +125,13 @@ async def _classify_and_summarize(
 
 
 async def _store_email(record: EmailRecord) -> None:
-    """Upsert an email record by its stable public identifier."""
+    """Upsert an email using its session-scoped stable identifier."""
+    document = record.model_dump(mode="json")
+    if record.message_id is None:
+        document.pop("message_id", None)
     await db.get_emails_collection().replace_one(
-        {"id": record.id},
-        record.model_dump(mode="json"),
+        {"session_id": record.session_id, "id": record.id},
+        document,
         upsert=True,
     )
 
@@ -165,6 +183,7 @@ def _parse_eml(raw_bytes: bytes) -> dict[str, str | None]:
     message_id = _header_text(message.get("Message-ID")).strip().strip("<>")
     return {
         "id": message_id or None,
+        "message_id": message_id or None,
         "sender": _header_text(message.get("From")) or "Unknown sender",
         "subject": _header_text(message.get("Subject")) or "No subject",
         "body": _email_body(message),
@@ -176,7 +195,7 @@ async def _extract_ingest_data(
     request: Request,
     sender_override: str | None,
     subject_override: str | None,
-) -> dict[str, str | None]:
+) -> dict[str, Any]:
     """Accept JSON, a raw body, or an RFC 5322 `.eml` request body."""
     raw_bytes = await request.body()
     if not raw_bytes:
@@ -188,12 +207,18 @@ async def _extract_ingest_data(
             payload = EmailIngestRequest.model_validate(json.loads(raw_bytes))
         except (json.JSONDecodeError, UnicodeDecodeError, ValidationError) as exc:
             raise HTTPException(status_code=422, detail="Invalid email JSON payload") from exc
-        body = payload.body if payload.body is not None else payload.body_clean
+        body = next(
+            (value for value in (payload.body, payload.body_clean, payload.text, payload.html) if value),
+            None,
+        )
         if body is None:
-            raise HTTPException(status_code=422, detail="JSON email payload requires body or body_clean")
+            raise HTTPException(status_code=422, detail="JSON email payload requires text, body, or html")
         return {
-            "id": payload.id,
-            "sender": sender_override or payload.sender,
+            "id": payload.id or payload.message_id or payload.email_id,
+            "message_id": payload.message_id or payload.email_id,
+            "session_id": payload.session_id,
+            "to": payload.to,
+            "sender": sender_override or payload.from_address or payload.sender,
             "subject": subject_override or payload.subject,
             "body": body,
             "received_at": payload.received_at,
@@ -211,10 +236,12 @@ async def _extract_ingest_data(
     if content_type == "message/rfc822" or has_email_headers:
         parsed["sender"] = sender_override or parsed["sender"]
         parsed["subject"] = subject_override or parsed["subject"]
+        parsed["message_id"] = parsed["id"]
         return parsed
 
     return {
         "id": None,
+        "message_id": None,
         "sender": sender_override or "Unknown sender",
         "subject": subject_override or "No subject",
         "body": raw_bytes.decode("utf-8", errors="replace"),
@@ -222,8 +249,101 @@ async def _extract_ingest_data(
     }
 
 
+async def _ingest_email_data(email_data: dict[str, Any], session_id: str) -> EmailRecord:
+    """Sanitize, triage, summarize, and store one email for its owner."""
+    message_id = str(email_data.get("message_id") or "").strip() or None
+    collection = db.get_emails_collection()
+    if message_id:
+        existing = await collection.find_one(
+            {"session_id": session_id, "message_id": message_id}
+        )
+        if existing is not None:
+            return EmailRecord.model_validate(existing)
+
+    email_id = str(email_data.get("id") or message_id or uuid.uuid4())
+    bucket_guess = await _classify_and_summarize(
+        email_id=email_id,
+        session_id=session_id,
+        message_id=message_id,
+        sender=str(email_data.get("sender") or "Unknown sender"),
+        subject=str(email_data.get("subject") or "No subject"),
+        raw_body=str(email_data.get("body") or ""),
+        received_at=str(email_data.get("received_at") or datetime.now(timezone.utc).isoformat()),
+    )
+    queue_rank = await collection.count_documents(
+        {
+            "session_id": session_id,
+            "bucket": bucket_guess.bucket.value,
+            "id": {"$ne": bucket_guess.id},
+        }
+    ) + 1
+    record = bucket_guess.model_copy(update={"queue_rank": queue_rank})
+    try:
+        await _store_email(record)
+    except DuplicateKeyError:
+        duplicate_filter = (
+            {"session_id": session_id, "message_id": message_id}
+            if message_id
+            else {"session_id": session_id, "id": email_id}
+        )
+        existing = await collection.find_one(duplicate_filter)
+        if existing is None:
+            raise
+        return EmailRecord.model_validate(existing)
+    return record
+
+
+def _session_from_recipient(to_value: str | list[str] | None) -> str | None:
+    """Extract the short session slug from an inbox forwarding address."""
+    recipients = [to_value] if isinstance(to_value, str) else to_value or []
+    for recipient in recipients:
+        match = re.search(r"inbox-([a-z0-9][a-z0-9-]{0,63})@", recipient, re.IGNORECASE)
+        if match:
+            return match.group(1).lower()
+    return None
+
+
+def _verify_inbound_webhook(request: Request) -> None:
+    """Check the optional configured shared secret without logging it."""
+    expected = settings.INBOUND_WEBHOOK_SECRET
+    if not expected:
+        return
+    supplied = (
+        request.headers.get("x-webhook-secret")
+        or request.headers.get("x-inbound-webhook-secret")
+        or ""
+    )
+    authorization = request.headers.get("authorization", "")
+    if not supplied and authorization.casefold().startswith("bearer "):
+        supplied = authorization[7:].strip()
+    if not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=401, detail="Invalid inbound webhook credentials")
+
+
+def _fetch_resend_email(email_id: str) -> Any:
+    """Fetch full received-email content through the Resend Python SDK."""
+    resend.api_key = settings.RESEND_API_KEY
+    response = resend.Emails.Receiving.get(email_id=email_id)
+    if isinstance(response, dict):
+        response = response.get("data", response)
+    else:
+        response = getattr(response, "data", response)
+    if response is None:
+        raise ValueError("Resend returned no received email")
+    return response
+
+
+def _received_email_field(email: Any, field: str) -> Any:
+    """Read an SDK response field whether it is a mapping or typed object."""
+    if isinstance(email, dict):
+        return email.get(field)
+    return getattr(email, field, None)
+
+
 @router.post("/inbox/demo")
-async def load_demo_inbox() -> dict[str, Any]:
+async def load_demo_inbox(
+    session_id: str = Query(default="default", min_length=1),
+) -> dict[str, Any]:
     """Classify, summarize, and persist the bundled demo messages."""
     try:
         raw_emails = json.loads(_DEMO_EMAILS_PATH.read_text(encoding="utf-8"))
@@ -239,6 +359,7 @@ async def load_demo_inbox() -> dict[str, Any]:
             continue
         record = await _classify_and_summarize(
             email_id=str(item.get("id") or uuid.uuid4()),
+            session_id=session_id,
             sender=str(item.get("sender") or "Unknown sender"),
             subject=str(item.get("subject") or "No subject"),
             raw_body=str(item.get("body_clean") or item.get("body") or ""),
@@ -266,35 +387,117 @@ async def ingest_email(
     request: Request,
     sender: str | None = Query(default=None),
     subject: str | None = Query(default=None),
+    session_id: str | None = Query(default=None, min_length=1),
 ) -> EmailRecord:
     """Ingest JSON email data, plain text, or raw `.eml` content."""
     email_data = await _extract_ingest_data(request, sender, subject)
-    email_id = str(email_data.get("id") or uuid.uuid4())
-    received_at = str(email_data.get("received_at") or datetime.now(timezone.utc).isoformat())
-    bucket_guess = await _classify_and_summarize(
-        email_id=email_id,
-        sender=str(email_data.get("sender") or "Unknown sender"),
-        subject=str(email_data.get("subject") or "No subject"),
-        raw_body=str(email_data.get("body") or ""),
-        received_at=received_at,
+    return await _ingest_email_data(
+        email_data,
+        session_id or str(email_data.get("session_id") or "default"),
     )
-    collection = db.get_emails_collection()
-    queue_rank = await collection.count_documents(
-        {"bucket": bucket_guess.bucket.value, "id": {"$ne": bucket_guess.id}}
-    ) + 1
-    record = bucket_guess.model_copy(update={"queue_rank": queue_rank})
-    await _store_email(record)
-    return record
+
+
+@router.post("/webhooks/inbound")
+async def inbound_email_webhook(
+    request: Request,
+    session_id: str | None = Query(default=None, min_length=1),
+) -> Any:
+    """Accept Resend receipt events and normalized local inbound payloads."""
+    _verify_inbound_webhook(request)
+    try:
+        payload_data = await request.json()
+        if not isinstance(payload_data, dict):
+            raise ValueError("Webhook payload must be a JSON object")
+        top_level_session_id = payload_data.get("session_id")
+        event_type = payload_data.get("type")
+        if event_type is not None and event_type != "email.received":
+            return {"status": "ignored"}
+        if event_type == "email.received":
+            event_data = payload_data.get("data")
+            if not isinstance(event_data, dict):
+                raise ValueError("Resend email.received event requires data")
+            payload = EmailIngestRequest.model_validate(event_data)
+        else:
+            normalized_data = payload_data.get("data")
+            if isinstance(normalized_data, dict):
+                payload_data = normalized_data
+            payload = EmailIngestRequest.model_validate(payload_data)
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid inbound email JSON payload") from exc
+
+    recipient_session = _session_from_recipient(payload.to)
+    resolved_session = (
+        recipient_session
+        or payload.session_id
+        or (top_level_session_id if isinstance(top_level_session_id, str) else None)
+        or session_id
+    )
+    if not isinstance(resolved_session, str) or not re.fullmatch(
+        r"[a-z0-9][a-z0-9-]{0,63}", resolved_session, re.IGNORECASE
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Provide a forwarding recipient or a valid session_id",
+        )
+    resolved_session = resolved_session.lower()
+    if event_type == "email.received":
+        resend_email_id = (payload.email_id or "").strip()
+        if not resend_email_id:
+            raise HTTPException(status_code=422, detail="Resend event is missing email_id")
+        message_id = payload.message_id or resend_email_id
+        existing = await db.get_emails_collection().find_one(
+            {"session_id": resolved_session, "message_id": message_id}
+        )
+        if existing is not None:
+            return EmailRecord.model_validate(existing)
+        if not settings.RESEND_API_KEY:
+            raise HTTPException(status_code=503, detail="RESEND_API_KEY is not configured")
+        try:
+            received_email = await run_in_threadpool(_fetch_resend_email, resend_email_id)
+        except Exception as exc:
+            logger.warning("Resend received-email fetch failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Could not fetch received email from Resend") from exc
+        text_body = _received_email_field(received_email, "text")
+        html_body = _received_email_field(received_email, "html")
+        text_body = text_body if isinstance(text_body, str) and text_body.strip() else None
+        html_body = html_body if isinstance(html_body, str) and html_body.strip() else None
+        body = text_body or html_body
+        if body is None:
+            raise HTTPException(status_code=502, detail="Resend returned no email body")
+        received_at = _received_email_field(received_email, "created_at")
+    else:
+        body = next(
+            (value for value in (payload.text, payload.body, payload.body_clean, payload.html) if value),
+            None,
+        )
+        received_at = payload.received_at
+    if body is None:
+        raise HTTPException(status_code=422, detail="Inbound email requires text, body, or html")
+
+    return await _ingest_email_data(
+        {
+            "id": payload.email_id or payload.message_id or payload.id,
+            "message_id": payload.message_id or payload.email_id,
+            "sender": payload.from_address or payload.sender,
+            "subject": payload.subject,
+            "body": body,
+            "received_at": received_at,
+        },
+        resolved_session,
+    )
 
 
 @router.post("/inbox/{email_id}/translate")
 async def translate_email_summary(
     email_id: str,
     payload: EmailTranslationRequest,
+    session_id: str = Query(default="default", min_length=1),
 ) -> dict[str, str | None]:
     """Translate an email's summary and optional action item with Mayura."""
     try:
-        document = await db.get_emails_collection().find_one({"id": email_id})
+        document = await db.get_emails_collection().find_one(
+            {"id": email_id, "session_id": session_id}
+        )
     except Exception as exc:
         logger.warning("Could not load email for translation (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
@@ -344,7 +547,7 @@ async def get_inbox_queue(
 ) -> dict[str, Any]:
     """Return emails grouped by triage bucket and this session's cursor state."""
     session: PlaybackSession = await get_or_create_session(session_id)
-    records = await list_email_records()
+    records = await list_email_records(session_id)
     groups = {bucket.value: [] for bucket in TriageBucket}
     for record in records:
         groups[record.bucket.value].append(record)
@@ -355,6 +558,7 @@ async def get_inbox_queue(
     return {
         "groups": groups,
         "session": session,
+        "inbound_email_domain": settings.INBOUND_EMAIL_DOMAIN,
         "cursor": {
             "cursor_index": session.cursor_index,
             "current_email_id": current_email_id,
