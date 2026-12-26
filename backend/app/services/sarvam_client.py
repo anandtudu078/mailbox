@@ -91,6 +91,33 @@ _SUMMARY_LANGUAGE_ALIASES = {
     "hindi": "hi-in",
     "or-in": "od-in",
 }
+_SUMMARY_LANGUAGE_CODES = {
+    "en-in": "en-IN",
+    "hi-in": "hi-IN",
+    "hinglish": "hi-IN",
+    "bn-in": "bn-IN",
+    "ta-in": "ta-IN",
+    "te-in": "te-IN",
+    "mr-in": "mr-IN",
+    "gu-in": "gu-IN",
+    "kn-in": "kn-IN",
+    "ml-in": "ml-IN",
+    "pa-in": "pa-IN",
+    "od-in": "od-IN",
+}
+_LOCALIZED_SUMMARY_FALLBACKS = {
+    "hi-in": "एक नया ईमेल आया है। समय मिले तो इसे देख लें।",
+    "hinglish": "Ek naya email aaya hai. Time mile toh ek baar dekh lena.",
+    "bn-in": "একটি নতুন ইমেল এসেছে। সময় হলে একবার দেখে নেবেন।",
+    "ta-in": "ஒரு புதிய மின்னஞ்சல் வந்துள்ளது. நேரம் கிடைக்கும்போது பார்த்துக்கொள்ளுங்கள்.",
+    "te-in": "ఒక కొత్త ఇమెయిల్ వచ్చింది. సమయం దొరికినప్పుడు ఒకసారి చూడండి.",
+    "mr-in": "एक नवीन ईमेल आला आहे. वेळ मिळाल्यावर एकदा पाहा.",
+    "gu-in": "એક નવો ઇમેઇલ આવ્યો છે. સમય મળે ત્યારે એક વાર જોઈ લેજો.",
+    "kn-in": "ಒಂದು ಹೊಸ ಇಮೇಲ್ ಬಂದಿದೆ. ಸಮಯ ಸಿಕ್ಕಾಗ ಒಮ್ಮೆ ನೋಡಿ.",
+    "ml-in": "ഒരു പുതിയ ഇമെയിൽ വന്നിട്ടുണ്ട്. സമയം കിട്ടുമ്പോൾ ഒന്ന് നോക്കൂ.",
+    "pa-in": "ਇੱਕ ਨਵੀਂ ਈਮੇਲ ਆਈ ਹੈ। ਸਮਾਂ ਮਿਲੇ ਤਾਂ ਇੱਕ ਵਾਰ ਦੇਖ ਲਓ।",
+    "od-in": "ଏକ ନୂଆ ଇମେଲ୍ ଆସିଛି। ସମୟ ମିଳିଲେ ଥରେ ଦେଖନ୍ତୁ।",
+}
 _BULBUL_PROFILES = {
     language: ("bulbul:v4-flash", language, "shubh_enhi_ads")
     for language in (
@@ -196,9 +223,8 @@ class SarvamClient:
     ) -> dict[str, str | None]:
         """Return a warm, concise spoken summary and explicit action/deadline details.
 
-        English can use a short sender-and-subject fallback when unavailable. A
-        non-English request fails explicitly rather than caching English speech
-        under the requested locale.
+        Empty localized responses are retried and then use a translated or
+        locale-native fallback rather than caching English speech under that locale.
         """
         language_key, messages = _summary_messages(
             sender, subject, body_clean, language, priority
@@ -211,34 +237,57 @@ class SarvamClient:
             return _summary_fallback(sender, subject)
 
         try:
-            response = self._client.chat.completions(
-                model="sarvam-105b",
-                messages=messages,
-                temperature=0.35,
-                max_tokens=180,
-            )
-            content = _completion_content(response)
-            parsed = _parse_summary(content)
-            if parsed is not None:
-                if parsed["summary"]:
+            for attempt in range(1, 3):
+                response = self._client.chat.completions(
+                    model="sarvam-105b",
+                    messages=messages,
+                    temperature=0.35,
+                    max_tokens=512,
+                )
+                parsed = _parse_summary(_completion_content(response))
+                if parsed is not None and parsed["summary"]:
                     return _summary_result(
                         parsed["summary"],
                         parsed["action_item"],
                         parsed["deadline"],
                     )
-                if language_key != "en-in":
-                    raise SarvamAPIError("Sarvam returned no localized spoken summary")
-                return _summary_fallback(sender, subject)
+                _log_empty_summary_response(response, response, attempt)
         except SarvamServiceError:
             raise
         except Exception as exc:
             _log_api_failure("Sarvam email summarization", exc)
             if language_key != "en-in":
                 raise SarvamAPIError("Sarvam localized email summarization failed") from exc
+            return _summary_fallback(sender, subject)
 
         if language_key != "en-in":
-            raise SarvamAPIError("Sarvam returned no localized spoken summary")
+            return self._localized_summary_fallback_sync(sender, subject, language_key)
+        return _summary_fallback(sender, subject)
 
+    def _localized_summary_fallback_sync(
+        self,
+        sender: str,
+        subject: str,
+        language_key: str,
+    ) -> dict[str, str | None]:
+        """Translate a short safe heads-up, then use a native-script fallback."""
+        fallback = fallback_spoken_summary(sender, subject)
+        target_language = _SUMMARY_LANGUAGE_CODES.get(language_key)
+        if target_language is not None:
+            try:
+                translated = self.translate_text(fallback, target_language)
+                if translated.strip():
+                    return _summary_result(translated, None, None)
+            except Exception:
+                logger.exception(
+                    "Sarvam Mayura fallback translation failed language=%s; "
+                    "using locale-native summary fallback",
+                    language_key,
+                )
+
+        localized = _LOCALIZED_SUMMARY_FALLBACKS.get(language_key)
+        if localized:
+            return _summary_result(localized, None, None)
         return _summary_fallback(sender, subject)
 
     async def summarize_email_105b_async(
@@ -250,7 +299,7 @@ class SarvamClient:
         priority: str,
         http_client: httpx.AsyncClient,
     ) -> dict[str, str | None]:
-        """Summarize through the application's shared async HTTP connection pool."""
+        """Summarize through the shared pool, retrying empty localized responses."""
         language_key, messages = _summary_messages(
             sender, subject, body_clean, language, priority
         )
@@ -262,25 +311,25 @@ class SarvamClient:
             return _summary_fallback(sender, subject)
 
         try:
-            response = await http_client.post(
-                f"{_SARVAM_API_BASE_URL}/v1/chat/completions",
-                headers={"api-subscription-key": self.api_key},
-                json={
-                    "model": "sarvam-105b",
-                    "messages": messages,
-                    "temperature": 0.35,
-                    "max_tokens": 180,
-                },
-            )
-            response.raise_for_status()
-            parsed = _parse_summary(_completion_content(response.json()))
-            if parsed is not None and parsed["summary"]:
-                return _summary_result(
-                    parsed["summary"], parsed["action_item"], parsed["deadline"]
+            for attempt in range(1, 3):
+                response = await http_client.post(
+                    f"{_SARVAM_API_BASE_URL}/v1/chat/completions",
+                    headers={"api-subscription-key": self.api_key},
+                    json={
+                        "model": "sarvam-105b",
+                        "messages": messages,
+                        "temperature": 0.35,
+                        "max_tokens": 512,
+                    },
                 )
-            if language_key != "en-in":
-                raise SarvamAPIError("Sarvam returned no localized spoken summary")
-            return _summary_fallback(sender, subject)
+                response.raise_for_status()
+                response_payload = response.json()
+                parsed = _parse_summary(_completion_content(response_payload))
+                if parsed is not None and parsed["summary"]:
+                    return _summary_result(
+                        parsed["summary"], parsed["action_item"], parsed["deadline"]
+                    )
+                _log_empty_summary_response(response, response_payload, attempt)
         except SarvamServiceError:
             raise
         except Exception as exc:
@@ -288,6 +337,41 @@ class SarvamClient:
             if language_key != "en-in":
                 raise SarvamAPIError("Sarvam localized email summarization failed") from exc
             return _summary_fallback(sender, subject)
+
+        if language_key != "en-in":
+            return await self._localized_summary_fallback(
+                sender, subject, language_key, http_client
+            )
+        return _summary_fallback(sender, subject)
+
+    async def _localized_summary_fallback(
+        self,
+        sender: str,
+        subject: str,
+        language_key: str,
+        http_client: httpx.AsyncClient,
+    ) -> dict[str, str | None]:
+        """Translate a short safe heads-up, then use a native-script fallback."""
+        fallback = fallback_spoken_summary(sender, subject)
+        target_language = _SUMMARY_LANGUAGE_CODES.get(language_key)
+        if target_language is not None:
+            try:
+                translated = await self.translate_text_async(
+                    fallback, target_language, http_client
+                )
+                if translated.strip():
+                    return _summary_result(translated, None, None)
+            except Exception:
+                logger.exception(
+                    "Sarvam Mayura fallback translation failed language=%s; "
+                    "using locale-native summary fallback",
+                    language_key,
+                )
+
+        localized = _LOCALIZED_SUMMARY_FALLBACKS.get(language_key)
+        if localized:
+            return _summary_result(localized, None, None)
+        return _summary_fallback(sender, subject)
 
     async def translate_text_async(
         self,
@@ -659,10 +743,60 @@ def _bounded_float(value: Any) -> float:
 
 
 def _completion_content(response: Any) -> str:
-    """Extract text from the SDK's chat completion response model."""
-    choices = _field(response, "choices")
-    message = _field(choices[0], "message")
-    return str(_field(message, "content") or "")
+    """Extract visible assistant text from common chat-completion response shapes."""
+    choices = _optional_field(response, "choices")
+    if choices:
+        choice = choices[0]
+        message = _optional_field(choice, "message")
+        content = _optional_field(message, "content")
+        if content is None:
+            content = _optional_field(message, "text")
+        if content is None:
+            content = _optional_field(choice, "text")
+        text = _text_content(content)
+        if text:
+            return text
+    return _text_content(_optional_field(response, "output_text"))
+
+
+def _optional_field(value: Any, name: str) -> Any:
+    """Read an optional response field from either a mapping or SDK model."""
+    if isinstance(value, Mapping):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _text_content(value: Any) -> str:
+    """Normalize string or content-part text without using hidden reasoning fields."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        text = value.get("text")
+        return text if isinstance(text, str) else ""
+    if isinstance(value, list):
+        return "".join(
+            part_text
+            for part in value
+            if (part_text := _text_content(part))
+        )
+    return ""
+
+
+def _log_empty_summary_response(response: Any, payload: Any, attempt: int) -> None:
+    """Log the provider fields needed to diagnose an empty 105B summary."""
+    choices = _optional_field(payload, "choices")
+    choice = choices[0] if choices else None
+    message = _optional_field(choice, "message")
+    logger.warning(
+        "Sarvam 105B returned no parsed summary attempt=%d status=%s "
+        "choices[0].message=%r content=%r reasoning_content=%r finish_reason=%r",
+        attempt,
+        _optional_field(response, "status_code"),
+        message,
+        _optional_field(message, "content"),
+        _optional_field(message, "reasoning_content"),
+        _optional_field(choice, "finish_reason"),
+    )
 
 
 def _summary_messages(
@@ -732,13 +866,29 @@ def _reply_body(content: str) -> str:
 
 
 def _parse_summary(content: str) -> dict[str, str | None] | None:
-    """Parse the requested JSON summary, tolerating fenced JSON responses."""
+    """Parse JSON summaries with wrappers, or accept plain spoken text safely."""
     candidate = content.strip()
     candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", candidate, flags=re.IGNORECASE)
+    json_start = candidate.find("{")
+    json_end = candidate.rfind("}")
+    has_json_object = json_start >= 0 and json_end > json_start
+    if has_json_object:
+        candidate = candidate[json_start : json_end + 1]
     try:
         value = json.loads(candidate)
     except json.JSONDecodeError:
-        return None
+        if has_json_object:
+            return None
+        plain_text = re.sub(
+            r"^(?:here(?:'s| is) (?:the )?(?:spoken )?summary|spoken summary|summary)\s*:?\s*",
+            "",
+            candidate,
+            flags=re.IGNORECASE,
+        )
+        summary = _crisp_text(plain_text)
+        if not summary:
+            return None
+        return {"summary": summary, "action_item": None, "deadline": None}
     if not isinstance(value, dict):
         return None
     spoken_summary = value.get("spoken_summary")

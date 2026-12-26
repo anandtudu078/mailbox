@@ -672,6 +672,170 @@ def test_async_briefing_provider_calls_reuse_supplied_http_pool() -> None:
     assert calls[1][2]["model"] == "sarvam-105b"
 
 
+def test_async_summary_retries_empty_content_and_parses_prefixed_fenced_json(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, value: dict[str, object]) -> None:
+            self.value = value
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return self.value
+
+    class FakeHTTPPool:
+        async def post(self, _url: str, *, headers: dict[str, str], json: dict[str, object]):
+            calls.append(json)
+            if len(calls) == 1:
+                return FakeResponse(
+                    {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": None,
+                                    "reasoning_content": "provider diagnostic detail",
+                                },
+                                "finish_reason": "length",
+                            }
+                        ]
+                    }
+                )
+            return FakeResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    "Here is the summary:\n```json\n"
+                                    '{"spoken_summary":"भर्ती टीम ने आज इंटरव्यू की पुष्टि मांगी है।",'
+                                    '"action_item":null,"deadline":null}\n```'
+                                )
+                            },
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace())
+    caplog.set_level(logging.WARNING)
+    result = asyncio.run(
+        sarvam.summarize_email_105b_async(
+            "", "", "भर्ती टीम का पूरा ईमेल", "hi-IN", "URGENT", FakeHTTPPool()
+        )
+    )
+
+    assert result["spoken_summary"] == "भर्ती टीम ने आज इंटरव्यू की पुष्टि मांगी है।"
+    assert len(calls) == 2
+    assert all(call["max_tokens"] >= 512 for call in calls)
+    assert "status=200" in caplog.text
+    assert "reasoning_content" in caplog.text
+    assert "finish_reason" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("translated_fallback", "expected_summary"),
+    [
+        ("भर्ती टीम ने पुष्टि मांगी है।", "भर्ती टीम ने पुष्टि मांगी है।"),
+        ("", "एक नया ईमेल आया है। समय मिले तो इसे देख लें।"),
+    ],
+)
+def test_async_summary_returns_localized_fallback_after_two_empty_responses(
+    translated_fallback: str,
+    expected_summary: str,
+) -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, value: dict[str, object]) -> None:
+            self.value = value
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return self.value
+
+    class FakeHTTPPool:
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
+            calls.append((url, json))
+            if url.endswith("/text/translate"):
+                return FakeResponse({"translated_text": translated_fallback})
+            return FakeResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "reasoning_content": "provider used its reasoning budget",
+                            },
+                            "finish_reason": "length",
+                        }
+                    ]
+                }
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace())
+    result = asyncio.run(
+        sarvam.summarize_email_105b_async(
+            "Recruiter", "Interview", "पूरा ईमेल", "hi-IN", "URGENT", FakeHTTPPool()
+        )
+    )
+
+    assert result["spoken_summary"] == expected_summary
+    assert result["summary"] == expected_summary
+    assert result["action_item"] is None
+    assert result["deadline"] is None
+    assert len([url for url, _ in calls if url.endswith("/completions")]) == 2
+    assert len([url for url, _ in calls if url.endswith("/text/translate")]) == 1
+    assert all(payload["max_tokens"] >= 512 for _, payload in calls if "max_tokens" in payload)
+
+
+def test_sync_summary_returns_locale_native_fallback_after_empty_responses() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeCompletions:
+        def __call__(self, **kwargs: object) -> SimpleNamespace:
+            calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=None,
+                            reasoning_content="provider used its reasoning budget",
+                        ),
+                        finish_reason="length",
+                    )
+                ]
+            )
+
+    class FakeText:
+        @staticmethod
+        def translate(**_kwargs: object) -> None:
+            raise RuntimeError("Mayura unavailable")
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions()),
+            text=FakeText(),
+        ),
+    )
+    result = sarvam.summarize_email_105b("Recruiter", "Interview", "पूरा ईमेल", "hi-IN")
+
+    assert result["spoken_summary"] == "एक नया ईमेल आया है। समय मिले तो इसे देख लें।"
+    assert len(calls) == 2
+    assert all(call["max_tokens"] >= 512 for call in calls)
+
+
 def test_localized_briefing_translates_full_email_before_summary_and_caches_by_version_and_locale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
