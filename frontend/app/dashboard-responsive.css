@@ -217,12 +217,15 @@
 @media (max-width: 767px) {
   .mailbox-shell { padding: 12px 12px 112px; }
   .triage-topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding-bottom: 12px; }
-  .triage-brand { gap: 6px; font-size: 20px; }
+  .triage-brand { flex: 0 0 auto; gap: 6px; font-size: 20px; white-space: nowrap; }
   .triage-brand-mark { width: 34px; height: 34px; }
   .triage-search { grid-column: 1 / -1; grid-row: 2; min-width: 0; max-width: none; }
-  .triage-topbar-actions { grid-column: 2; grid-row: 1; gap: 3px; }
+  .triage-topbar-actions { grid-column: 2; grid-row: 1; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 3px; }
   .triage-language-select select { width: 92px; max-width: 92px; min-height: 44px; padding: 0 17px 0 7px; font-size: 12px; }
-  .triage-mic-pill { min-height: 44px; padding: 0 9px; font-size: 13px !important; }
+  .triage-mic-pill { width: 44px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0; }
+  .triage-mic-dot,
+  .triage-mic-label { display: none; }
+  .triage-mic-icon { display: block; width: 19px; height: 19px; }
   .triage-icon-button { width: 44px; height: 44px; }
   .triage-workspace { grid-template-columns: minmax(0, 1fr); gap: 16px; padding-top: 14px; }
   .triage-sidebar {
@@ -287,8 +290,7 @@
 }
 
 @media (max-width: 390px) {
-  .triage-mic-pill { min-width: 44px; padding: 0 9px; font-size: 0 !important; }
-  .triage-mic-dot { width: 8px; height: 8px; }
+  .triage-language-select select { width: 78px; max-width: 78px; }
   .triage-player-title { width: clamp(72px, 24vw, 90px); flex-basis: clamp(72px, 24vw, 90px); }
 }
 

@@ -2587,7 +2587,9 @@ export default function InboxPage() {
               onClick={() => void recordOrUploadCommand()}
               type="button"
             >
-              <span className="triage-mic-dot" />{recording ? "Listening" : "Hands-Free Mic"}
+              <span className="triage-mic-dot" />
+              <svg className="triage-mic-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="12" rx="3" stroke="currentColor" strokeWidth="1.8" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-4 0h8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+              <span className="triage-mic-label">{recording ? "Listening" : "Hands-Free Mic"}</span>
             </button>
             <button aria-label="Clear data" className="triage-icon-button" onClick={() => setClearConfirmationOpen((open) => !open)} type="button" title="Clear data">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
