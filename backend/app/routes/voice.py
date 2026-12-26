@@ -1,5 +1,8 @@
 """Speech playback and voice-command endpoints."""
 
+import base64
+import binascii
+import hashlib
 import logging
 import re
 from datetime import datetime, timezone
@@ -66,6 +69,30 @@ def _spoken_details(email: EmailRecord) -> str:
     return " ".join(details)
 
 
+def _audio_cache_key(email_id: str, language: str, speech_text: str) -> str:
+    """Hash the email, language, and exact speech text to avoid stale audio reuse."""
+    digest = hashlib.sha256()
+    for value in (email_id, language, speech_text):
+        encoded = value.encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+    return digest.hexdigest()
+
+
+def _audio_response(email_id: str, audio: bytes) -> Response:
+    """Return WAV bytes using the established playback response shape."""
+    safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", email_id)
+    return Response(
+        content=audio,
+        media_type="audio/wav",
+        headers={
+            "Content-Disposition": f'inline; filename="email-{safe_id}.wav"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 def _current_email(records: list[EmailRecord], cursor_index: int) -> EmailRecord | None:
     if 0 <= cursor_index < len(records):
         return records[cursor_index]
@@ -111,6 +138,21 @@ async def dictate_email(
     speech_text = _spoken_details(email) if text is None else text.strip()
     if not speech_text:
         raise HTTPException(status_code=422, detail="Email has no text to synthesize")
+    cache_key = _audio_cache_key(email.id, lang, speech_text)
+    audio_cache = document.get("audio_cache")
+    cached_audio_base64 = (
+        audio_cache.get(cache_key) if isinstance(audio_cache, dict) else None
+    )
+    if isinstance(cached_audio_base64, str):
+        try:
+            cached_audio = base64.b64decode(cached_audio_base64, validate=True)
+        except (binascii.Error, ValueError):
+            cached_audio = b""
+        if cached_audio:
+            logger.info("audio_cache_hit")
+            return _audio_response(email.id, cached_audio)
+
+    logger.info("audio_cache_miss")
     try:
         audio = await run_in_threadpool(
             sarvam_client.synthesize_speech_bulbul,
@@ -129,16 +171,14 @@ async def dictate_email(
         raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
     if not audio:
         raise HTTPException(status_code=502, detail="Speech synthesis returned empty audio")
-    safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", email.id)
-    return Response(
-        content=audio,
-        media_type="audio/wav",
-        headers={
-            "Content-Disposition": f'inline; filename="email-{safe_id}.wav"',
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    try:
+        await db.get_emails_collection().update_one(
+            {"id": email.id, "session_id": email.session_id},
+            {"$set": {f"audio_cache.{cache_key}": base64.b64encode(audio).decode("ascii")}},
+        )
+    except Exception as exc:
+        logger.warning("Could not save audio cache (%s)", type(exc).__name__)
+    return _audio_response(email.id, audio)
 
 
 @router.post("/voice/dictate")

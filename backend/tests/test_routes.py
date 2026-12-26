@@ -100,7 +100,12 @@ class _FakeCollection:
 
         if inserted:
             document.update(deepcopy(update.get("$setOnInsert", {})))
-        document.update(deepcopy(update.get("$set", {})))
+        for field, value in deepcopy(update.get("$set", {})).items():
+            path = field.split(".")
+            target = document
+            for segment in path[:-1]:
+                target = target.setdefault(segment, {})
+            target[path[-1]] = value
         for email_id in update.get("$addToSet", {}).values():
             field = next(key for key, value in update["$addToSet"].items() if value == email_id)
             document.setdefault(field, [])
@@ -538,6 +543,12 @@ def test_webhook_uses_svix_id_for_deduplication_when_message_id_is_missing(
 def test_clear_inbox_deletes_only_requested_session(api_client) -> None:
     client, emails, _ = api_client
     first = ingest_test_email(client, session_id="clear-me", message_id="clear-email-1")
+    cached_audio = client.get(
+        f"/dictate/{first['id']}",
+        params={"session_id": "clear-me"},
+    )
+    assert cached_audio.status_code == 200
+    assert emails.documents[0].get("audio_cache")
     ingest_test_email(client, session_id="keep-me", message_id="keep-email")
     raw_bodies = db.get_raw_email_bodies_collection()
     raw_bodies.documents.extend(
@@ -701,6 +712,42 @@ def test_bulbul_can_synthesize_custom_translated_text(api_client, monkeypatch: p
     assert response.status_code == 200
     assert response.content == b"translated audio"
     assert calls == [("अनुवादित सारांश", "hi-IN")]
+
+
+def test_bulbul_audio_cache_uses_email_language_and_spoken_text(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    email_id = ingest_test_email(client, message_id="audio-cache-test")["id"]
+    calls: list[tuple[str, str]] = []
+
+    def synthesize(text: str, language: str) -> bytes:
+        calls.append((text, language))
+        return f"{language}:{text}".encode()
+
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", synthesize)
+    same_summary = {"lang": "hi-IN"}
+    first = client.get(f"/dictate/{email_id}", params=same_summary)
+    cached = client.get(f"/dictate/{email_id}", params=same_summary)
+    another_language = client.get(f"/dictate/{email_id}", params={"lang": "en-IN"})
+    translated_text = client.get(
+        f"/dictate/{email_id}",
+        params={"lang": "hi-IN", "text": "अनुवादित सारांश"},
+    )
+    cached_translation = client.get(
+        f"/dictate/{email_id}",
+        params={"lang": "hi-IN", "text": "अनुवादित सारांश"},
+    )
+
+    assert all(
+        response.status_code == 200
+        for response in (first, cached, another_language, translated_text, cached_translation)
+    )
+    assert cached.content == first.content
+    assert cached_translation.content == translated_text.content
+    assert len(calls) == 3
+    assert len(emails.documents[0]["audio_cache"]) == 3
 
 
 @pytest.mark.parametrize(
