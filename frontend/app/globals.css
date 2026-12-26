@@ -3057,3 +3057,59 @@ body:has(.mailbox-shell[data-theme="obsidian"]) {
   color: #f0a7b3;
   background: #2b1d25;
 }
+
+.mailbox-shell[data-theme="obsidian"] .triage-view-toggle button.is-active {
+  border: 1px solid rgb(165 158 255 / 24%);
+  color: #fff !important;
+  background: #514bb1;
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-card-actions .triage-listen-button,
+.mailbox-shell[data-theme="obsidian"] .triage-active-email button,
+.mailbox-shell[data-theme="obsidian"] .triage-private-card button {
+  border-color: rgb(255 255 255 / 15%);
+  color: #d7d4ff !important;
+  background: rgb(99 102 241 / 20%);
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill {
+  border: 1px solid color-mix(in srgb, var(--tone) 28%, #2b2e3a);
+  color: color-mix(in srgb, var(--tone) 54%, white);
+  background: color-mix(in srgb, var(--tone) 18%, #171922);
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-turn-state.state-listening,
+.mailbox-shell[data-theme="obsidian"] .triage-mic-pill.is-listening {
+  border: 1px solid rgb(251 113 133 / 28%);
+  color: #fecdd3 !important;
+  background: rgb(244 63 94 / 12%);
+}
+
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player {
+  border-color: #2d303c;
+  color: #e6e8ef;
+  background: rgb(20 21 29 / 96%);
+}
+
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-title strong {
+  color: #e1e4ed;
+}
+
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-controls button,
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-mic,
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-speed {
+  border-color: #303340;
+  color: #c0c5d1 !important;
+  background: #1c1e28;
+}
+
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-controls .triage-player-play {
+  border-color: #625cc8;
+  color: white !important;
+  background: #625cc8;
+}
+
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-engine-status,
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-title span {
+  color: #858b9a;
+}
