@@ -314,15 +314,18 @@
 }
 
 .triage-private-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 7px;
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .triage-private-card .triage-private-actions button {
-  width: auto;
+  display: flex;
+  width: 100%;
   min-width: 0;
   min-height: 40px;
+  justify-content: center;
   padding: 8px 10px;
   font-size: 13px;
   white-space: nowrap;

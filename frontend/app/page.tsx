@@ -2639,10 +2639,10 @@ export default function InboxPage() {
             </div>
             <div className="triage-private-card">
               <div className="triage-private-heading"><span className="triage-private-icon">↗</span><span>PRIVATE INBOUND</span></div>
-              <p className="triage-private-address">{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</p>
-              <div className="triage-private-actions">
-                <button className="triage-private-copy" disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy address"}</button>
-                <button className="triage-private-setup" onClick={() => { setTestEmailError(""); setSetupModalOpen(true); }} type="button">How to forward</button>
+              <p className="triage-private-address break-all">{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</p>
+              <div className="triage-private-actions flex w-full flex-col gap-2">
+                <button className="triage-private-copy w-full justify-center whitespace-nowrap" disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy address"}</button>
+                <button className="triage-private-setup w-full justify-center whitespace-nowrap" onClick={() => { setTestEmailError(""); setSetupModalOpen(true); }} type="button">How to forward</button>
               </div>
             </div>
             <div className="triage-live-note"><span className="triage-live-dot" />Live sync <small>Refreshes every 15 seconds</small></div>
