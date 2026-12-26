@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 const BUCKETS = ["URGENT", "UNCERTAIN", "FYI", "NOISE"] as const;
 type Bucket = (typeof BUCKETS)[number];
@@ -14,6 +14,7 @@ interface EmailRecord {
   sender: string;
   subject: string;
   body_clean?: string;
+  received_at?: string;
   summary: string;
   bucket: Bucket;
   confidence: number;
@@ -51,6 +52,18 @@ interface DictateResponse {
 interface ReplyDraftResponse {
   subject: string;
   body: string;
+}
+
+interface CourierDropFlight {
+  emailId: string;
+  startX: number;
+  startY: number;
+  arcX: number;
+  arcY: number;
+  settleX: number;
+  settleY: number;
+  deltaX: number;
+  deltaY: number;
 }
 
 const TRANSLATION_LANGUAGES = [
@@ -161,7 +174,13 @@ export default function InboxPage() {
   const [briefingClearedIds, setBriefingClearedIds] = useState<string[]>([]);
   const [briefingActive, setBriefingActive] = useState(false);
   const [inboxZero, setInboxZero] = useState(false);
-  const [newEmailArrival, setNewEmailArrival] = useState(false);
+  const [courierDropQueue, setCourierDropQueue] = useState<string[]>([]);
+  const [courierDropFlight, setCourierDropFlight] = useState<CourierDropFlight | null>(null);
+  const [courierHiddenEmailIds, setCourierHiddenEmailIds] = useState<string[]>([]);
+  const [courierCatching, setCourierCatching] = useState(false);
+  const [courierLandingCount, setCourierLandingCount] = useState(0);
+  const [courierLandedEmailId, setCourierLandedEmailId] = useState<string | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(1);
   const [queueLoading, setQueueLoading] = useState(true);
@@ -202,6 +221,9 @@ export default function InboxPage() {
   const analyserFrameRef = useRef<number | null>(null);
   const soundEnabledRef = useRef(false);
   const knownEmailIdsRef = useRef<Set<string> | null>(null);
+  const courierQueuedIdsRef = useRef(new Set<string>());
+  const holidayCourierRef = useRef<HTMLDivElement | null>(null);
+  const courierCatchTimeoutRef = useRef<number | null>(null);
   const emailCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const briefingQueueIdsRef = useRef<string[]>([]);
   const briefingClearedIdsRef = useRef<Set<string>>(new Set());
@@ -210,8 +232,12 @@ export default function InboxPage() {
   const playEmailRef = useRef<(email: EmailRecord) => Promise<void>>(() => Promise.resolve());
   const slowWakeupRequestsRef = useRef(0);
   const queueRequestVersionRef = useRef(0);
+  const themeRef = useRef(theme);
+  const themeReadyRef = useRef(themeReady);
 
   emailsRef.current = emails;
+  themeRef.current = theme;
+  themeReadyRef.current = themeReady;
 
   const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
@@ -221,6 +247,10 @@ export default function InboxPage() {
     () => activeFilter === "ALL" ? emails : emails.filter((email) => email.bucket === activeFilter),
     [activeFilter, emails],
   );
+  const visibleFilteredEmails = useMemo(
+    () => filteredEmails.filter((email) => !courierHiddenEmailIds.includes(email.id)),
+    [courierHiddenEmailIds, filteredEmails],
+  );
   const readyBriefingEmails = useMemo(
     () => emails
       .filter((email) => !email.status || email.status === "ready")
@@ -229,7 +259,9 @@ export default function InboxPage() {
     [emails],
   );
   const briefingDurationSeconds = readyBriefingEmails.length * 12;
-  const courierUnreadCount = inboxZero ? 0 : Math.max(0, readyBriefingEmails.length - briefingClearedIds.length);
+  const courierUnreadCount = inboxZero ? 0 : readyBriefingEmails.filter((email) =>
+    !briefingClearedIds.includes(email.id) && !courierHiddenEmailIds.includes(email.id),
+  ).length;
   const readingWordCount = readyBriefingEmails.reduce((wordCount, email) => {
     const sourceText = email.body_clean?.trim() || `${email.subject} ${email.summary}`;
     return wordCount + sourceText.split(/\s+/).filter(Boolean).length;
@@ -349,6 +381,15 @@ export default function InboxPage() {
     }
   }, []);
 
+  const enqueueCourierDrops = useCallback((emailIds: string[]) => {
+    const newIds = emailIds.filter((emailId) => !courierQueuedIdsRef.current.has(emailId));
+    if (newIds.length === 0) return;
+
+    newIds.forEach((emailId) => courierQueuedIdsRef.current.add(emailId));
+    setCourierHiddenEmailIds((current) => Array.from(new Set([...current, ...newIds])));
+    setCourierDropQueue((current) => [...current, ...newIds]);
+  }, []);
+
   const refreshQueue = useCallback(async (showWakeupStatus = false, silent = false) => {
     if (!sessionId) return;
     const requestVersion = ++queueRequestVersionRef.current;
@@ -369,12 +410,24 @@ export default function InboxPage() {
         const nextEmails = BUCKETS.flatMap((bucket) => grouped[bucket]);
         const nextIds = new Set(nextEmails.map((email) => email.id));
         const knownIds = knownEmailIdsRef.current;
-        const hasNewEmails = knownIds !== null && [...nextIds].some((id) => !knownIds.has(id));
-        if (silent && hasNewEmails) {
-          playInterfaceChime("arrival");
-        }
+        const newEmailIds = knownIds === null
+          ? [...nextEmails]
+            .filter((email) => email.status !== "failed")
+            .sort((left, right) => {
+              const leftReceived = Date.parse(left.received_at ?? "");
+              const rightReceived = Date.parse(right.received_at ?? "");
+              return (Number.isFinite(rightReceived) ? rightReceived : 0)
+                - (Number.isFinite(leftReceived) ? leftReceived : 0);
+            })
+            .slice(0, 3)
+            .map((email) => email.id)
+          : nextEmails.filter((email) => !knownIds.has(email.id)).map((email) => email.id);
+        const hasNewEmails = knownIds !== null && newEmailIds.length > 0;
+        const shouldAnimateArrivals = themeReadyRef.current
+          && themeRef.current === "holiday"
+          && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (shouldAnimateArrivals) enqueueCourierDrops(newEmailIds);
         if (hasNewEmails) {
-          setNewEmailArrival(true);
           setInboxZero(false);
           if (!briefingActiveRef.current) {
             briefingQueueIdsRef.current = [];
@@ -398,7 +451,7 @@ export default function InboxPage() {
     } finally {
       if (!silent) setQueueLoading(false);
     }
-  }, [playInterfaceChime, sessionId, showWakeupStatusOnSlowRequest]);
+  }, [enqueueCourierDrops, sessionId, showWakeupStatusOnSlowRequest]);
 
   async function clearInboxData() {
     if (!sessionId || clearingInbox) return;
@@ -451,6 +504,12 @@ export default function InboxPage() {
       setActiveFilter("ALL");
       setFocusMode(false);
       setClearConfirmationOpen(false);
+      courierQueuedIdsRef.current.clear();
+      setCourierDropQueue([]);
+      setCourierDropFlight(null);
+      setCourierHiddenEmailIds([]);
+      setCourierCatching(false);
+      setCourierLandedEmailId(null);
       knownEmailIdsRef.current = new Set();
       setPrivacyToast(result.deleted_count > 0
         ? `${result.deleted_count} email${result.deleted_count === 1 ? "" : "s"} cleared.`
@@ -480,10 +539,74 @@ export default function InboxPage() {
   }, [theme, themeReady]);
 
   useEffect(() => {
-    if (!newEmailArrival) return;
-    const timeout = window.setTimeout(() => setNewEmailArrival(false), 3200);
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const updatePreference = () => {
+      setReducedMotion(preference.matches);
+    };
+    updatePreference();
+    preference.addEventListener("change", updatePreference);
+    return () => preference.removeEventListener("change", updatePreference);
+  }, []);
+
+  const activeCourierDropId = courierDropQueue[0] ?? null;
+  useEffect(() => {
+    if (!activeCourierDropId) {
+      if (courierDropFlight) setCourierDropFlight(null);
+      return;
+    }
+
+    if (theme !== "holiday" || reducedMotion) {
+      courierQueuedIdsRef.current.clear();
+      setCourierDropQueue([]);
+      setCourierHiddenEmailIds([]);
+      setCourierDropFlight(null);
+      setCourierCatching(false);
+      return;
+    }
+
+    if (courierDropFlight?.emailId !== activeCourierDropId) {
+      const bounds = holidayCourierRef.current?.getBoundingClientRect();
+      const sackX = bounds ? bounds.left + bounds.width * 0.76 : window.innerWidth * 0.66;
+      const sackY = bounds ? bounds.top + bounds.height * 0.76 : 230;
+      const startX = window.innerWidth * (0.12 + Math.random() * 0.76);
+      const startY = -48;
+      const deltaX = sackX - 18 - startX;
+      const deltaY = sackY - 12 - startY;
+      setCourierDropFlight({
+        emailId: activeCourierDropId,
+        startX,
+        startY,
+        arcX: deltaX * 0.48 + (Math.random() - 0.5) * 54,
+        arcY: deltaY * 0.47 - Math.min(92, window.innerHeight * 0.09),
+        settleX: deltaX * 0.88,
+        settleY: deltaY * 0.82,
+        deltaX,
+        deltaY,
+      });
+      return;
+    }
+
+    const timeout = window.setTimeout(() => {
+      const landedEmailId = activeCourierDropId;
+      courierQueuedIdsRef.current.delete(landedEmailId);
+      setCourierDropQueue((current) => current[0] === landedEmailId
+        ? current.slice(1)
+        : current.filter((emailId) => emailId !== landedEmailId));
+      setCourierHiddenEmailIds((current) => current.filter((emailId) => emailId !== landedEmailId));
+      setCourierDropFlight(null);
+      setCourierLandedEmailId(landedEmailId);
+      setCourierLandingCount((count) => count + 1);
+      setCourierCatching(true);
+      playInterfaceChime("arrival");
+    }, 800);
     return () => window.clearTimeout(timeout);
-  }, [newEmailArrival]);
+  }, [activeCourierDropId, courierDropFlight?.emailId, playInterfaceChime, reducedMotion, theme]);
+
+  useEffect(() => {
+    if (!courierCatching) return;
+    const timeout = window.setTimeout(() => setCourierCatching(false), 520);
+    return () => window.clearTimeout(timeout);
+  }, [courierCatching, courierLandingCount]);
 
   useEffect(() => {
     setSessionId(getPersistentSessionId());
@@ -1108,6 +1231,29 @@ export default function InboxPage() {
         <span className="snow-layer snow-layer-near" />
         <span className="snow-layer snow-layer-far" />
       </div>
+      {courierDropFlight && theme === "holiday" && (
+        <div className="courier-drop-layer" aria-hidden="true">
+          <div
+            key={courierDropFlight.emailId}
+            className="courier-drop-envelope"
+            style={{
+              left: courierDropFlight.startX,
+              top: courierDropFlight.startY,
+              "--drop-arc-x": `${courierDropFlight.arcX}px`,
+              "--drop-arc-y": `${courierDropFlight.arcY}px`,
+              "--drop-settle-x": `${courierDropFlight.settleX}px`,
+              "--drop-settle-y": `${courierDropFlight.settleY}px`,
+              "--drop-delta-x": `${courierDropFlight.deltaX}px`,
+              "--drop-delta-y": `${courierDropFlight.deltaY}px`,
+            } as CSSProperties}
+          >
+            <svg viewBox="0 0 36 26" focusable="false">
+              <rect x="1.5" y="2.5" width="33" height="21" rx="4" fill="#fff4d8" stroke="#d5a653" strokeWidth="1.5" />
+              <path d="m3 5 15 11L33 5" fill="none" stroke="#bf8d43" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.6" />
+            </svg>
+          </div>
+        </div>
+      )}
       <div className="relative z-10 mx-auto max-w-6xl">
         <header className="mb-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
@@ -1211,9 +1357,13 @@ export default function InboxPage() {
             <p className="mt-3">A calm, priority-ranked listening queue—so the messages that matter find their way to you.</p>
           </div>
           <div className="hero-voice-controls">
-            <div className={`courier-aura-stage ${theme === "holiday" ? "is-holiday" : ""}`} data-state={courierState} data-new-email={newEmailArrival}>
+            <div
+              className={`courier-aura-stage ${theme === "holiday" ? "is-holiday" : ""}`}
+              data-catching={courierCatching ? "true" : "false"}
+              data-state={courierState}
+            >
               {theme === "holiday" && (
-                <div className="holiday-courier" role="img" aria-label={`Holiday courier sack with ${courierUnreadCount} unread ${courierUnreadCount === 1 ? "email" : "emails"}`}>
+                <div ref={holidayCourierRef} className="holiday-courier" role="img" aria-label={`Holiday courier sack with ${courierUnreadCount} unread ${courierUnreadCount === 1 ? "email" : "emails"}`}>
                   <svg viewBox="0 0 180 130" aria-hidden="true">
                     <defs>
                       <radialGradient id="sack-glow">
@@ -1232,10 +1382,6 @@ export default function InboxPage() {
                       <path className="courier-sack-mark" d="m136 87 2.8 5.5 6.1.9-4.4 4.2 1 6-5.5-2.9-5.4 2.9 1-6-4.4-4.2 6.1-.9 2.7-5.5Z" fill="#ffedc5" opacity=".88" />
                     </g>
                     <path className="courier-sparkle" d="m157 56 2.3 4.6 4.7 2.2-4.7 2.3-2.3 4.6-2.2-4.6-4.7-2.3 4.7-2.2 2.2-4.6Z" fill="#ffe4a8" />
-                    <g className="courier-envelope">
-                      <rect x="124" y="39" width="19" height="14" rx="2" fill="#fff4d8" stroke="#e9bb6a" strokeWidth="1.5" />
-                      <path d="m125 41 8.5 6 8.5-6" fill="none" stroke="#c58f42" strokeWidth="1.4" />
-                    </g>
                     <g className="courier-santa">
                       <path d="M37 99c2-20 14-31 34-31 19 0 32 12 35 31l-9 13H47l-10-13Z" fill="#a9414a" />
                       <path d="M50 88c7 5 24 6 35 0l11 24H46l4-24Z" fill="#c45458" />
@@ -1251,7 +1397,10 @@ export default function InboxPage() {
                       <path d="M44 109c-8 3-16 2-21-3m70 4c8 2 15 1 20-4" fill="none" stroke="#e1bc80" strokeLinecap="round" strokeWidth="5" />
                     </g>
                   </svg>
-                  <span className="courier-unread-badge">{courierUnreadCount > 99 ? "99+" : courierUnreadCount}</span>
+                  {courierCatching && <span key={courierLandingCount} className="courier-sack-ripple" aria-hidden="true" />}
+                  <span className="courier-unread-badge" aria-live="polite" aria-label={`${courierUnreadCount} unread ${courierUnreadCount === 1 ? "email" : "emails"}`}>
+                    <span key={courierLandingCount}>{courierUnreadCount > 99 ? "99+" : courierUnreadCount}</span>
+                  </span>
                 </div>
               )}
               <div
@@ -1595,7 +1744,9 @@ export default function InboxPage() {
                 })}
               </nav>
 
-              {focusMode && focusEmail ? (
+              {focusMode && focusEmail && courierHiddenEmailIds.includes(focusEmail.id) ? (
+                <div className="filter-empty-state" role="status">A new email is arriving in your inbox…</div>
+              ) : focusMode && focusEmail ? (
                 <article className={`focus-card ${focusEmail.id === flaggedActionId ? "is-flag-action" : ""}`} aria-label="Focused email">
                   <div className="mb-5 flex flex-wrap items-center gap-2">
                     <span className={`bucket-pill bucket-${focusEmail.bucket.toLowerCase()} rounded-full px-3 py-1 text-xs font-bold tracking-[0.13em]`}>
@@ -1654,16 +1805,18 @@ export default function InboxPage() {
                     <span><kbd>Esc</kbd> exit focus</span>
                   </div>
                 </article>
-              ) : filteredEmails.length === 0 ? (
-                <div className="filter-empty-state" role="status">No emails in this priority bucket yet.</div>
+              ) : visibleFilteredEmails.length === 0 ? (
+                <div className="filter-empty-state" role="status">
+                  {filteredEmails.length > 0 ? "Santa is gathering your new mail…" : "No emails in this priority bucket yet."}
+                </div>
               ) : (
             <div className="space-y-4">
-              {filteredEmails.map((email, index) => (
+              {visibleFilteredEmails.map((email, index) => (
                 <article
                   key={`${activeFilter}-${email.id}`}
                   ref={(element) => { emailCardRefs.current[email.id] = element; }}
                   aria-current={email.id === currentEmailId ? "true" : undefined}
-                  className={`queue-card scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm sm:p-6 ${email.id === currentEmailId ? "is-active" : ""} ${email.id === flaggedActionId ? "is-flag-action" : ""}`}
+                  className={`queue-card scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm sm:p-6 ${email.id === currentEmailId ? "is-active" : ""} ${email.id === flaggedActionId ? "is-flag-action" : ""} ${email.id === courierLandedEmailId ? "is-courier-landing" : ""}`}
                   onPointerMove={(event) => {
                     if (event.pointerType !== "mouse") return;
                     const bounds = event.currentTarget.getBoundingClientRect();
