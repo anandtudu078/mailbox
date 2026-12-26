@@ -10,7 +10,6 @@ from fastapi.concurrency import run_in_threadpool
 from .. import db
 from ..models import EmailRecord, PlaybackSession
 from ..services.sarvam_client import (
-    SarvamAPIError,
     SPOKEN_SUMMARY_VERSION,
     SarvamClient,
     fallback_spoken_summary,
@@ -263,8 +262,6 @@ async def generate_spoken_briefing(
         raise
     spoken_summary = prepare_spoken_summary(str(generated.get("spoken_summary") or ""))
     if not spoken_summary:
-        if normalized_language != "en-IN":
-            raise SarvamAPIError("Sarvam returned no localized spoken summary")
         spoken_summary = fallback_spoken_summary(sender, subject, body_clean)
     details = {
         "spoken_summary": spoken_summary,

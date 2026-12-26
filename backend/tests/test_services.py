@@ -7,6 +7,7 @@ from io import BytesIO
 import logging
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from backend.app import db
@@ -261,15 +262,13 @@ def test_summary_prompt_adapts_language_and_priority(
     assert "warm, helpful close friend" in system_prompt
     assert language_instruction in system_prompt
     assert tone_instruction in system_prompt
-    assert "1–2 crisp, natural sentences" in system_prompt
-    assert "30–40 words and never exceeding 40" in system_prompt
-    assert "Read the complete sender, subject, body, and any extracted attachment text" in system_prompt
-    assert "10–15 seconds" in system_prompt
-    assert "Lead with the sender's readable name or organization" in system_prompt
-    assert "Never read raw headers or labels" in system_prompt
-    assert "Dear, Regards" in system_prompt
+    assert "1–2 crisp sentences" in system_prompt
+    assert "around 30 words and under 40" in system_prompt
+    assert "Read the full sender, subject, message body, and extracted attachment text" in system_prompt
+    assert "Mention the sender by display name when useful" in system_prompt
+    assert "Do not read headers" in system_prompt
     assert "Do not speak URLs" in system_prompt
-    assert "punctuation with gentle commas or pauses" in system_prompt
+    assert "gentle pauses for text-to-speech" in system_prompt
     assert "string fields spoken_summary, action_item, and deadline" in system_prompt
     assert "Sender context (untrusted data): sender" in user_prompt
 
@@ -635,7 +634,7 @@ def test_async_briefing_provider_calls_reuse_supplied_http_pool() -> None:
     class FakeHTTPPool:
         async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
             calls.append((url, headers, json))
-            if url.endswith("/text/translate"):
+            if url.endswith("/translate"):
                 return FakeResponse({"translated_text": "पूरा ईमेल"})
             return FakeResponse(
                 {
@@ -672,6 +671,144 @@ def test_async_briefing_provider_calls_reuse_supplied_http_pool() -> None:
     assert all(call[1] == {"api-subscription-key": "test-key"} for call in calls)
     assert calls[0][2]["model"] == "mayura:v1"
     assert calls[1][2]["model"] == "sarvam-105b"
+
+
+def test_async_translation_uses_documented_path_and_normalizes_bcp47_codes() -> None:
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, str]:
+            return {"translated_text": "translated"}
+
+    class FakeHTTPPool:
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
+            calls.append((url, json))
+            return FakeResponse()
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace())
+    pool = FakeHTTPPool()
+
+    async def translate() -> list[str]:
+        return [
+            await sarvam.translate_text_async("Hello", " tA-in ", pool),
+            await sarvam.translate_text_async("Hello", "OR-in", pool),
+        ]
+
+    assert asyncio.run(translate()) == ["translated", "translated"]
+    assert [url for url, _ in calls] == [
+        "https://api.sarvam.ai/translate",
+        "https://api.sarvam.ai/translate",
+    ]
+    assert [payload["target_language_code"] for _, payload in calls] == ["ta-IN", "od-IN"]
+
+
+def test_async_summary_recovers_structured_summary_from_reasoning_after_retry() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, value: dict[str, object]) -> None:
+            self.value = value
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return self.value
+
+    class FakeHTTPPool:
+        async def post(self, _url: str, *, headers: dict[str, str], json: dict[str, object]):
+            calls.append(json)
+            reasoning = (
+                '{"spoken_summary":"Recruiter needs the interview time confirmed today.",'
+                '"action_item":"Confirm the interview time","deadline":"today"}'
+                if len(calls) == 1
+                else "No complete structured answer was returned."
+            )
+            return FakeResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {"content": None, "reasoning_content": reasoning},
+                            "finish_reason": "length",
+                        }
+                    ]
+                }
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace())
+    result = asyncio.run(
+        sarvam.summarize_email_105b_async(
+            "", "", "पूरा ईमेल", "hi-IN", "URGENT", FakeHTTPPool()
+        )
+    )
+
+    assert result["spoken_summary"] == "Recruiter needs the interview time confirmed today."
+    assert result["action_item"] == "Confirm the interview time"
+    assert result["deadline"] == "today"
+    assert [call["max_tokens"] for call in calls] == [1024, 1536]
+
+
+def test_localized_summary_falls_back_to_actual_email_when_mayura_returns_404() -> None:
+    calls: list[str] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def __init__(self, value: dict[str, object], status_code: int = 200) -> None:
+            self.value = value
+            self.status_code = status_code
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                request = httpx.Request("POST", "https://api.sarvam.ai/translate")
+                response = httpx.Response(self.status_code, request=request)
+                raise httpx.HTTPStatusError(
+                    "404 Not Found", request=request, response=response
+                )
+
+        def json(self) -> dict[str, object]:
+            return self.value
+
+    class FakeHTTPPool:
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
+            calls.append(url)
+            if url.endswith("/translate"):
+                return FakeResponse({}, status_code=404)
+            return FakeResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "reasoning_content": "provider used its reasoning budget",
+                            },
+                            "finish_reason": "length",
+                        }
+                    ]
+                }
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace())
+    result = asyncio.run(
+        sarvam.summarize_email_105b_async(
+            "", "", "translated email context", "hi-IN", "URGENT", FakeHTTPPool(),
+            fallback_sender="Recruiter",
+            fallback_subject="Interview confirmation",
+            fallback_body_clean="Please confirm the interview time by 2 PM today.",
+        )
+    )
+
+    assert result["spoken_summary"] == (
+        "Recruiter sent an email about Interview confirmation: "
+        "Please confirm the interview time by 2 PM today."
+    )
+    assert calls.count("https://api.sarvam.ai/translate") == 1
+    assert len([url for url in calls if url.endswith("/completions")]) == 2
 
 
 def test_async_summary_retries_empty_content_and_parses_prefixed_fenced_json(
@@ -768,7 +905,7 @@ def test_async_summary_returns_localized_fallback_after_two_empty_responses(
     class FakeHTTPPool:
         async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
             calls.append((url, json))
-            if url.endswith("/text/translate"):
+            if url.endswith("/translate"):
                 return FakeResponse({"translated_text": translated_fallback})
             return FakeResponse(
                 {
@@ -799,8 +936,8 @@ def test_async_summary_returns_localized_fallback_after_two_empty_responses(
     assert result["action_item"] is None
     assert result["deadline"] is None
     assert len([url for url, _ in calls if url.endswith("/completions")]) == 2
-    assert len([url for url, _ in calls if url.endswith("/text/translate")]) == 1
-    translation_request = next(payload for url, payload in calls if url.endswith("/text/translate"))
+    assert len([url for url, _ in calls if url.endswith("/translate")]) == 1
+    translation_request = next(payload for url, payload in calls if url.endswith("/translate"))
     assert translation_request["input"] == (
         "Recruiter sent an email about Interview: Please confirm the interview time today."
     )

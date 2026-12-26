@@ -957,6 +957,12 @@ async def localize_email_briefing(
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
     spoken_summary = prepare_spoken_summary(str(summary.get("spoken_summary") or ""))
+    if not spoken_summary:
+        spoken_summary = fallback_spoken_summary(
+            email.sender,
+            email.subject,
+            str(document.get("body_clean") or ""),
+        )
 
     return {
         "email_id": email.id,
