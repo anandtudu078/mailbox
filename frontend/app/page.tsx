@@ -9,6 +9,7 @@ type QueueFilter = (typeof QUEUE_FILTERS)[number];
 const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop"] as const;
 type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 type QuickAction = { kind: "otp" | "amount" | "deadline"; label: string; value?: string };
+type ForwardingGuide = "gmail" | "outlook";
 
 interface EmailRecord {
   id: string;
@@ -206,6 +207,10 @@ export default function InboxPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
   const [addressCopied, setAddressCopied] = useState(false);
+  const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const [forwardingGuide, setForwardingGuide] = useState<ForwardingGuide>("gmail");
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailError, setTestEmailError] = useState("");
   const [clearConfirmationOpen, setClearConfirmationOpen] = useState(false);
   const [clearingInbox, setClearingInbox] = useState(false);
   const [privacyToast, setPrivacyToast] = useState("");
@@ -906,6 +911,10 @@ export default function InboxPage() {
         target.isContentEditable || target.matches("input, textarea, select, [role='textbox']")
       );
       if (event.key === "Escape") {
+        if (setupModalOpen) {
+          setSetupModalOpen(false);
+          return;
+        }
         if (replyModalEmailId) {
           setReplyModalEmailId(null);
           return;
@@ -939,7 +948,7 @@ export default function InboxPage() {
 
     window.addEventListener("keydown", handlePlaybackShortcut);
     return () => window.removeEventListener("keydown", handlePlaybackShortcut);
-  }, [activeEmail, currentEmailId, emails, focusMode, isPlaying, replyModalEmailId]);
+  }, [activeEmail, currentEmailId, emails, focusMode, isPlaying, replyModalEmailId, setupModalOpen]);
 
   async function copyForwardingAddress() {
     if (!sessionId) return;
@@ -949,6 +958,41 @@ export default function InboxPage() {
       window.setTimeout(() => setAddressCopied(false), 1800);
     } catch {
       setError("Could not copy the forwarding address. Please copy it manually.");
+    }
+  }
+
+  async function sendTestEmail() {
+    if (!sessionId || sendingTestEmail) return;
+    setSendingTestEmail(true);
+    setTestEmailError("");
+    setError("");
+    try {
+      const receivedAt = new Date().toISOString();
+      const response = await fetch(`${API_BASE}/inbox/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: sessionId,
+          message_id: `mailbox-test-${sessionId}-${Date.now()}`,
+          from: "Accounts Payable <accounts@brightstar-energy.example>",
+          subject: "Approval needed: ₹18,500 invoice due today",
+          text: "Hello,\n\nThe vendor invoice for ₹18,500 is ready for approval. Please review and approve it before 4:30 PM today so payment can be included in this evening's batch.\n\nThank you,\nAccounts Payable",
+          received_at: receivedAt,
+        }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      await response.json();
+      setDashboardView("inbox");
+      setActiveFilter("ALL");
+      setQueueMode("priority");
+      setSearchQuery("");
+      await refreshQueue(false, true);
+      setSetupModalOpen(false);
+      setPrivacyToast("Test email added — check the new invoice card in your queue.");
+    } catch (testError) {
+      setTestEmailError(testError instanceof Error ? testError.message : "Could not add the test email. Please try again.");
+    } finally {
+      setSendingTestEmail(false);
     }
   }
 
@@ -2545,7 +2589,10 @@ export default function InboxPage() {
             <div className="triage-private-card">
               <div className="triage-private-heading"><span className="triage-private-icon">↗</span><span>PRIVATE INBOUND</span></div>
               <p className="triage-private-address">{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</p>
-              <button disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy forwarding address"}</button>
+              <div className="triage-private-actions">
+                <button className="triage-private-copy" disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy address"}</button>
+                <button className="triage-private-setup" onClick={() => { setTestEmailError(""); setSetupModalOpen(true); }} type="button">How to forward</button>
+              </div>
             </div>
             <div className="triage-live-note"><span className="triage-live-dot" />Live sync <small>Refreshes every 15 seconds</small></div>
           </aside>
@@ -2684,6 +2731,66 @@ export default function InboxPage() {
           </aside>
         </div>
       </div>
+      {setupModalOpen && (
+        <div
+          className="reply-modal-backdrop setup-modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !sendingTestEmail) setSetupModalOpen(false);
+          }}
+        >
+          <section
+            aria-labelledby="forwarding-setup-title"
+            aria-modal="true"
+            className="setup-modal"
+            role="dialog"
+          >
+            <div className="setup-modal-heading">
+              <div>
+                <p className="reply-eyebrow">PRIVATE INBOX SETUP</p>
+                <h2 id="forwarding-setup-title">Get email flowing in</h2>
+                <p className="setup-modal-intro">Forward messages to your private address and they’ll be triaged in your queue.</p>
+              </div>
+              <button aria-label="Close forwarding setup" className="reply-close-button" disabled={sendingTestEmail} onClick={() => setSetupModalOpen(false)} type="button">×</button>
+            </div>
+
+            <div className="setup-address-row">
+              <code>{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</code>
+              <button disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy address"}</button>
+            </div>
+
+            <div className="setup-guide-tabs" role="tablist" aria-label="Email forwarding provider">
+              <button aria-controls="forwarding-guide-panel" aria-selected={forwardingGuide === "gmail"} className={forwardingGuide === "gmail" ? "is-active" : ""} id="forwarding-gmail-tab" onClick={() => setForwardingGuide("gmail")} role="tab" type="button">Gmail</button>
+              <button aria-controls="forwarding-guide-panel" aria-selected={forwardingGuide === "outlook"} className={forwardingGuide === "outlook" ? "is-active" : ""} id="forwarding-outlook-tab" onClick={() => setForwardingGuide("outlook")} role="tab" type="button">Outlook</button>
+            </div>
+            <div aria-labelledby={`forwarding-${forwardingGuide}-tab`} className="setup-guide-panel" id="forwarding-guide-panel" role="tabpanel">
+              {forwardingGuide === "gmail" ? (
+                <ol>
+                  <li>In Gmail, open <strong>Settings → Forwarding and POP/IMAP</strong>, add your private address, and confirm it.</li>
+                  <li>Use <strong>Filters and Blocked Addresses → Create a filter</strong> to choose messages to forward.</li>
+                  <li>Enable <strong>Forward it to</strong> your private address. Filter for starred/important mail or specific senders to keep noise out.</li>
+                </ol>
+              ) : (
+                <ol>
+                  <li>In Outlook, open <strong>Settings → Mail → Rules → Add new rule</strong>.</li>
+                  <li>Choose conditions such as sender or subject, then add the <strong>Forward to</strong> action with your private address.</li>
+                  <li>Save the rule. Narrow conditions to important senders or topics if you want a quieter queue.</li>
+                </ol>
+              )}
+            </div>
+
+            <div className="setup-privacy-note">
+              <strong>Privacy, on your terms</strong>
+              <p>Temporary raw email content is removed after 72 hours. Use <strong>Clear data</strong> in the top bar to wipe this session’s inbox sooner.</p>
+            </div>
+
+            <div className="setup-test-action">
+              <div><strong>Want to see it work now?</strong><span>Adds a clearly labeled sample invoice through the real inbox ingestion path.</span></div>
+              <button disabled={!sessionId || sendingTestEmail} onClick={() => void sendTestEmail()} type="button">{sendingTestEmail ? "Sending…" : "Send test email"}</button>
+            </div>
+            {testEmailError && <p className="setup-test-error" role="alert">{testEmailError}</p>}
+          </section>
+        </div>
+      )}
       {replyModalEmail && (
         <div
           className="reply-modal-backdrop"
