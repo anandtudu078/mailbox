@@ -410,6 +410,243 @@ button {
   }
 }
 
+.hero-voice-controls {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+}
+
+.voice-command-chips {
+  display: flex;
+  max-width: 22rem;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.voice-command-chips > span {
+  width: 100%;
+  color: #71717a;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.voice-command-chip,
+.queue-tab,
+.focus-toggle {
+  border: 1px solid rgb(255 255 255 / 10%);
+  color: #d4d4d8;
+  background: rgb(255 255 255 / 3%);
+  transition: border-color 180ms ease, color 180ms ease, background 180ms ease, transform 180ms ease;
+}
+
+.voice-command-chip {
+  padding: 0.38rem 0.65rem;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.7rem;
+}
+
+.voice-command-chip:hover:not(:disabled),
+.queue-tab:hover,
+.focus-toggle:hover:not(:disabled) {
+  border-color: rgb(110 231 183 / 35%);
+  color: #a7f3d0;
+  background: rgb(16 185 129 / 8%);
+}
+
+.voice-command-chip:disabled { cursor: not-allowed; opacity: 0.42; }
+
+.queue-tabs {
+  display: flex;
+  width: 100%;
+  gap: 0.45rem;
+  margin-bottom: 1rem;
+  padding: 0.3rem;
+  overflow-x: auto;
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 1rem;
+  background: rgb(255 255 255 / 2%);
+  scrollbar-width: none;
+}
+
+.queue-tabs::-webkit-scrollbar { display: none; }
+
+.queue-tab {
+  display: inline-flex;
+  min-height: 2.45rem;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 0.45rem 0.85rem;
+  border-color: transparent;
+  border-radius: 0.75rem;
+  color: #a1a1aa;
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.queue-tab span {
+  min-width: 1.25rem;
+  padding: 0.12rem 0.34rem;
+  border-radius: 999px;
+  color: #a1a1aa;
+  background: rgb(255 255 255 / 7%);
+  font-size: 0.65rem;
+  text-align: center;
+}
+
+.queue-tab.is-selected {
+  border-color: rgb(110 231 183 / 22%);
+  color: #a7f3d0;
+  background: linear-gradient(135deg, rgb(16 185 129 / 15%), rgb(99 102 241 / 8%));
+  box-shadow: inset 0 1px rgb(255 255 255 / 5%), 0 4px 18px rgb(16 185 129 / 6%);
+}
+
+.queue-tab.is-selected span { color: #d1fae5; background: rgb(16 185 129 / 17%); }
+
+.focus-toggle {
+  flex: 0 0 auto;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.7rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.focus-toggle.is-active {
+  border-color: rgb(129 140 248 / 35%);
+  color: #c4b5fd;
+  background: rgb(99 102 241 / 12%);
+}
+
+.focus-toggle:disabled { cursor: not-allowed; opacity: 0.4; }
+
+.focus-card {
+  width: min(100%, 54rem);
+  min-height: 24rem;
+  margin: clamp(1.5rem, 6vh, 4rem) auto;
+  padding: clamp(1.4rem, 5vw, 3.5rem);
+  border: 1px solid rgb(110 231 183 / 18%);
+  border-radius: 1.75rem;
+  background:
+    radial-gradient(ellipse at 12% 0%, rgb(16 185 129 / 11%), transparent 28rem),
+    radial-gradient(ellipse at 100% 100%, rgb(99 102 241 / 8%), transparent 27rem),
+    linear-gradient(145deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 2%));
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 2%), 0 30px 90px rgb(0 0 0 / 35%);
+  animation: card-arrive 380ms ease both;
+}
+
+.focus-summary {
+  color: #e4e4e7;
+  font-size: clamp(1.1rem, 2.5vw, 1.5rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.65;
+}
+
+.focus-player-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+}
+
+.focus-player-controls button {
+  min-height: 2.75rem;
+  padding: 0.65rem 0.95rem;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 0.85rem;
+  color: #d4d4d8;
+  background: rgb(255 255 255 / 4%);
+}
+
+.focus-player-controls button:disabled { cursor: not-allowed; opacity: 0.35; }
+.focus-player-controls .focus-play-button { border-color: rgb(110 231 183 / 25%); color: #052e22; background: #6ee7b7; font-weight: 750; }
+.focus-player-controls .focus-flag-button { margin-left: auto; }
+
+.focus-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.8rem 1.2rem;
+  color: #71717a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.65rem;
+}
+
+.focus-shortcuts span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.focus-shortcuts kbd { padding: 0.2rem 0.38rem; border: 1px solid rgb(255 255 255 / 12%); border-radius: 0.35rem; color: #d4d4d8; }
+
+.filter-empty-state {
+  padding: 2.5rem 1rem;
+  border: 1px dashed rgb(255 255 255 / 12%);
+  border-radius: 1.25rem;
+  color: #a1a1aa;
+  text-align: center;
+}
+
+.player-caption-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.turn-state {
+  flex: 0 0 auto;
+  padding: 0.22rem 0.55rem;
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 999px;
+  color: #a1a1aa;
+  background: rgb(255 255 255 / 4%);
+  font-size: 0.58rem;
+  font-weight: 750;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.turn-state.state-speaking { border-color: rgb(110 231 183 / 24%); color: #a7f3d0; background: rgb(16 185 129 / 9%); }
+.turn-state.state-listening { border-color: rgb(251 113 133 / 28%); color: #fda4af; background: rgb(244 63 94 / 9%); }
+.turn-state.state-thinking { border-color: rgb(129 140 248 / 28%); color: #c4b5fd; background: rgb(99 102 241 / 9%); }
+
+.player-caption {
+  min-width: 0;
+  overflow: hidden;
+  color: #a1a1aa;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 220ms ease, text-shadow 220ms ease;
+}
+
+.player-caption.is-speaking { color: #e4e4e7; text-shadow: 0 0 18px rgb(110 231 183 / 18%); }
+
+@media (max-width: 640px) {
+  .hero-panel { flex-direction: column; align-items: flex-start; }
+  .hero-voice-controls { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
+  .voice-command-chips { max-width: min(75%, 22rem); justify-content: flex-end; }
+  .voice-command-chips > span { text-align: right; }
+  .queue-tabs { gap: 0.25rem; }
+  .queue-tab { padding-inline: 0.65rem; }
+  .focus-card { min-height: auto; margin-block: 1.25rem; border-radius: 1.3rem; }
+  .focus-player-controls .focus-flag-button { margin-left: 0; }
+  .player-caption-row { gap: 0.45rem; }
+  .player-caption { font-size: 0.65rem; }
+}
+
 ::selection {
   color: #09090b;
   background: #6ee7b7;

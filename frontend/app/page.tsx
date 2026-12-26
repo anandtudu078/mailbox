@@ -4,6 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const BUCKETS = ["URGENT", "UNCERTAIN", "FYI", "NOISE"] as const;
 type Bucket = (typeof BUCKETS)[number];
+const QUEUE_FILTERS = ["ALL", ...BUCKETS] as const;
+type QueueFilter = (typeof QUEUE_FILTERS)[number];
+const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop"] as const;
+type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 
 interface EmailRecord {
   id: string;
@@ -127,8 +131,11 @@ export default function InboxPage() {
   const [addressCopied, setAddressCopied] = useState(false);
   const [emails, setEmails] = useState<EmailRecord[]>([]);
   const [counts, setCounts] = useState(EMPTY_COUNTS);
+  const [activeFilter, setActiveFilter] = useState<QueueFilter>("ALL");
+  const [focusMode, setFocusMode] = useState(false);
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [speechBusy, setSpeechBusy] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(1);
   const [queueLoading, setQueueLoading] = useState(true);
@@ -160,6 +167,26 @@ export default function InboxPage() {
 
   const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
+  const focusEmail = activeEmail ?? emails[0] ?? null;
+  const filteredEmails = useMemo(
+    () => activeFilter === "ALL" ? emails : emails.filter((email) => email.bucket === activeFilter),
+    [activeFilter, emails],
+  );
+  const activeTranslation = activeEmail ? translations[activeEmail.id] : undefined;
+  const currentCaption = activeEmail
+    ? [
+        activeTranslation?.summary ?? activeEmail.summary,
+        (activeTranslation?.action_item ?? activeEmail.action_item)
+          ? `Action item: ${activeTranslation?.action_item ?? activeEmail.action_item}`
+          : "",
+        activeEmail.deadline ? `Deadline: ${activeEmail.deadline}` : "",
+      ].filter(Boolean).join(" ")
+    : "";
+  const turnTakingState: "Idle" | "Speaking" | "Listening" | "Thinking" = recording
+    ? "Listening"
+    : voiceBusy || speechBusy || Object.values(translatingIds).some(Boolean)
+      ? "Thinking"
+      : isPlaying ? "Speaking" : "Idle";
 
   const showWakeupStatusOnSlowRequest = useCallback(async <T,>(request: () => Promise<T>): Promise<T> => {
     let wakeupShown = false;
@@ -257,10 +284,23 @@ export default function InboxPage() {
   useEffect(() => {
     const handlePlaybackShortcut = (event: KeyboardEvent) => {
       const target = event.target;
-      if (target instanceof HTMLElement && (
-        target.isContentEditable
-        || target.matches("input, textarea, select, button, [role='textbox']")
-      )) return;
+      const isEditable = target instanceof HTMLElement && (
+        target.isContentEditable || target.matches("input, textarea, select, [role='textbox']")
+      );
+      if (isEditable) return;
+
+      if (event.key === "Escape" && focusMode) {
+        setFocusMode(false);
+        return;
+      }
+      if (event.key.toLowerCase() === "f" && focusMode && activeEmail) {
+        event.preventDefault();
+        void toggleEmailFlag(activeEmail).catch((flagError: unknown) => {
+          setError(flagError instanceof Error ? flagError.message : "Could not update this email's flag.");
+        });
+        return;
+      }
+      if (event.code === "Space" && target instanceof HTMLElement && target.matches("button")) return;
 
       if (event.code === "Space" && activeEmail) {
         event.preventDefault();
@@ -276,7 +316,7 @@ export default function InboxPage() {
 
     window.addEventListener("keydown", handlePlaybackShortcut);
     return () => window.removeEventListener("keydown", handlePlaybackShortcut);
-  }, [activeEmail, currentEmailId, emails, isPlaying]);
+  }, [activeEmail, currentEmailId, emails, focusMode, isPlaying]);
 
   async function copyForwardingAddress() {
     if (!sessionId) return;
@@ -330,6 +370,7 @@ export default function InboxPage() {
     setError("");
     setCurrentEmailId(email.id);
     setIsPlaying(false);
+    setSpeechBusy(true);
     setPlaybackProgress(0);
     audioRef.current?.pause();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
@@ -361,8 +402,14 @@ export default function InboxPage() {
       player.playbackRate = playbackSpeed;
       audioRef.current = player;
       audioEmailIdRef.current = email.id;
-      player.onplay = () => setIsPlaying(true);
-      player.onpause = () => setIsPlaying(false);
+      player.onplay = () => {
+        setSpeechBusy(false);
+        setIsPlaying(true);
+      };
+      player.onpause = () => {
+        setSpeechBusy(false);
+        setIsPlaying(false);
+      };
       player.ontimeupdate = () => {
         if (Number.isFinite(player.duration) && player.duration > 0) {
           setPlaybackProgress((player.currentTime / player.duration) * 100);
@@ -381,6 +428,7 @@ export default function InboxPage() {
       await player.play();
     } catch (playError) {
       if (requestId === audioRequestIdRef.current) {
+        setSpeechBusy(false);
         setError(playError instanceof Error ? playError.message : "Could not play this email.");
       }
     }
@@ -409,6 +457,65 @@ export default function InboxPage() {
       ? (direction === 1 ? 0 : emails.length - 1)
       : Math.min(Math.max(currentIndex + direction, 0), emails.length - 1);
     void playEmail(emails[destinationIndex]);
+  }
+
+  async function toggleEmailFlag(email: EmailRecord): Promise<EmailRecord> {
+    if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
+    const response = await fetch(
+      `${API_BASE}/session/flag/${encodeURIComponent(email.id)}?session_id=${encodeURIComponent(sessionId)}`,
+      { method: "POST" },
+    );
+    if (!response.ok) throw new Error(await responseError(response));
+    const result = (await response.json()) as { email: EmailRecord };
+    setEmails((current) => current.map((item) => item.id === result.email.id ? result.email : item));
+    return result.email;
+  }
+
+  function applyVoiceResponse(result: VoiceResponse) {
+    setVoiceResult(result);
+    setCurrentEmailId(result.current_email_id);
+    if (result.intent === "stop") {
+      audioRef.current?.pause();
+    } else if (["next", "previous", "skip"].includes(result.intent)
+      && audioEmailIdRef.current !== result.current_email_id) {
+      audioRef.current?.pause();
+    } else if (result.intent === "repeat" || result.intent === "summarize") {
+      const target = emails.find((email) => email.id === result.current_email_id);
+      if (target) void playEmail(target);
+    }
+  }
+
+  async function runVoiceCommandChip(command: VoiceCommand) {
+    if (emails.length === 0) return;
+    const currentIndex = emails.findIndex((email) => email.id === currentEmailId);
+    let target = activeEmail ?? emails[0];
+    let spokenReply = "";
+
+    if (command === "next" || command === "previous") {
+      const direction = command === "next" ? 1 : -1;
+      const destinationIndex = currentIndex < 0
+        ? (direction === 1 ? 0 : emails.length - 1)
+        : Math.min(Math.max(currentIndex + direction, 0), emails.length - 1);
+      target = emails[destinationIndex];
+      audioRef.current?.pause();
+      spokenReply = `${command === "next" ? "Next" : "Previous"} email: ${target.subject}.`;
+    } else if (command === "flag") {
+      target = await toggleEmailFlag(target);
+      spokenReply = `${target.flagged ? "Flagged" : "Removed the flag from"}: ${target.subject}.`;
+    } else if (command === "repeat") {
+      spokenReply = `Repeating: ${target.subject}. ${activeTranslation?.summary ?? target.summary}`;
+    } else if (command === "summarize") {
+      spokenReply = activeTranslation?.summary ?? target.summary;
+    } else {
+      spokenReply = "Playback stopped. Your place in the queue is saved.";
+    }
+
+    applyVoiceResponse({
+      transcript: command,
+      intent: command,
+      spoken_reply: spokenReply,
+      current_email_id: target.id,
+    });
   }
 
   async function uploadDictateReply(email: EmailRecord, recording: Blob | File) {
@@ -493,9 +600,7 @@ export default function InboxPage() {
       const response = await fetch(`${API_BASE}/voice/command`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await responseError(response));
       const result = (await response.json()) as VoiceResponse;
-      setVoiceResult(result);
-      setCurrentEmailId(result.current_email_id);
-      if (result.intent === "stop") audioRef.current?.pause();
+      applyVoiceResponse(result);
       await refreshQueue(false, true);
     } catch (voiceError) {
       setError(voiceError instanceof Error ? voiceError.message : "Could not process the voice command.");
@@ -580,9 +685,27 @@ export default function InboxPage() {
             <h1>Less inbox. More signal.</h1>
             <p className="mt-3">A calm, priority-ranked listening queue—so the messages that matter find their way to you.</p>
           </div>
-          <div className={`voice-orb ${recording || voiceBusy ? "is-listening" : isPlaying ? "is-playing" : ""}`} role="img" aria-label={recording || voiceBusy ? "Listening for a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}>
-            <div className="orb-bars" aria-hidden="true">
-              {Array.from({ length: 7 }, (_, index) => <span key={index} />)}
+          <div className="hero-voice-controls">
+            <div className={`voice-orb ${recording || voiceBusy ? "is-listening" : isPlaying ? "is-playing" : ""}`} role="img" aria-label={recording || voiceBusy ? "Listening for a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}>
+              <div className="orb-bars" aria-hidden="true">
+                {Array.from({ length: 7 }, (_, index) => <span key={index} />)}
+              </div>
+            </div>
+            <div className="voice-command-chips" aria-label="Try a voice command">
+              <span>Try saying</span>
+              {VOICE_COMMANDS.map((command) => (
+                <button
+                  className="voice-command-chip"
+                  disabled={emails.length === 0 || voiceBusy || recording}
+                  key={command}
+                  onClick={() => void runVoiceCommandChip(command).catch((commandError: unknown) => {
+                    setError(commandError instanceof Error ? commandError.message : "Could not run that command.");
+                  })}
+                  type="button"
+                >
+                  “{command}”
+                </button>
+              ))}
             </div>
           </div>
         </section>
@@ -703,7 +826,21 @@ export default function InboxPage() {
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#718078]">Your queue</p>
               <h1 className="mt-1 text-2xl font-semibold tracking-tight">Inbox overview</h1>
             </div>
-            <p className="text-sm text-[#718078]">{emails.length} {emails.length === 1 ? "email" : "emails"}</p>
+            <div className="flex items-center gap-3">
+              <p className="text-sm text-[#718078]">{emails.length} {emails.length === 1 ? "email" : "emails"}</p>
+              <button
+                aria-pressed={focusMode}
+                className={`focus-toggle ${focusMode ? "is-active" : ""}`}
+                disabled={emails.length === 0}
+                onClick={() => {
+                  if (!focusMode && !activeEmail && emails[0]) setCurrentEmailId(emails[0].id);
+                  setFocusMode((enabled) => !enabled);
+                }}
+                type="button"
+              >
+                {focusMode ? "Exit focus" : "Focus mode"}
+              </button>
+            </div>
           </div>
 
           {emails.length === 0 && !queueLoading ? (
@@ -743,11 +880,82 @@ export default function InboxPage() {
                 </a>
               </div>
             </div>
-          ) : (
+          ) : emails.length > 0 && (
+            <>
+              <nav className="queue-tabs" aria-label="Filter inbox by priority" role="tablist">
+                {QUEUE_FILTERS.map((filter) => {
+                  const count = filter === "ALL" ? emails.length : emails.filter((email) => email.bucket === filter).length;
+                  const label = filter === "ALL" ? "All" : filter === "URGENT" ? "Urgent" : filter === "UNCERTAIN" ? "Uncertain" : filter === "FYI" ? "FYI" : "Noise";
+                  return (
+                    <button
+                      aria-selected={activeFilter === filter}
+                      className={`queue-tab ${activeFilter === filter ? "is-selected" : ""}`}
+                      key={filter}
+                      onClick={() => setActiveFilter(filter)}
+                      role="tab"
+                      type="button"
+                    >
+                      {label}<span>{count}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {focusMode && focusEmail ? (
+                <article className="focus-card" aria-label="Focused email">
+                  <div className="mb-5 flex flex-wrap items-center gap-2">
+                    <span className={`bucket-pill bucket-${focusEmail.bucket.toLowerCase()} rounded-full px-3 py-1 text-xs font-bold tracking-[0.13em]`}>
+                      {focusEmail.bucket === "URGENT" ? "Urgent" : focusEmail.bucket === "UNCERTAIN" ? "Uncertain" : focusEmail.bucket === "FYI" ? "FYI" : "Noise"}
+                    </span>
+                    {focusEmail.flagged && <span className="text-xs font-semibold text-amber-300">★ Flagged</span>}
+                    <span className="ml-auto text-xs text-[#718078]">Focus mode · {emails.findIndex((email) => email.id === focusEmail.id) + 1} of {emails.length}</span>
+                  </div>
+                  <p className="truncate text-sm text-[#a1a1aa]">{focusEmail.sender}</p>
+                  <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">{focusEmail.subject}</h2>
+                  <p className="focus-summary mt-6" aria-live="polite">
+                    {translations[focusEmail.id]?.summary ?? focusEmail.summary}
+                  </p>
+                  {translations[focusEmail.id] && (
+                    <p className="mt-3 text-xs font-medium text-emerald-300">
+                      Translated · {TRANSLATION_LANGUAGES.find((language) => language.code === translations[focusEmail.id].target_language_code)?.label ?? translations[focusEmail.id].target_language_code}
+                    </p>
+                  )}
+                  {(translations[focusEmail.id]?.action_item ?? focusEmail.action_item) && (
+                    <p className="mt-4 text-sm leading-6 text-[#a1a1aa]">
+                      <span className="font-semibold text-zinc-200">Action:</span> {translations[focusEmail.id]?.action_item ?? focusEmail.action_item}
+                    </p>
+                  )}
+                  <div className="focus-player-controls mt-8">
+                    <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button">‹</button>
+                    <button
+                      className="focus-play-button"
+                      onClick={() => {
+                        if (focusEmail.id === currentEmailId) togglePlayback();
+                        else void playEmail(focusEmail);
+                      }}
+                      type="button"
+                    >
+                      {focusEmail.id === currentEmailId && isPlaying ? "Ⅱ Pause" : "▶ Play summary"}
+                    </button>
+                    <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button">›</button>
+                    <button className="focus-flag-button" onClick={() => void toggleEmailFlag(focusEmail).catch((flagError: unknown) => setError(flagError instanceof Error ? flagError.message : "Could not update this email's flag."))} type="button">
+                      {focusEmail.flagged ? "Unflag" : "Flag email"}
+                    </button>
+                  </div>
+                  <div className="focus-shortcuts mt-6" aria-label="Focus mode keyboard shortcuts">
+                    <span><kbd>Space</kbd> play/pause</span>
+                    <span><kbd>↑</kbd><kbd>↓</kbd> previous/next</span>
+                    <span><kbd>F</kbd> flag</span>
+                    <span><kbd>Esc</kbd> exit focus</span>
+                  </div>
+                </article>
+              ) : filteredEmails.length === 0 ? (
+                <div className="filter-empty-state" role="status">No emails in this priority bucket yet.</div>
+              ) : (
             <div className="space-y-4">
-              {emails.map((email, index) => (
+              {filteredEmails.map((email, index) => (
                 <article
-                  key={email.id}
+                  key={`${activeFilter}-${email.id}`}
                   ref={(element) => { emailCardRefs.current[email.id] = element; }}
                   aria-current={email.id === currentEmailId ? "true" : undefined}
                   className={`queue-card scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm sm:p-6 ${email.id === currentEmailId ? "is-active" : ""}`}
@@ -873,6 +1081,8 @@ export default function InboxPage() {
                 </article>
               ))}
             </div>
+              )}
+            </>
           )}
         </section>
         <footer className="mt-10 border-t border-[#e1e7e1] pt-5 text-center text-xs text-[#87938c]">
@@ -934,6 +1144,14 @@ export default function InboxPage() {
           </div>
           <div className="mx-auto mt-1 max-w-6xl sm:hidden">
             <p className="truncate text-center text-xs font-medium text-[#53645a]">{activeEmail.subject}</p>
+          </div>
+          <div className="player-caption-row mx-auto mt-2 max-w-6xl">
+            <span className={`turn-state state-${turnTakingState.toLowerCase()}`} aria-label={`Turn-taking state: ${turnTakingState}`}>
+              {turnTakingState}
+            </span>
+            <p className={`player-caption ${isPlaying ? "is-speaking" : ""}`} aria-live="polite" title={currentCaption}>
+              {currentCaption || "Ready when you are — press play to listen."}
+            </p>
           </div>
         </div>
       )}
