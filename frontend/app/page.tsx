@@ -148,6 +148,20 @@ function getQuickActions(email: EmailRecord): QuickAction[] {
   return actions.slice(0, 3);
 }
 
+function getCalendarEventUrl(email: EmailRecord, deadline: string): string {
+  const details = [
+    `From: ${email.sender}`,
+    email.summary,
+    deadline ? `Deadline: ${deadline}` : "",
+  ].filter(Boolean).join("\n\n");
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: email.subject || "Email follow-up",
+    details,
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
 async function responseError(response: Response): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
   if (body && typeof body === "object" && "detail" in body) {
@@ -211,6 +225,7 @@ export default function InboxPage() {
   const [forwardingGuide, setForwardingGuide] = useState<ForwardingGuide>("gmail");
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [testEmailError, setTestEmailError] = useState("");
+  const [briefingGreeting, setBriefingGreeting] = useState("Your daily briefing");
   const [clearConfirmationOpen, setClearConfirmationOpen] = useState(false);
   const [clearingInbox, setClearingInbox] = useState(false);
   const [privacyToast, setPrivacyToast] = useState("");
@@ -323,6 +338,12 @@ export default function InboxPage() {
     [emails, skipNoise],
   );
   const briefingDurationSeconds = readyBriefingEmails.length * 12;
+  const briefingMetricFilters = [
+    { bucket: "URGENT", label: "Urgent", tone: "urgent" },
+    { bucket: "UNCERTAIN", label: "Needs Review", tone: "uncertain" },
+    { bucket: "FYI", label: "FYI", tone: "fyi" },
+    { bucket: "NOISE", label: "Noise Filtered", tone: "noise" },
+  ] as const;
   const courierUnreadCount = inboxZero ? 0 : emails.filter((email) =>
     !briefingClearedIds.includes(email.id) && !courierHiddenEmailIds.includes(email.id),
   ).length;
@@ -774,6 +795,11 @@ export default function InboxPage() {
 
   useEffect(() => {
     setSessionId(getPersistentSessionId());
+  }, []);
+
+  useEffect(() => {
+    const hour = new Date().getHours();
+    setBriefingGreeting(hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening");
   }, []);
 
   useEffect(() => {
@@ -2641,6 +2667,33 @@ export default function InboxPage() {
                     <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
                   </div>
                 </div>
+                <section className="daily-briefing-snapshot" aria-label="Daily briefing snapshot">
+                  <div className="daily-briefing-copy">
+                    <h2>{briefingGreeting}, here’s your inbox</h2>
+                    <p aria-live="polite">{readyBriefingEmails.length} {readyBriefingEmails.length === 1 ? "email" : "emails"} ready · ~{formatDuration(briefingDurationSeconds)} voice briefing</p>
+                  </div>
+                  <div className="daily-briefing-metrics" aria-label="Inbox category counts">
+                    {briefingMetricFilters.map(({ bucket, label, tone }) => (
+                      <button
+                        aria-pressed={activeFilter === bucket}
+                        className={`daily-briefing-metric tone-${tone} ${activeFilter === bucket ? "is-selected" : ""}`}
+                        key={bucket}
+                        onClick={() => { setDashboardView("inbox"); setActiveFilter(bucket); }}
+                        type="button"
+                      >
+                        <span>{label}</span><b>{counts[bucket]}</b>
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    className="triage-primary-button daily-briefing-play"
+                    disabled={briefingCtaDisabled}
+                    onClick={handleBriefingAction}
+                    type="button"
+                  >
+                    <span aria-hidden="true">▶</span>{briefingActive ? isPlaying ? "Pause Briefing" : "Resume Briefing" : inboxZero ? "Replay Briefing" : "Play Briefing"}
+                  </button>
+                </section>
                 <div className="triage-queue-meta"><span>{filteredDashboardEmails.length} {filteredDashboardEmails.length === 1 ? "message" : "messages"}</span><span>Sorted by priority</span></div>
                 {queueLoading && emails.length === 0 ? <div className="triage-empty-state"><span className="triage-loading-dot" /><strong>Connecting to your inbox…</strong><p>Your private queue will appear here.</p></div>
                   : filteredDashboardEmails.length ? (
@@ -2650,6 +2703,7 @@ export default function InboxPage() {
                           ? translations[email.id]
                           : undefined;
                         const quickActions = getQuickActions(email);
+                        const deadlineAction = quickActions.find((action) => action.kind === "deadline");
                         const done = doneEmailIds.includes(email.id);
                         return (
                           <article
@@ -2690,6 +2744,17 @@ export default function InboxPage() {
                                       </span>
                                     );
                                   })}
+                                  {deadlineAction && (
+                                    <button
+                                      aria-label={`Add ${email.subject} to Google Calendar`}
+                                      className="triage-quick-action triage-calendar-action"
+                                      onClick={() => window.open(getCalendarEventUrl(email, deadlineAction.label), "_blank", "noopener,noreferrer")}
+                                      title="Create a Google Calendar event"
+                                      type="button"
+                                    >
+                                      <span aria-hidden="true">▦</span>Add to Calendar
+                                    </button>
+                                  )}
                                 </div>
                               )}
                               {translated && <p className="triage-translated-label">Translated · {TRANSLATION_LANGUAGES.find((item) => item.code === translated.target_language_code)?.label ?? "Hindi"}</p>}
