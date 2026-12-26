@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from copy import deepcopy
 import hashlib
@@ -31,6 +32,7 @@ class _FakeCursor:
 class _FakeCollection:
     def __init__(self) -> None:
         self.documents: list[dict[str, Any]] = []
+        self.indexes: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     @staticmethod
     def _matches(document: dict[str, Any], query: dict[str, Any]) -> bool:
@@ -42,7 +44,8 @@ class _FakeCollection:
                 return False
         return True
 
-    async def create_index(self, *_: Any, **__: Any) -> None:
+    async def create_index(self, *args: Any, **kwargs: Any) -> None:
+        self.indexes.append((args, kwargs))
         return None
 
     async def drop_index(self, _name: str) -> None:
@@ -56,6 +59,9 @@ class _FakeCollection:
             (deepcopy(document) for document in self.documents if self._matches(document, query)),
             None,
         )
+
+    async def insert_one(self, document: dict[str, Any]) -> None:
+        self.documents.append(deepcopy(document))
 
     def find(self, query: dict[str, Any]) -> _FakeCursor:
         return _FakeCursor(
@@ -106,15 +112,25 @@ class _FakeCollection:
     async def count_documents(self, query: dict[str, Any]) -> int:
         return sum(self._matches(document, query) for document in self.documents)
 
+    async def delete_one(self, query: dict[str, Any]) -> None:
+        self.documents = [document for document in self.documents if not self._matches(document, query)]
+
+    async def delete_many(self, query: dict[str, Any]) -> SimpleNamespace:
+        before = len(self.documents)
+        self.documents = [document for document in self.documents if not self._matches(document, query)]
+        return SimpleNamespace(deleted_count=before - len(self.documents))
+
 
 @pytest.fixture
 def api_client(monkeypatch: pytest.MonkeyPatch):
     emails = _FakeCollection()
     sessions = _FakeCollection()
+    raw_email_bodies = _FakeCollection()
     monkeypatch.setattr(inbox.settings, "resend_webhook_secret", "")
     monkeypatch.setattr(inbox.settings, "allow_unsigned_webhooks", True)
     monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
     monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
+    monkeypatch.setattr(db, "get_raw_email_bodies_collection", lambda: raw_email_bodies)
 
     def classify(_: str, subject: str, body: str) -> dict[str, float]:
         content = f"{subject} {body}".casefold()
@@ -255,10 +271,14 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     duplicate = client.post("/webhooks/inbound", json=payload)
 
     assert first.status_code == duplicate.status_code == 200
+    assert first.json()["status"] == "processing"
+    assert first.json()["id"] == "provider-message-123"
     assert first.json()["session_id"] == "ab12cd34"
-    assert first.json()["message_id"] == "provider-message-123"
-    assert first.json()["body_clean"] == "Read this update"
+    assert first.json()["body_clean"] == ""
+    assert duplicate.json()["status"] == "ready"
     assert len(emails.documents) == 1
+    assert emails.documents[0]["status"] == "ready"
+    assert emails.documents[0]["body_clean"] == "Read this update"
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
 
@@ -309,12 +329,16 @@ def test_resend_email_received_fetches_body_and_deduplicates(
     duplicate = client.post("/webhooks/inbound", json=event)
 
     assert first.status_code == duplicate.status_code == 200
+    assert first.json()["status"] == "processing"
     assert first.json()["id"] == "resend-email-123"
     assert first.json()["session_id"] == "resend12"
     assert first.json()["message_id"] == "provider-message-456"
-    assert first.json()["body_clean"] == "Fetched body"
-    assert first.json()["received_at"] == "2026-12-26T12:00:00Z"
+    assert first.json()["body_clean"] == ""
+    assert duplicate.json()["status"] == "ready"
     assert len(emails.documents) == 1
+    assert emails.documents[0]["status"] == "ready"
+    assert emails.documents[0]["body_clean"] == "Fetched body"
+    assert emails.documents[0]["received_at"] == "2026-12-26T12:00:00Z"
     assert fetches == ["resend-email-123"]
 
 
@@ -332,7 +356,7 @@ def test_resend_event_accepts_explicit_top_level_session_id(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, _, _ = api_client
+    client, emails, _ = api_client
     monkeypatch.setattr(inbox.settings, "resend_api_key", "resend-test-key")
     monkeypatch.setattr(
         inbox,
@@ -361,13 +385,14 @@ def test_resend_event_accepts_explicit_top_level_session_id(
 
     assert response.status_code == 200
     assert response.json()["session_id"] == "local-session"
+    assert response.json()["status"] == "processing"
 
 
 def test_resend_webhook_reports_missing_key_and_fetch_failures(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, _, _ = api_client
+    client, emails, _ = api_client
     monkeypatch.setattr(inbox.settings, "resend_api_key", "")
     event = {
         "type": "email.received",
@@ -381,7 +406,11 @@ def test_resend_webhook_reports_missing_key_and_fetch_failures(
     }
 
     missing_key = client.post("/webhooks/inbound", json=event)
-    assert missing_key.status_code == 503
+    assert missing_key.status_code == 200
+    assert missing_key.json()["status"] == "processing"
+    assert next(
+        doc for doc in emails.documents if doc["id"] == "resend-email-123"
+    )["status"] == "failed"
 
     monkeypatch.setattr(inbox.settings, "resend_api_key", "resend-test-key")
     monkeypatch.setattr(
@@ -394,8 +423,15 @@ def test_resend_webhook_reports_missing_key_and_fetch_failures(
             ),
         ),
     )
-    failed_fetch = client.post("/webhooks/inbound", json=event)
-    assert failed_fetch.status_code == 502
+    second_event = deepcopy(event)
+    second_event["data"]["email_id"] = "resend-email-124"
+    second_event["data"]["message_id"] = "provider-message-457"
+    failed_fetch = client.post("/webhooks/inbound", json=second_event)
+    assert failed_fetch.status_code == 200
+    assert failed_fetch.json()["status"] == "processing"
+    assert next(
+        doc for doc in emails.documents if doc["id"] == "resend-email-124"
+    )["status"] == "failed"
 
 
 def test_direct_json_ingest_uses_request_session_and_unsigned_webhook_policy(
@@ -460,9 +496,80 @@ def test_inbound_webhook_requires_valid_svix_signature(
 
     assert valid.status_code == 200
     assert valid.json()["session_id"] == "signed12"
+    assert valid.json()["status"] == "processing"
     assert missing_headers.status_code == 401
     assert invalid_signature.status_code == 401
     assert len(emails.documents) == 1
+
+
+def test_webhook_uses_svix_id_for_deduplication_when_message_id_is_missing(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    classify_email = inbox.sarvam_client.classify_email_prism
+    classify_calls: list[str] = []
+
+    def classify_once(sender: str, subject: str, body: str) -> dict[str, float]:
+        classify_calls.append(subject)
+        return classify_email(sender, subject, body)
+
+    monkeypatch.setattr(inbox.sarvam_client, "classify_email_prism", classify_once)
+    payload = {
+        "to": "inbox-svix1234@mail.example.test",
+        "from": "sender@example.test",
+        "subject": "No provider message id",
+        "text": "This body is processed only once.",
+    }
+    headers = {"svix-id": "svix-delivery-123"}
+
+    first = client.post("/webhooks/inbound", json=payload, headers=headers)
+    duplicate = client.post("/webhooks/inbound", json=payload, headers=headers)
+
+    assert first.status_code == duplicate.status_code == 200
+    assert first.json()["status"] == "processing"
+    assert duplicate.json()["status"] == "ready"
+    assert len(emails.documents) == 1
+    assert emails.documents[0]["message_id"] == "svix-delivery-123"
+    assert classify_calls == ["No provider message id"]
+    assert db.get_raw_email_bodies_collection().documents == []
+
+
+def test_clear_inbox_deletes_only_requested_session(api_client) -> None:
+    client, emails, _ = api_client
+    first = ingest_test_email(client, session_id="clear-me", message_id="clear-email-1")
+    ingest_test_email(client, session_id="keep-me", message_id="keep-email")
+    raw_bodies = db.get_raw_email_bodies_collection()
+    raw_bodies.documents.extend(
+        [
+            {"session_id": "clear-me", "email_id": first["id"]},
+            {"session_id": "keep-me", "email_id": "keep-email"},
+        ]
+    )
+
+    response = client.delete("/inbox/clear?session_id=clear-me")
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted_count": 1}
+    assert [document["session_id"] for document in emails.documents] == ["keep-me"]
+    assert [document["session_id"] for document in raw_bodies.documents] == ["keep-me"]
+
+
+def test_init_indexes_configures_seventy_two_hour_raw_body_ttl(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    emails = _FakeCollection()
+    sessions = _FakeCollection()
+    raw_bodies = _FakeCollection()
+    monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
+    monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
+    monkeypatch.setattr(db, "get_raw_email_bodies_collection", lambda: raw_bodies)
+
+    asyncio.run(db.init_indexes())
+
+    assert any(
+        args == ("raw_html_expires_at",)
+        and kwargs.get("expireAfterSeconds") == 0
+        for args, kwargs in raw_bodies.indexes
+    )
 
 
 def test_inbound_webhook_rejects_payloads_over_five_megabytes(api_client) -> None:

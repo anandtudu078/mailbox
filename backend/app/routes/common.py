@@ -38,7 +38,9 @@ async def get_or_create_session(session_id: str) -> PlaybackSession:
 
 async def list_email_records(session_id: str) -> list[EmailRecord]:
     """Return one session's emails in stable triage-priority and queue order."""
-    cursor = db.get_emails_collection().find({"session_id": session_id})
+    cursor = db.get_emails_collection().find(
+        {"session_id": session_id, "status": {"$ne": "processing"}}
+    )
     documents: list[dict[str, Any]] = await cursor.to_list(length=None)
     records = [EmailRecord.model_validate(document) for document in documents]
     return sorted(

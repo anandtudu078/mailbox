@@ -31,6 +31,7 @@ class EmailRecord(BaseModel):
     deadline: str | None
     queue_rank: int
     flagged: bool = False
+    status: str = "ready"
 
 
 class PlaybackSession(BaseModel):

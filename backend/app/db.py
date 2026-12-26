@@ -29,9 +29,19 @@ def get_sessions_collection() -> AsyncIOMotorCollection:
     return get_db()["playback_sessions"]
 
 
+def get_raw_email_bodies_collection() -> AsyncIOMotorCollection:
+    """Return the short-lived collection containing bodies during ingestion."""
+    return get_db()["raw_email_bodies"]
+
+
 async def init_indexes() -> None:
     """Migrate legacy email ownership and create per-session indexes."""
     emails = get_emails_collection()
+    await get_raw_email_bodies_collection().create_index(
+        "raw_html_expires_at",
+        expireAfterSeconds=0,
+        name="raw_html_expires_at_ttl",
+    )
     # Older installs used a globally unique id; it prevents separate sessions
     # from storing the same stable demo or provider message identifier.
     try:

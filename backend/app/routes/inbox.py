@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email import policy
 from email.header import decode_header, make_header
 from email.parser import BytesParser
@@ -12,7 +12,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 import resend
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pymongo.errors import DuplicateKeyError
@@ -292,6 +292,158 @@ async def _ingest_email_data(email_data: dict[str, Any], session_id: str) -> Ema
     return record
 
 
+async def _process_webhook_email(
+    email_filter: dict[str, str],
+    email_data: dict[str, Any],
+    resend_email_id: str | None = None,
+) -> None:
+    """Fetch, temporarily retain, and process an accepted webhook email."""
+    emails = db.get_emails_collection()
+    raw_bodies = db.get_raw_email_bodies_collection()
+    session_id = email_filter["session_id"]
+    email_id = email_filter["id"]
+    raw_filter = {"session_id": session_id, "email_id": email_id}
+    try:
+        received_at = email_data.get("received_at")
+        if resend_email_id:
+            if not settings.RESEND_API_KEY:
+                raise RuntimeError("RESEND_API_KEY is not configured")
+            received_email = await run_in_threadpool(_fetch_resend_email, resend_email_id)
+            text_body = _received_email_field(received_email, "text")
+            html_body = _received_email_field(received_email, "html")
+            text_body = text_body if isinstance(text_body, str) and text_body.strip() else None
+            html_body = html_body if isinstance(html_body, str) and html_body.strip() else None
+            raw_body = text_body or html_body
+            received_at = _received_email_field(received_email, "created_at") or received_at
+        else:
+            raw_body = email_data.get("body")
+        if not isinstance(raw_body, str) or not raw_body.strip():
+            raise ValueError("Inbound email body is empty")
+
+        await raw_bodies.replace_one(
+            raw_filter,
+            {
+                **raw_filter,
+                "message_id": email_data.get("message_id"),
+                "raw_html": raw_body,
+                "raw_html_expires_at": datetime.now(timezone.utc) + timedelta(hours=72),
+            },
+            upsert=True,
+        )
+        record = await _classify_and_summarize(
+            email_id=email_id,
+            session_id=session_id,
+            message_id=email_data.get("message_id"),
+            sender=str(email_data.get("sender") or "Unknown sender"),
+            subject=str(email_data.get("subject") or "No subject"),
+            raw_body=raw_body,
+            received_at=str(received_at or datetime.now(timezone.utc).isoformat()),
+        )
+        record = record.model_copy(
+            update={
+                "queue_rank": await emails.count_documents(
+                    {
+                        "session_id": session_id,
+                        "bucket": record.bucket.value,
+                        "id": {"$ne": email_id},
+                        "status": {"$ne": "processing"},
+                    }
+                )
+                + 1
+            }
+        )
+        await emails.update_one(
+            email_filter,
+            {"$set": {**record.model_dump(mode="json"), "status": "ready"}},
+        )
+    except Exception as exc:
+        logger.warning(
+            "Inbound email processing failed for session %s (%s)",
+            session_id,
+            type(exc).__name__,
+        )
+        try:
+            await emails.update_one(
+                email_filter,
+                {
+                    "$set": {
+                        "status": "failed",
+                        "body_clean": "",
+                        "bucket": TriageBucket.UNCERTAIN.value,
+                        "confidence": 0.0,
+                        "summary": "This email could not be processed. Please try forwarding it again.",
+                        "action_item": None,
+                        "deadline": None,
+                    }
+                },
+            )
+        except Exception as update_exc:
+            logger.warning(
+                "Could not mark webhook email failed (%s)", type(update_exc).__name__
+            )
+    finally:
+        try:
+            await raw_bodies.delete_one(raw_filter)
+        except Exception as cleanup_exc:
+            logger.warning(
+                "Could not remove temporary raw email body (%s)",
+                type(cleanup_exc).__name__,
+            )
+
+
+async def _reserve_webhook_email(
+    *,
+    email_id: str,
+    session_id: str,
+    message_id: str | None,
+    sender: str,
+    subject: str,
+) -> tuple[bool, EmailRecord]:
+    """Atomically reserve a session/message pair before scheduling processing."""
+    collection = db.get_emails_collection()
+    if message_id:
+        existing = await collection.find_one(
+            {"session_id": session_id, "message_id": message_id}
+        )
+        if existing is not None:
+            logger.info("Skipping already ingested webhook message for session %s", session_id)
+            return False, EmailRecord.model_validate(existing)
+
+    placeholder = EmailRecord(
+        id=email_id,
+        session_id=session_id,
+        message_id=message_id,
+        sender=sender,
+        subject=subject,
+        body_clean="",
+        received_at=datetime.now(timezone.utc).isoformat(),
+        bucket=TriageBucket.UNCERTAIN,
+        confidence=0.0,
+        summary="Processing email…",
+        action_item=None,
+        deadline=None,
+        queue_rank=0,
+        status="processing",
+    )
+    document = placeholder.model_dump(mode="json")
+    if message_id is None:
+        document.pop("message_id", None)
+    try:
+        await collection.insert_one(document)
+    except DuplicateKeyError:
+        duplicate_filter = (
+            {"session_id": session_id, "message_id": message_id}
+            if message_id
+            else {"session_id": session_id, "id": email_id}
+        )
+        existing = await collection.find_one(duplicate_filter)
+        if existing is not None:
+            logger.info("Skipping concurrent duplicate webhook for session %s", session_id)
+            return False, EmailRecord.model_validate(existing)
+        raise
+    return True, placeholder
+
+
 def _session_from_recipient(to_value: str | list[str] | None) -> str | None:
     """Extract the short session slug from an inbox forwarding address."""
     recipients = [to_value] if isinstance(to_value, str) else to_value or []
@@ -392,8 +544,9 @@ async def ingest_email(
 @router.post("/webhooks/inbound")
 async def inbound_email_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     session_id: str | None = Query(default=None, min_length=1),
-) -> Any:
+) -> EmailRecord | dict[str, str]:
     """Accept Resend receipt events and normalized local inbound payloads."""
     raw_body = await _read_inbound_webhook_body(request)
     _verify_inbound_webhook(request, raw_body)
@@ -433,51 +586,77 @@ async def inbound_email_webhook(
             detail="Provide a forwarding recipient or a valid session_id",
         )
     resolved_session = resolved_session.lower()
-    if event_type == "email.received":
-        resend_email_id = (payload.email_id or "").strip()
-        if not resend_email_id:
-            raise HTTPException(status_code=422, detail="Resend event is missing email_id")
-        message_id = payload.message_id or resend_email_id
-        existing = await db.get_emails_collection().find_one(
-            {"session_id": resolved_session, "message_id": message_id}
-        )
-        if existing is not None:
-            return EmailRecord.model_validate(existing)
-        if not settings.RESEND_API_KEY:
-            raise HTTPException(status_code=503, detail="RESEND_API_KEY is not configured")
-        try:
-            received_email = await run_in_threadpool(_fetch_resend_email, resend_email_id)
-        except Exception as exc:
-            logger.warning("Resend received-email fetch failed (%s)", type(exc).__name__)
-            raise HTTPException(status_code=502, detail="Could not fetch received email from Resend") from exc
-        text_body = _received_email_field(received_email, "text")
-        html_body = _received_email_field(received_email, "html")
-        text_body = text_body if isinstance(text_body, str) and text_body.strip() else None
-        html_body = html_body if isinstance(html_body, str) and html_body.strip() else None
-        body = text_body or html_body
-        if body is None:
-            raise HTTPException(status_code=502, detail="Resend returned no email body")
-        received_at = _received_email_field(received_email, "created_at")
-    else:
-        body = next(
-            (value for value in (payload.text, payload.body, payload.body_clean, payload.html) if value),
-            None,
-        )
-        received_at = payload.received_at
-    if body is None:
+    resend_email_id = (payload.email_id or "").strip() or None
+    if event_type == "email.received" and resend_email_id is None:
+        raise HTTPException(status_code=422, detail="Resend event is missing email_id")
+
+    body = None if event_type == "email.received" else next(
+        (value for value in (payload.text, payload.body, payload.body_clean, payload.html) if value),
+        None,
+    )
+    if event_type != "email.received" and body is None:
         raise HTTPException(status_code=422, detail="Inbound email requires text, body, or html")
 
-    return await _ingest_email_data(
-        {
-            "id": payload.email_id or payload.message_id or payload.id,
-            "message_id": payload.message_id or payload.email_id,
-            "sender": payload.from_address or payload.sender,
-            "subject": payload.subject,
-            "body": body,
-            "received_at": received_at,
-        },
-        resolved_session,
+    message_id = (
+        (payload.message_id or "").strip()
+        or request.headers.get("svix-id", "").strip()
+        or (resend_email_id or "")
+        or None
     )
+    email_id = str(payload.email_id or payload.id or message_id or uuid.uuid4())
+    sender = payload.from_address or payload.sender
+    email_data = {
+        "message_id": message_id,
+        "sender": sender,
+        "subject": payload.subject,
+        "body": body,
+        "received_at": payload.received_at,
+    }
+    email_filter = {"session_id": resolved_session, "id": email_id}
+    try:
+        reserved, response_record = await _reserve_webhook_email(
+            email_id=email_id,
+            session_id=resolved_session,
+            message_id=message_id,
+            sender=sender,
+            subject=payload.subject,
+        )
+    except Exception as exc:
+        logger.warning("Could not reserve inbound webhook email (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
+    if not reserved:
+        return response_record
+
+    background_tasks.add_task(
+        _process_webhook_email,
+        email_filter,
+        email_data,
+        resend_email_id,
+    )
+    return response_record
+
+
+@router.delete("/inbox/clear")
+async def clear_inbox(session_id: str = Query(..., min_length=1)) -> dict[str, int]:
+    """Delete all inbox emails and retained raw bodies for one session."""
+    try:
+        result = await db.get_emails_collection().delete_many({"session_id": session_id})
+        await db.get_raw_email_bodies_collection().delete_many({"session_id": session_id})
+        await db.get_sessions_collection().update_one(
+            {"session_id": session_id},
+            {
+                "$set": {
+                    "cursor_index": 0,
+                    "flagged_ids": [],
+                    "skipped_ids": [],
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            },
+        )
+    except Exception as exc:
+        logger.warning("Could not clear inbox for session (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Inbox storage is unavailable") from exc
+    return {"deleted_count": int(result.deleted_count)}
 
 
 @router.post("/inbox/{email_id}/translate")
