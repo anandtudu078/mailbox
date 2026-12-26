@@ -31,7 +31,7 @@ class Settings(BaseModel):
     prism_urgent_threshold: float = 0.65
     prism_noise_threshold: float = 0.70
     prism_min_confidence: float = 0.55
-    inbound_email_domain: str = "mail.yourdomain.com"
+    inbound_email_domain: str = "yiacaliesi.resend.app"
     inbound_webhook_secret: str = ""
 
     @property
@@ -98,7 +98,7 @@ def load_settings() -> Settings:
         prism_urgent_threshold=os.getenv("PRISM_URGENT_THRESHOLD", "0.65"),
         prism_noise_threshold=os.getenv("PRISM_NOISE_THRESHOLD", "0.70"),
         prism_min_confidence=os.getenv("PRISM_MIN_CONFIDENCE", "0.55"),
-        inbound_email_domain=os.getenv("INBOUND_EMAIL_DOMAIN", "mail.yourdomain.com").strip().lower(),
+        inbound_email_domain=os.getenv("INBOUND_EMAIL_DOMAIN", "yiacaliesi.resend.app").strip().lower(),
         inbound_webhook_secret=os.getenv("INBOUND_WEBHOOK_SECRET", "").strip(),
     )
 

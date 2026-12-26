@@ -26,6 +26,43 @@ button {
   cursor: pointer;
 }
 
+.waveform span {
+  width: 3px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #73aa8d;
+  transform: scaleY(0.8);
+}
+
+.waveform.is-playing span {
+  animation: waveform-pulse 900ms ease-in-out infinite;
+}
+
+.waveform.is-playing span:nth-child(2n) {
+  animation-delay: 120ms;
+}
+
+.waveform.is-playing span:nth-child(3n) {
+  animation-delay: 240ms;
+}
+
+@keyframes waveform-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(1.7);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waveform.is-playing span {
+    animation: none;
+    transform: scaleY(0.8);
+  }
+}
+
 ::selection {
   background: #ccebd9;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const BUCKETS = ["URGENT", "UNCERTAIN", "FYI", "NOISE"] as const;
 type Bucket = (typeof BUCKETS)[number];
@@ -9,6 +9,7 @@ interface EmailRecord {
   id: string;
   sender: string;
   subject: string;
+  body_clean?: string;
   summary: string;
   bucket: Bucket;
   confidence: number;
@@ -28,6 +29,7 @@ interface VoiceResponse {
   transcript: string;
   intent: string;
   spoken_reply: string;
+  current_email_id: string | null;
 }
 
 interface TranslationResult {
@@ -57,7 +59,8 @@ const TRANSLATION_LANGUAGES = [
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "mailbox_session_id";
-const DEFAULT_INBOUND_EMAIL_DOMAIN = "mail.yourdomain.com";
+const DEFAULT_INBOUND_EMAIL_DOMAIN = process.env.NEXT_PUBLIC_INBOUND_EMAIL_DOMAIN || "yiacaliesi.resend.app";
+const PLAYBACK_SPEEDS = [1, 1.25, 1.5] as const;
 const EMPTY_COUNTS: Record<Bucket, number> = {
   URGENT: 0,
   UNCERTAIN: 0,
@@ -93,6 +96,31 @@ function getPersistentSessionId(): string {
   return sessionId;
 }
 
+function getForwardingConfirmation(emails: EmailRecord[]) {
+  const email = emails.find((candidate) => {
+    const sender = candidate.sender.match(/<([^>]+)>/)?.[1] ?? candidate.sender;
+    return sender.trim().toLowerCase() === "forwarding-noreply@google.com"
+      || candidate.subject.toLowerCase().includes("gmail forwarding confirmation");
+  });
+  if (!email) return null;
+
+  const body = `${email.body_clean ?? ""}\n${email.summary}`;
+  const links = body.match(/https?:\/\/[^\s<>"']+/gi) ?? [];
+  const confirmationUrl = links.map((link) => link.replace(/[),.;:!?\]}]+$/, ""))
+    .find((link) => {
+      try {
+        const url = new URL(link);
+        return url.protocol === "https:" && (url.hostname === "google.com" || url.hostname.endsWith(".google.com"));
+      } catch {
+        return false;
+      }
+    }) ?? null;
+  const codeMatch = body.match(/(?:confirmation|verification|security|confirm(?:ation)?)(?:\s+code)?\D{0,24}(\d{4,8})/i)
+    ?? body.match(/(\d{4,8})\D{0,24}(?:confirmation|verification|security)\s*code/i);
+
+  return { email, confirmationUrl, code: codeMatch?.[1] ?? null };
+}
+
 export default function InboxPage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
@@ -100,6 +128,8 @@ export default function InboxPage() {
   const [emails, setEmails] = useState<EmailRecord[]>([]);
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [currentEmailId, setCurrentEmailId] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(1);
   const [queueLoading, setQueueLoading] = useState(true);
   const [wakingServer, setWakingServer] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -113,6 +143,7 @@ export default function InboxPage() {
   const [dictatingIds, setDictatingIds] = useState<Record<string, boolean>>({});
   const [replyTexts, setReplyTexts] = useState<Record<string, string>>({});
   const [replyRecordingId, setReplyRecordingId] = useState<string | null>(null);
+  const [confirmationCodeCopied, setConfirmationCodeCopied] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -121,7 +152,13 @@ export default function InboxPage() {
   const replyChunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+  const audioEmailIdRef = useRef<string | null>(null);
+  const audioRequestIdRef = useRef(0);
+  const emailCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const slowWakeupRequestsRef = useRef(0);
+
+  const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
+  const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
 
   const showWakeupStatusOnSlowRequest = useCallback(async <T,>(request: () => Promise<T>): Promise<T> => {
     let wakeupShown = false;
@@ -141,9 +178,9 @@ export default function InboxPage() {
     }
   }, []);
 
-  const refreshQueue = useCallback(async (showWakeupStatus = false) => {
+  const refreshQueue = useCallback(async (showWakeupStatus = false, silent = false) => {
     if (!sessionId) return;
-    setQueueLoading(true);
+    if (!silent) setQueueLoading(true);
     try {
       const loadQueue = async () => {
         const response = await fetch(
@@ -160,13 +197,15 @@ export default function InboxPage() {
         setCounts(
           Object.fromEntries(BUCKETS.map((bucket) => [bucket, grouped[bucket].length])) as Record<Bucket, number>,
         );
-        setCurrentEmailId(payload.cursor?.current_email_id ?? null);
-        setError("");
+        if (!silent) {
+          setCurrentEmailId(payload.cursor?.current_email_id ?? null);
+          setError("");
+        }
       };
       if (showWakeupStatus) await showWakeupStatusOnSlowRequest(loadQueue);
       else await loadQueue();
     } finally {
-      setQueueLoading(false);
+      if (!silent) setQueueLoading(false);
     }
   }, [sessionId, showWakeupStatusOnSlowRequest]);
 
@@ -191,6 +230,29 @@ export default function InboxPage() {
     };
   }, [refreshQueue, sessionId]);
 
+  useEffect(() => {
+    if (!sessionId) return;
+    const pollWhenVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshQueue(false, true).catch(() => undefined);
+      }
+    };
+    const interval = window.setInterval(pollWhenVisible, 15_000);
+    document.addEventListener("visibilitychange", pollWhenVisible);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", pollWhenVisible);
+    };
+  }, [refreshQueue, sessionId]);
+
+  useEffect(() => {
+    if (currentEmailId) emailCardRefs.current[currentEmailId]?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [currentEmailId]);
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = playbackSpeed;
+  }, [playbackSpeed]);
+
   async function copyForwardingAddress() {
     if (!sessionId) return;
     try {
@@ -199,6 +261,17 @@ export default function InboxPage() {
       window.setTimeout(() => setAddressCopied(false), 1800);
     } catch {
       setError("Could not copy the forwarding address. Please copy it manually.");
+    }
+  }
+
+  async function copyConfirmationCode() {
+    if (!forwardingConfirmation?.code) return;
+    try {
+      await navigator.clipboard.writeText(forwardingConfirmation.code);
+      setConfirmationCodeCopied(true);
+      window.setTimeout(() => setConfirmationCodeCopied(false), 1800);
+    } catch {
+      setError("Could not copy the confirmation code. Please copy it manually.");
     }
   }
 
@@ -228,7 +301,10 @@ export default function InboxPage() {
 
   async function playEmail(email: EmailRecord) {
     if (!sessionId) return;
+    const requestId = ++audioRequestIdRef.current;
     setError("");
+    setCurrentEmailId(email.id);
+    setIsPlaying(false);
     audioRef.current?.pause();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     try {
@@ -251,18 +327,56 @@ export default function InboxPage() {
         `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
       );
       if (!response.ok) throw new Error(await responseError(response));
-      const audioUrl = URL.createObjectURL(await response.blob());
+      const audioBlob = await response.blob();
+      if (requestId !== audioRequestIdRef.current) return;
+      const audioUrl = URL.createObjectURL(audioBlob);
       audioUrlRef.current = audioUrl;
       const player = new Audio(audioUrl);
+      player.playbackRate = playbackSpeed;
       audioRef.current = player;
+      audioEmailIdRef.current = email.id;
+      player.onplay = () => setIsPlaying(true);
+      player.onpause = () => setIsPlaying(false);
       player.onended = () => {
+        setIsPlaying(false);
         URL.revokeObjectURL(audioUrl);
         if (audioUrlRef.current === audioUrl) audioUrlRef.current = null;
+        if (audioRef.current === player) {
+          audioRef.current = null;
+          audioEmailIdRef.current = null;
+        }
       };
       await player.play();
     } catch (playError) {
-      setError(playError instanceof Error ? playError.message : "Could not play this email.");
+      if (requestId === audioRequestIdRef.current) {
+        setError(playError instanceof Error ? playError.message : "Could not play this email.");
+      }
     }
+  }
+
+  function togglePlayback() {
+    if (!activeEmail) return;
+    const player = audioRef.current;
+    if (player && audioEmailIdRef.current === currentEmailId && !player.paused) {
+      player.pause();
+      return;
+    }
+    if (player && audioEmailIdRef.current === currentEmailId) {
+      void player.play().catch((playError: unknown) => {
+        setError(playError instanceof Error ? playError.message : "Could not resume audio playback.");
+      });
+      return;
+    }
+    void playEmail(activeEmail);
+  }
+
+  function playAdjacentEmail(direction: -1 | 1) {
+    if (emails.length === 0) return;
+    const currentIndex = emails.findIndex((email) => email.id === currentEmailId);
+    const destinationIndex = currentIndex < 0
+      ? (direction === 1 ? 0 : emails.length - 1)
+      : Math.min(Math.max(currentIndex + direction, 0), emails.length - 1);
+    void playEmail(emails[destinationIndex]);
   }
 
   async function uploadDictateReply(email: EmailRecord, recording: Blob | File) {
@@ -346,8 +460,11 @@ export default function InboxPage() {
       form.append("session_id", sessionId);
       const response = await fetch(`${API_BASE}/voice/command`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await responseError(response));
-      setVoiceResult((await response.json()) as VoiceResponse);
-      await refreshQueue();
+      const result = (await response.json()) as VoiceResponse;
+      setVoiceResult(result);
+      setCurrentEmailId(result.current_email_id);
+      if (result.intent === "stop") audioRef.current?.pause();
+      await refreshQueue(false, true);
     } catch (voiceError) {
       setError(voiceError instanceof Error ? voiceError.message : "Could not process the voice command.");
     } finally {
@@ -397,7 +514,7 @@ export default function InboxPage() {
   }
 
   return (
-    <main className="min-h-screen px-4 py-6 sm:px-8 sm:py-10">
+    <main className="min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36">
       <div className="mx-auto max-w-6xl">
         <header className="mb-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
@@ -418,6 +535,10 @@ export default function InboxPage() {
             >
               {queueLoading ? "Refreshing…" : "Refresh inbox"}
             </button>
+            <span className="inline-flex items-center gap-2 self-center px-1 text-xs font-medium text-[#53645a]" aria-label="Inbox updates live every 15 seconds">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]" aria-hidden="true" />
+              Live
+            </span>
           </div>
         </header>
 
@@ -427,40 +548,77 @@ export default function InboxPage() {
           </div>
         )}
 
-        <section className="mb-8" aria-label="Private forwarding address">
-          <div className="flex flex-col gap-4 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        {forwardingConfirmation && (
+          <section className="mb-6 flex flex-col gap-4 rounded-2xl border border-[#f0d99c] bg-[#fff9e9] p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between" aria-label="Gmail forwarding confirmation">
             <div className="min-w-0">
-              <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#718078]">Your Private Forwarding Address</p>
-              <p className="mt-2 break-all font-mono text-lg font-semibold text-[#243b30]">
-                {sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your private address…"}
-              </p>
-              <p className="mt-2 max-w-3xl text-sm leading-6 text-[#718078]">
-                Forward any email here — or add it in Gmail Settings → Forwarding and POP/IMAP — and it appears in your queue in seconds.
-              </p>
+              <p className="text-xs font-bold uppercase tracking-[0.14em] text-[#90702a]">Gmail forwarding confirmation</p>
+              <p className="mt-1 truncate text-sm font-semibold text-[#4c4026]">{forwardingConfirmation.email.subject}</p>
+              <p className="mt-1 text-xs text-[#786a4b]">Confirm this address to finish setting up automatic forwarding.</p>
             </div>
-            <button
-              className="shrink-0 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-wait disabled:opacity-60"
-              disabled={!sessionId}
-              onClick={() => void copyForwardingAddress()}
-              type="button"
-            >
-              {addressCopied ? "Copied!" : "Copy"}
-            </button>
-          </div>
-        </section>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {forwardingConfirmation.confirmationUrl ? (
+                <a
+                  className="rounded-lg bg-[#8b6a20] px-3 py-2 text-sm font-semibold text-white transition hover:bg-[#735719]"
+                  href={forwardingConfirmation.confirmationUrl}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  Confirm Forwarding
+                </a>
+              ) : (
+                <span className="self-center text-xs text-[#786a4b]">Confirmation link not found in this message.</span>
+              )}
+              {forwardingConfirmation.code && (
+                <button
+                  className="rounded-lg border border-[#e5d6ad] bg-white/80 px-3 py-2 text-sm font-semibold text-[#6c5728] transition hover:bg-white"
+                  onClick={() => void copyConfirmationCode()}
+                  type="button"
+                >
+                  {confirmationCodeCopied ? "Copied!" : `Copy code ${forwardingConfirmation.code}`}
+                </button>
+              )}
+            </div>
+          </section>
+        )}
 
-        <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Inbox counts">
-          {BUCKETS.map((bucket) => (
-            <div key={bucket} className="rounded-2xl border border-[#e4e9e3] bg-white/85 p-5 shadow-sm">
-              <div className="mb-4 flex items-center justify-between">
-                <span className={`h-2.5 w-2.5 rounded-full ${bucket === "URGENT" ? "bg-rose-500" : bucket === "UNCERTAIN" ? "bg-amber-500" : bucket === "FYI" ? "bg-sky-500" : "bg-slate-400"}`} />
-                <span className="text-xs font-medium text-[#87938c]">messages</span>
+        {emails.length > 0 && (
+          <section className="mb-8" aria-label="Private forwarding address">
+            <div className="flex flex-col gap-4 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#718078]">Your Private Forwarding Address</p>
+                <p className="mt-2 break-all font-mono text-lg font-semibold text-[#243b30]">
+                  {sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your private address…"}
+                </p>
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-[#718078]">
+                  Forward any email here — or add it in Gmail Settings → Forwarding and POP/IMAP — and it appears in your queue in seconds.
+                </p>
               </div>
-              <p className="text-3xl font-semibold tracking-tight">{counts[bucket]}</p>
-              <p className="mt-1 text-xs font-bold tracking-[0.14em] text-[#718078]">{bucket}</p>
+              <button
+                className="shrink-0 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-wait disabled:opacity-60"
+                disabled={!sessionId}
+                onClick={() => void copyForwardingAddress()}
+                type="button"
+              >
+                {addressCopied ? "Copied!" : "Copy"}
+              </button>
             </div>
-          ))}
-        </section>
+          </section>
+        )}
+
+        {emails.length > 0 && (
+          <section className="mb-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Inbox counts">
+            {BUCKETS.map((bucket) => (
+              <div key={bucket} className="rounded-2xl border border-[#e4e9e3] bg-white/85 p-5 shadow-sm">
+                <div className="mb-4 flex items-center justify-between">
+                  <span className={`h-2.5 w-2.5 rounded-full ${bucket === "URGENT" ? "bg-rose-500" : bucket === "UNCERTAIN" ? "bg-amber-500" : bucket === "FYI" ? "bg-sky-500" : "bg-slate-400"}`} />
+                  <span className="text-xs font-medium text-[#87938c]">messages</span>
+                </div>
+                <p className="text-3xl font-semibold tracking-tight">{counts[bucket]}</p>
+                <p className="mt-1 text-xs font-bold tracking-[0.14em] text-[#718078]">{bucket}</p>
+              </div>
+            ))}
+          </section>
+        )}
 
         {error && (
           <div className="mb-6 flex items-start justify-between gap-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
@@ -469,7 +627,7 @@ export default function InboxPage() {
           </div>
         )}
 
-        <section className="mb-8 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-6">
+        {emails.length > 0 && <section className="mb-8 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-6">
           <div className="mb-4 sm:mb-0">
             <p className="font-semibold">Voice command</p>
             <p className="mt-1 text-sm text-[#718078]">Say next, previous, repeat, flag, skip, summarize, or stop.</p>
@@ -490,7 +648,7 @@ export default function InboxPage() {
               <p className="mt-1 text-[#718078]">{voiceResult.spoken_reply}</p>
             </div>
           )}
-        </section>
+        </section>}
 
         <section>
           <div className="mb-4 flex items-end justify-between gap-4">
@@ -502,16 +660,49 @@ export default function InboxPage() {
           </div>
 
           {emails.length === 0 && !queueLoading ? (
-            <div className="rounded-2xl border border-dashed border-[#cbd7cd] bg-white/60 px-6 py-16 text-center">
-              <p className="text-lg font-semibold">No emails yet</p>
-              <p className="mt-2 text-sm text-[#718078]">Forward any email to your private address above to see it summarized and read aloud here.</p>
+            <div className="rounded-3xl border border-[#dce4dc] bg-white/90 p-6 shadow-sm sm:p-9">
+              <div className="mx-auto max-w-2xl text-center">
+                <span className="inline-flex rounded-full bg-[#edf6ef] px-3 py-1 text-xs font-bold tracking-wide text-[#176f50]">YOUR INBOX IS READY</span>
+                <h2 className="mt-4 text-2xl font-semibold tracking-tight">A quieter inbox starts with one forward.</h2>
+                <p className="mt-2 text-sm leading-6 text-[#718078]">Your messages will be prioritized, summarized, and ready to listen to as soon as they arrive.</p>
+                <div className="mt-6 flex flex-col items-center justify-center gap-3 rounded-2xl bg-[#f5f8f4] p-4 sm:flex-row">
+                  <p className="break-all text-left font-mono text-sm font-semibold text-[#243b30] sm:text-base">
+                    {sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your private address…"}
+                  </p>
+                  <button
+                    className="shrink-0 rounded-lg border border-[#cfe0d4] bg-white px-4 py-2 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:opacity-60"
+                    disabled={!sessionId}
+                    onClick={() => void copyForwardingAddress()}
+                    type="button"
+                  >
+                    {addressCopied ? "Copied!" : "Copy address"}
+                  </button>
+                </div>
+              </div>
+              <div className="mx-auto mt-6 grid max-w-3xl gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-[#e4e9e3] p-4">
+                  <p className="text-sm font-semibold text-[#33423a]">Quick test: forward any 1 email</p>
+                  <p className="mt-1 text-sm leading-5 text-[#718078]">Send one message to your private address above to see your first summary.</p>
+                </div>
+                <a
+                  className="rounded-2xl border border-[#e4e9e3] p-4 transition hover:border-[#9db6a6] hover:bg-[#fbfdfb]"
+                  href="https://mail.google.com/mail/u/0/#settings/fwdandpop"
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  <p className="text-sm font-semibold text-[#33423a]">Auto-sync: add in Gmail Settings</p>
+                  <p className="mt-1 text-sm leading-5 text-[#718078]">Set the address as a forwarding destination to keep new messages flowing in.</p>
+                </a>
+              </div>
             </div>
           ) : (
             <div className="space-y-4">
               {emails.map((email, index) => (
                 <article
                   key={email.id}
-                  className={`rounded-2xl border bg-white p-5 shadow-sm transition sm:p-6 ${email.id === currentEmailId ? "border-[#73aa8d] ring-2 ring-[#d9efe1]" : "border-[#e4e9e3]"}`}
+                  ref={(element) => { emailCardRefs.current[email.id] = element; }}
+                  aria-current={email.id === currentEmailId ? "true" : undefined}
+                  className={`scroll-mt-24 rounded-2xl border bg-white p-5 shadow-sm transition sm:p-6 ${email.id === currentEmailId ? "border-[#73aa8d] shadow-md ring-2 ring-[#d9efe1]" : "border-[#e4e9e3]"}`}
                 >
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
@@ -621,10 +812,14 @@ export default function InboxPage() {
                     </div>
                     <button
                       className="flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed]"
-                      onClick={() => void playEmail(email)}
+                      onClick={() => {
+                        if (email.id === currentEmailId) togglePlayback();
+                        else void playEmail(email);
+                      }}
                       type="button"
                     >
-                      <span aria-hidden="true">▶</span> Play audio
+                      <span aria-hidden="true">{email.id === currentEmailId && isPlaying ? "Ⅱ" : "▶"}</span>
+                      {email.id === currentEmailId && isPlaying ? "Pause audio" : "Play audio"}
                     </button>
                   </div>
                 </article>
@@ -636,6 +831,57 @@ export default function InboxPage() {
           Mailbox · Voice-first triage for the messages that matter
         </footer>
       </div>
+      {activeEmail && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-[#dce4dc] bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-8px_30px_rgba(23,36,31,0.08)] backdrop-blur-md sm:px-6">
+          <div className="mx-auto flex max-w-6xl items-center gap-3 sm:gap-5">
+            <div className="hidden min-w-0 flex-1 sm:block">
+              <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#718078]">{isPlaying ? "Now playing" : "Selected email"}</p>
+              <p className="mt-0.5 truncate text-sm font-semibold text-[#243b30]">{activeEmail.subject}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                aria-label="Play previous email"
+                className="rounded-lg border border-[#e4e9e3] px-3 py-2 text-sm font-semibold text-[#53645a] transition hover:bg-[#f5f8f4] disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0}
+                onClick={() => playAdjacentEmail(-1)}
+                type="button"
+              >
+                <span aria-hidden="true">‹</span><span className="sr-only"> Previous</span>
+              </button>
+              <button
+                aria-label={isPlaying ? "Pause audio" : "Play audio"}
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-[#176f50] text-lg font-bold text-white shadow-sm transition hover:bg-[#10593f]"
+                onClick={togglePlayback}
+                type="button"
+              >
+                <span aria-hidden="true">{isPlaying ? "Ⅱ" : "▶"}</span>
+              </button>
+              <button
+                aria-label="Play next email"
+                className="rounded-lg border border-[#e4e9e3] px-3 py-2 text-sm font-semibold text-[#53645a] transition hover:bg-[#f5f8f4] disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1}
+                onClick={() => playAdjacentEmail(1)}
+                type="button"
+              >
+                <span aria-hidden="true">›</span><span className="sr-only"> Next</span>
+              </button>
+            </div>
+            <div className={`waveform flex h-8 flex-1 items-center justify-center gap-1 sm:flex-none ${isPlaying ? "is-playing" : "is-paused"}`} aria-label={isPlaying ? "Audio playing" : "Audio paused"}>
+              {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
+            </div>
+            <button
+              className="shrink-0 rounded-lg border border-[#e4e9e3] px-3 py-2 text-xs font-bold text-[#53645a] transition hover:bg-[#f5f8f4]"
+              onClick={() => setPlaybackSpeed((speed) => PLAYBACK_SPEEDS[(PLAYBACK_SPEEDS.indexOf(speed) + 1) % PLAYBACK_SPEEDS.length])}
+              type="button"
+            >
+              {playbackSpeed}×
+            </button>
+          </div>
+          <div className="mx-auto mt-1 max-w-6xl sm:hidden">
+            <p className="truncate text-center text-xs font-medium text-[#53645a]">{activeEmail.subject}</p>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
