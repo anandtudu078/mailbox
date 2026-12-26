@@ -166,6 +166,7 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
     )
 
     with TestClient(app) as client:
+        client.app.state.sarvam_http_client = None
         yield client, emails, sessions
 
 
@@ -328,6 +329,9 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     assert len(emails.documents) == 1
     assert emails.documents[0]["status"] == "ready"
     assert emails.documents[0]["body_clean"] == "Read this update"
+    assert emails.documents[0]["spoken_summaries"][
+        "v5_translate_then_summary:en-IN"
+    ] == emails.documents[0]["spoken_summary"]
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
 
@@ -809,8 +813,14 @@ def test_inbox_briefing_get_passes_selected_language_through_translate_then_summ
         "/inbox/briefing",
         params={"session_id": "localized-get-session", "language": "mr-IN"},
     )
+    cached_response = client.get(
+        "/inbox/briefing",
+        params={"session_id": "localized-get-session", "language": "mr-IN"},
+    )
 
     assert response.status_code == 200
+    assert cached_response.status_code == 200
+    assert cached_response.json()["summary"] == response.json()["summary"]
     assert "मराठीमध्ये थोडक्यात माहिती." in response.json()["summary"]
     assert "Submit the form by tonight at 11:59 PM." in calls[0][1]
     assert calls[0][2] == "mr-IN"
@@ -822,6 +832,7 @@ def test_inbox_briefing_get_passes_selected_language_through_translate_then_summ
         "mr-IN",
         "FYI",
     )
+    assert len(calls) == 2
 
 
 def test_inbox_briefing_get_falls_back_to_105b_when_mayura_is_unavailable(
@@ -1197,7 +1208,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v5_translate_then_summary_")
+        key.startswith("v5_translate_then_summary_bulbul_v4_flash_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )

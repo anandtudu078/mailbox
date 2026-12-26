@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+import httpx
 from fastapi.concurrency import run_in_threadpool
 
 from .. import db
@@ -74,21 +75,26 @@ async def get_or_create_session(session_id: str) -> PlaybackSession:
     return PlaybackSession.model_validate(session)
 
 
-async def list_email_records(session_id: str) -> list[EmailRecord]:
-    """Return one session's emails in stable triage-priority and queue order."""
+async def list_email_documents(session_id: str) -> list[dict[str, Any]]:
+    """Return one session's raw emails in stable triage-priority and queue order."""
     cursor = db.get_emails_collection().find(
         {"session_id": session_id, "status": {"$ne": "processing"}}
     )
     documents: list[dict[str, Any]] = await cursor.to_list(length=None)
-    records = [EmailRecord.model_validate(document) for document in documents]
     return sorted(
-        records,
-        key=lambda record: (
-            bucket_priority_rank(record.bucket),
-            record.queue_rank,
-            record.id,
+        documents,
+        key=lambda document: (
+            bucket_priority_rank(EmailRecord.model_validate(document).bucket),
+            document.get("queue_rank", 0),
+            document.get("id", ""),
         ),
     )
+
+
+async def list_email_records(session_id: str) -> list[EmailRecord]:
+    """Return one session's emails as models in triage-priority queue order."""
+    documents = await list_email_documents(session_id)
+    return [EmailRecord.model_validate(document) for document in documents]
 
 
 async def ensure_spoken_summary(
@@ -151,6 +157,7 @@ async def generate_spoken_briefing(
     document: dict[str, Any],
     language: str,
     sarvam_client: SarvamClient,
+    http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, str | None]:
     """Translate the complete email first, then cache its 105B summary by version and locale."""
     normalized_language = normalize_summary_language(language)
@@ -163,10 +170,13 @@ async def generate_spoken_briefing(
     if normalized_language == "en-IN" and document.get("summary_version") == SPOKEN_SUMMARY_VERSION:
         canonical_summary = prepare_spoken_summary(str(document.get("spoken_summary") or ""))
         if canonical_summary:
-            return {
-                "spoken_summary": canonical_summary,
+            details = {
                 "action_item": document.get("action_item"),
                 "deadline": document.get("deadline"),
+            }
+            return {
+                "spoken_summary": canonical_summary,
+                **details,
             }
 
     cached_summary = prepare_spoken_summary(str(spoken_summaries.get(cache_key) or ""))
@@ -193,11 +203,18 @@ async def generate_spoken_briefing(
         translated_content = full_email_context
     else:
         try:
-            translated_content = await run_in_threadpool(
-                sarvam_client.translate_full_content,
-                full_email_context,
-                normalized_language,
-            )
+            if http_client is None:
+                translated_content = await run_in_threadpool(
+                    sarvam_client.translate_full_content,
+                    full_email_context,
+                    normalized_language,
+                )
+            else:
+                translated_content = await sarvam_client.translate_full_content_async(
+                    full_email_context,
+                    normalized_language,
+                    http_client,
+                )
         except Exception as exc:
             logger.exception(
                 "Briefing step Mayura full-content translation failed "
@@ -211,14 +228,24 @@ async def generate_spoken_briefing(
     summary_sender = sender if normalized_language == "en-IN" else ""
     summary_subject = subject if normalized_language == "en-IN" else ""
     try:
-        generated = await run_in_threadpool(
-            sarvam_client.summarize_email_105b,
-            summary_sender,
-            summary_subject,
-            translated_content,
-            normalized_language,
-            priority,
-        )
+        if http_client is None:
+            generated = await run_in_threadpool(
+                sarvam_client.summarize_email_105b,
+                summary_sender,
+                summary_subject,
+                translated_content,
+                normalized_language,
+                priority,
+            )
+        else:
+            generated = await sarvam_client.summarize_email_105b_async(
+                summary_sender,
+                summary_subject,
+                translated_content,
+                normalized_language,
+                priority,
+                http_client,
+            )
     except Exception as exc:
         logger.exception(
             "Briefing step Sarvam 105B summarization failed "

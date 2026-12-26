@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
 from .. import db
@@ -33,7 +33,7 @@ from .common import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
-_AUDIO_CACHE_VERSION = SPOKEN_SUMMARY_VERSION
+_AUDIO_CACHE_VERSION = f"{SPOKEN_SUMMARY_VERSION}_bulbul_v4_flash"
 _MAX_AUDIO_BYTES = 10 * 1024 * 1024
 _AUDIO_FILE_EXTENSIONS = {
     ".aac",
@@ -124,6 +124,7 @@ async def _save_cursor(
 @router.get("/dictate/{email_id}")
 async def dictate_email(
     email_id: str,
+    request: Request,
     lang: str = Query(default="en", min_length=2),
     session_id: str = Query(default="default", min_length=1),
 ) -> Response:
@@ -136,7 +137,12 @@ async def dictate_email(
 
     try:
         normalized_language = normalize_summary_language(lang)
-        briefing = await generate_spoken_briefing(document, normalized_language, sarvam_client)
+        briefing = await generate_spoken_briefing(
+            document,
+            normalized_language,
+            sarvam_client,
+            getattr(request.app.state, "sarvam_http_client", None),
+        )
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:

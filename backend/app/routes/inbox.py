@@ -35,6 +35,7 @@ from .common import (
     ensure_spoken_summary,
     generate_spoken_briefing,
     get_or_create_session,
+    list_email_documents,
     list_email_records,
     toggle_email_flag,
 )
@@ -442,7 +443,7 @@ async def _process_webhook_email(
         )
         await emails.update_one(
             email_filter,
-            {"$set": {**record.model_dump(mode="json"), "status": "ready"}},
+            {"$set": {**record.model_dump(mode="json"), "status": "processing"}},
         )
     except Exception as exc:
         logger.warning(
@@ -477,6 +478,53 @@ async def _process_webhook_email(
                 "Could not remove temporary raw email body (%s)",
                 type(cleanup_exc).__name__,
             )
+
+
+async def _precompute_default_briefing(
+    email_filter: dict[str, str],
+    http_client: Any | None = None,
+) -> None:
+    """Cache the default-language spoken summary before exposing the email as ready."""
+    emails = db.get_emails_collection()
+    try:
+        document = await emails.find_one(email_filter)
+        if document is None or document.get("status") != "processing":
+            return
+        try:
+            briefing = await generate_spoken_briefing(
+                document,
+                "en-IN",
+                sarvam_client,
+                http_client,
+            )
+            spoken_summary = prepare_spoken_summary(
+                str(briefing.get("spoken_summary") or "")
+            )
+            if spoken_summary:
+                cache_key = f"{SPOKEN_SUMMARY_VERSION}:en-IN"
+                await emails.update_one(
+                    email_filter,
+                    {
+                        "$set": {
+                            f"spoken_summaries.{cache_key}": spoken_summary,
+                            f"localized_briefings.{cache_key}": {
+                                "action_item": briefing.get("action_item"),
+                                "deadline": briefing.get("deadline"),
+                            },
+                        }
+                    },
+                )
+        except Exception:
+            logger.exception(
+                "Could not precompute default inbox briefing email_id=%s",
+                email_filter.get("id"),
+            )
+        await emails.update_one(email_filter, {"$set": {"status": "ready"}})
+    except Exception:
+        logger.exception(
+            "Could not complete default inbox briefing warm-up email_id=%s",
+            email_filter.get("id"),
+        )
 
 
 async def _reserve_webhook_email(
@@ -722,6 +770,11 @@ async def inbound_email_webhook(
         email_data,
         resend_email_id,
     )
+    background_tasks.add_task(
+        _precompute_default_briefing,
+        email_filter,
+        getattr(request.app.state, "sarvam_http_client", None),
+    )
     return response_record
 
 
@@ -865,6 +918,7 @@ async def translate_email_summary(
 async def localize_email_briefing(
     email_id: str,
     payload: BriefingLanguageRequest,
+    request: Request,
     session_id: str = Query(default="default", min_length=1),
     language: str | None = Query(default=None, min_length=2, max_length=12),
 ) -> dict[str, str | None]:
@@ -889,6 +943,7 @@ async def localize_email_briefing(
             document,
             language or payload.language,
             sarvam_client,
+            getattr(request.app.state, "sarvam_http_client", None),
         )
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
@@ -914,30 +969,36 @@ async def localize_email_briefing(
 
 @router.get("/inbox/briefing")
 async def get_inbox_briefing(
+    request: Request,
     session_id: str = Query(default="default", min_length=1),
     language: str = Query(default="en-IN", min_length=2, max_length=12),
     lang: str | None = Query(default=None, min_length=2, max_length=12),
 ) -> dict[str, str | int]:
     """Return a session's briefing in the requested language, including an empty fallback."""
     try:
-        records = await list_email_records(session_id)
+        documents = await list_email_documents(session_id)
     except Exception as exc:
         logger.warning("Could not load inbox briefing (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
 
-    ready_records = [record for record in records if record.status == "ready"]
-    if not ready_records:
+    ready_documents = [
+        document
+        for document in documents
+        if EmailRecord.model_validate(document).status == "ready"
+    ]
+    if not ready_documents:
         summary = "Your inbox is clear. No emails are ready for a briefing yet."
     else:
         requested_language = lang or language
         try:
             localized_summaries = [
                 await generate_spoken_briefing(
-                    record.model_dump(mode="json"),
+                    document,
                     requested_language,
                     sarvam_client,
+                    getattr(request.app.state, "sarvam_http_client", None),
                 )
-                for record in ready_records[:5]
+                for document in ready_documents[:5]
             ]
         except SarvamConfigurationError as exc:
             raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc

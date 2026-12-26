@@ -116,8 +116,8 @@ def test_sarvam_speech_methods_decode_audio_and_transcribe_upload() -> None:
         def convert(**kwargs):
             assert kwargs["text"] == "नमस्ते"
             assert kwargs["language_code"] == "hi-IN"
-            assert kwargs["model"] == "bulbul:v3"
-            assert kwargs["speaker"] == "ritu"
+            assert kwargs["model"] == "bulbul:v4-flash"
+            assert kwargs["speaker"] == "shubh_enhi_ads"
             assert kwargs["output_audio_codec"] == "wav"
             return SimpleNamespace(audios=[base64.b64encode(audio_bytes).decode("ascii")])
 
@@ -431,19 +431,19 @@ def test_sarvam_never_uses_legacy_summary_field_as_tts_source() -> None:
 @pytest.mark.parametrize(
     ("language", "model", "language_code", "speaker"),
     [
-        ("en", "bulbul:v3", "en-IN", "shubh"),
-        ("hi-IN", "bulbul:v3", "hi-IN", "ritu"),
-        ("hinglish", "bulbul:v3", "hi-IN", "simran"),
-        ("bn-IN", "bulbul:v3", "bn-IN", "roopa"),
-        ("ta-IN", "bulbul:v3", "ta-IN", "gokul"),
-        ("te-IN", "bulbul:v3", "te-IN", "kavitha"),
-        ("mr-IN", "bulbul:v3", "mr-IN", "ishita"),
-        ("gu-IN", "bulbul:v3", "gu-IN", "anand"),
-        ("kn-IN", "bulbul:v3", "kn-IN", "kavitha"),
-        ("ml-IN", "bulbul:v3", "ml-IN", "shubh"),
-        ("pa-IN", "bulbul:v3", "pa-IN", "anand"),
-        ("od-IN", "bulbul:v3", "od-IN", "shubh"),
-        ("or-IN", "bulbul:v3", "od-IN", "shubh"),
+        ("en", "bulbul:v4-flash", "en-IN", "shubh_enhi_ads"),
+        ("hi-IN", "bulbul:v4-flash", "hi-IN", "shubh_enhi_ads"),
+        ("hinglish", "bulbul:v4-flash", "hi-IN", "shubh_enhi_ads"),
+        ("bn-IN", "bulbul:v4-flash", "bn-IN", "shubh_enhi_ads"),
+        ("ta-IN", "bulbul:v4-flash", "ta-IN", "shubh_enhi_ads"),
+        ("te-IN", "bulbul:v4-flash", "te-IN", "shubh_enhi_ads"),
+        ("mr-IN", "bulbul:v4-flash", "mr-IN", "shubh_enhi_ads"),
+        ("gu-IN", "bulbul:v4-flash", "gu-IN", "shubh_enhi_ads"),
+        ("kn-IN", "bulbul:v4-flash", "kn-IN", "shubh_enhi_ads"),
+        ("ml-IN", "bulbul:v4-flash", "ml-IN", "shubh_enhi_ads"),
+        ("pa-IN", "bulbul:v4-flash", "pa-IN", "shubh_enhi_ads"),
+        ("od-IN", "bulbul:v4-flash", "od-IN", "shubh_enhi_ads"),
+        ("or-IN", "bulbul:v4-flash", "od-IN", "shubh_enhi_ads"),
     ],
 )
 def test_bulbul_uses_matching_language_voice_and_model(
@@ -615,6 +615,61 @@ def test_sarvam_translates_full_content_in_supported_chunks_and_maps_hinglish() 
         "hi-IN",
     ]
     assert hinglish == "पूरा ईमेल"
+
+
+def test_async_briefing_provider_calls_reuse_supplied_http_pool() -> None:
+    calls: list[tuple[str, dict[str, str], dict[str, object]]] = []
+
+    class FakeResponse:
+        def __init__(self, value: dict[str, object]) -> None:
+            self.value = value
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return self.value
+
+    class FakeHTTPPool:
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
+            calls.append((url, headers, json))
+            if url.endswith("/text/translate"):
+                return FakeResponse({"translated_text": "पूरा ईमेल"})
+            return FakeResponse(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"spoken_summary":"A friendly summary.",'
+                                    '"action_item":null,"deadline":null}'
+                                )
+                            }
+                        }
+                    ]
+                }
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace())
+    http_pool = FakeHTTPPool()
+
+    async def run_calls() -> tuple[str, dict[str, str | None]]:
+        translated = await sarvam.translate_full_content_async(
+            "Full email text", "hi-IN", http_pool
+        )
+        summary = await sarvam.summarize_email_105b_async(
+            "", "", translated, "hi-IN", "URGENT", http_pool
+        )
+        return translated, summary
+
+    translated, summary = asyncio.run(run_calls())
+
+    assert translated == "पूरा ईमेल"
+    assert summary["spoken_summary"] == "A friendly summary."
+    assert [call[0].rsplit("/", 1)[-1] for call in calls] == ["translate", "completions"]
+    assert all(call[1] == {"api-subscription-key": "test-key"} for call in calls)
+    assert calls[0][2]["model"] == "mayura:v1"
+    assert calls[1][2]["model"] == "sarvam-105b"
 
 
 def test_localized_briefing_translates_full_email_before_summary_and_caches_by_version_and_locale(
