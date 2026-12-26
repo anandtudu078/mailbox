@@ -12,6 +12,22 @@ from ..config import normalize_api_key, settings
 
 
 logger = logging.getLogger(__name__)
+_MAYURA_LANGUAGES = frozenset(
+    {
+        "bn-IN",
+        "en-IN",
+        "gu-IN",
+        "hi-IN",
+        "kn-IN",
+        "ml-IN",
+        "mr-IN",
+        "od-IN",
+        "pa-IN",
+        "ta-IN",
+        "te-IN",
+    }
+)
+_DICTATE_LANGUAGES = frozenset({"en-IN", "hi-IN"})
 
 
 class SarvamServiceError(RuntimeError):
@@ -179,6 +195,75 @@ class SarvamClient:
         except Exception as exc:
             _log_api_failure("Sarvam Saaras transcription", exc)
             raise SarvamAPIError("Sarvam speech-to-text request failed") from exc
+
+    def translate_text(self, text: str, target_language_code: str) -> str:
+        """Translate short text to an Indian language with Mayura v1."""
+        input_text = text.strip()
+        if not input_text:
+            raise ValueError("Text to translate cannot be empty")
+        if len(input_text) > 1000:
+            raise ValueError("Mayura accepts at most 1000 characters per request")
+
+        target_code = "od-IN" if target_language_code == "or-IN" else target_language_code
+        if target_code not in _MAYURA_LANGUAGES:
+            raise ValueError("Unsupported Mayura target language")
+
+        client = self._speech_client()
+        try:
+            response = client.text.translate(
+                input=input_text,
+                source_language_code="auto",
+                target_language_code=target_code,
+                model="mayura:v1",
+            )
+            translated_text = str(_field(response, "translated_text") or "").strip()
+            if not translated_text:
+                raise SarvamAPIError("Sarvam returned no translated text")
+            return translated_text
+        except SarvamServiceError:
+            raise
+        except ValueError:
+            raise
+        except Exception as exc:
+            _log_api_failure("Sarvam Mayura translation", exc)
+            raise SarvamAPIError("Sarvam text translation request failed") from exc
+
+    def dictate_reply(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        language_code: str = "hi-IN",
+        mode: str = "codemix",
+    ) -> str:
+        """Return Dictate's cleaned, punctuated text for an uploaded reply clip."""
+        if not audio_bytes:
+            raise ValueError("Audio content cannot be empty")
+        if language_code not in _DICTATE_LANGUAGES:
+            raise ValueError("Dictate language must be en-IN or hi-IN")
+        if mode != "codemix":
+            raise ValueError("Dictate mode must be codemix")
+
+        client = self._speech_client()
+        try:
+            audio_file = BytesIO(audio_bytes)
+            audio_file.name = filename or "reply.webm"
+            response = client.dictate.transcribe(
+                file=audio_file,
+                language_code=language_code,
+                mode=mode,
+                model="dictate-v1-2026-11-05",
+            )
+            cleaned_text = str(_field(response, "text") or "").strip()
+            if not cleaned_text:
+                raise ValueError("No reply text could be recognized in the audio")
+            return cleaned_text
+        except SarvamServiceError:
+            raise
+        except ValueError:
+            raise
+        except Exception as exc:
+            _log_api_failure("Sarvam Dictate reply transcription", exc)
+            raise SarvamAPIError("Sarvam Dictate request failed") from exc
 
     def _speech_client(self) -> Any:
         """Return the initialized SDK client or raise a clear configuration error."""

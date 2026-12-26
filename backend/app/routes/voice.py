@@ -3,7 +3,7 @@
 import logging
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -98,16 +98,20 @@ async def _save_cursor(
 async def dictate_email(
     email_id: str,
     lang: str = Query(default="hi-IN", min_length=2),
+    text: str | None = Query(default=None, max_length=1000),
 ) -> Response:
     """Synthesize an email summary and return playable WAV audio."""
     document = await db.get_emails_collection().find_one({"id": email_id})
     if document is None:
         raise HTTPException(status_code=404, detail="Email not found")
     email = EmailRecord.model_validate(document)
+    speech_text = _spoken_details(email) if text is None else text.strip()
+    if not speech_text:
+        raise HTTPException(status_code=422, detail="Email has no text to synthesize")
     try:
         audio = await run_in_threadpool(
             sarvam_client.synthesize_speech_bulbul,
-            _spoken_details(email),
+            speech_text,
             lang,
         )
     except SarvamConfigurationError as exc:
@@ -132,6 +136,59 @@ async def dictate_email(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.post("/voice/dictate")
+async def dictate_reply(
+    audio: UploadFile = File(...),
+    language_code: Literal["en-IN", "hi-IN"] = Form(default="hi-IN"),
+    mode: Literal["codemix"] = Form(default="codemix"),
+) -> dict[str, str]:
+    """Clean an uploaded reply recording into punctuated text using Dictate."""
+    content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
+    extension = (audio.filename or "").rsplit(".", 1)[-1].lower()
+    is_audio_file = content_type.startswith("audio/") or (
+        content_type == "application/octet-stream"
+        and f".{extension}" in _AUDIO_FILE_EXTENSIONS
+    )
+    if not is_audio_file:
+        raise HTTPException(status_code=415, detail="Upload a supported audio file")
+
+    try:
+        audio_bytes = await audio.read(_MAX_AUDIO_BYTES + 1)
+    except Exception as exc:
+        logger.warning("Could not read Dictate upload (%s)", type(exc).__name__)
+        raise HTTPException(status_code=400, detail="Could not read uploaded audio") from exc
+    finally:
+        await audio.close()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Audio content is empty")
+    if len(audio_bytes) > _MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="Audio upload exceeds the 10 MB limit")
+
+    filename = audio.filename or "reply.webm"
+    try:
+        cleaned_text = await run_in_threadpool(
+            sarvam_client.dictate_reply,
+            audio_bytes,
+            filename,
+            language_code,
+            mode,
+        )
+    except SarvamConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+    except SarvamAPIError as exc:
+        logger.warning("Sarvam Dictate request failed")
+        raise HTTPException(status_code=502, detail="Dictation service failed") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="No reply text could be recognized in the audio") from exc
+    except Exception as exc:
+        logger.warning("Sarvam Dictate request failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Dictation service failed") from exc
+    if not cleaned_text.strip():
+        raise HTTPException(status_code=422, detail="No reply text could be recognized in the audio")
+
+    return {"text": cleaned_text.strip()}
 
 
 @router.post("/voice/command")

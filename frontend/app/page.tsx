@@ -29,6 +29,31 @@ interface VoiceResponse {
   spoken_reply: string;
 }
 
+interface TranslationResult {
+  email_id: string;
+  target_language_code: string;
+  summary: string;
+  action_item: string | null;
+}
+
+interface DictateResponse {
+  text: string;
+}
+
+const TRANSLATION_LANGUAGES = [
+  { code: "hi-IN", label: "Hindi" },
+  { code: "bn-IN", label: "Bengali" },
+  { code: "ta-IN", label: "Tamil" },
+  { code: "te-IN", label: "Telugu" },
+  { code: "mr-IN", label: "Marathi" },
+  { code: "gu-IN", label: "Gujarati" },
+  { code: "kn-IN", label: "Kannada" },
+  { code: "ml-IN", label: "Malayalam" },
+  { code: "pa-IN", label: "Punjabi" },
+  { code: "or-IN", label: "Odia" },
+  { code: "en-IN", label: "English" },
+] as const;
+
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const SESSION_ID = "mailbox-web";
 const EMPTY_COUNTS: Record<Bucket, number> = {
@@ -64,9 +89,19 @@ export default function InboxPage() {
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState("");
   const [voiceResult, setVoiceResult] = useState<VoiceResponse | null>(null);
+  const [translations, setTranslations] = useState<Record<string, TranslationResult>>({});
+  const [targetLanguages, setTargetLanguages] = useState<Record<string, string>>({});
+  const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
+  const [replyLanguages, setReplyLanguages] = useState<Record<string, string>>({});
+  const [dictatingIds, setDictatingIds] = useState<Record<string, boolean>>({});
+  const [replyTexts, setReplyTexts] = useState<Record<string, string>>({});
+  const [replyRecordingId, setReplyRecordingId] = useState<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const replyRecorderRef = useRef<MediaRecorder | null>(null);
+  const replyStreamRef = useRef<MediaStream | null>(null);
+  const replyChunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
 
@@ -100,6 +135,11 @@ export default function InboxPage() {
     return () => {
       audioRef.current?.pause();
       streamRef.current?.getTracks().forEach((track) => track.stop());
+      replyStreamRef.current?.getTracks().forEach((track) => track.stop());
+      if (replyRecorderRef.current?.state === "recording") {
+        replyRecorderRef.current.onstop = null;
+        replyRecorderRef.current.stop();
+      }
       if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     };
   }, [refreshQueue]);
@@ -118,12 +158,45 @@ export default function InboxPage() {
     }
   }
 
+  async function translateEmail(email: EmailRecord) {
+    const targetLanguage = targetLanguages[email.id] ?? "hi-IN";
+    setTranslatingIds((current) => ({ ...current, [email.id]: true }));
+    setError("");
+    try {
+      const response = await fetch(`${API_BASE}/inbox/${encodeURIComponent(email.id)}/translate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target_language_code: targetLanguage }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      const result = (await response.json()) as TranslationResult;
+      setTranslations((current) => ({ ...current, [email.id]: result }));
+    } catch (translationError) {
+      setError(translationError instanceof Error ? translationError.message : "Could not translate this email.");
+    } finally {
+      setTranslatingIds((current) => ({ ...current, [email.id]: false }));
+    }
+  }
+
   async function playEmail(email: EmailRecord) {
     setError("");
     audioRef.current?.pause();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
     try {
-      const response = await fetch(`${API_BASE}/dictate/${encodeURIComponent(email.id)}?lang=hi-IN`);
+      const translation = translations[email.id];
+      const spokenSummary = translation?.summary ?? email.summary;
+      const spokenAction = translation?.action_item ?? email.action_item;
+      const spokenText = [
+        spokenSummary,
+        spokenAction ? `Action item: ${spokenAction}` : "",
+        email.deadline ? `Deadline: ${email.deadline}` : "",
+      ].filter(Boolean).join(" ");
+      const language = translation?.target_language_code ?? "hi-IN";
+      const speechLanguage = language === "or-IN" ? "od-IN" : language;
+      const query = new URLSearchParams({ lang: speechLanguage, text: spokenText });
+      const response = await fetch(
+        `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
+      );
       if (!response.ok) throw new Error(await responseError(response));
       const audioUrl = URL.createObjectURL(await response.blob());
       audioUrlRef.current = audioUrl;
@@ -136,6 +209,71 @@ export default function InboxPage() {
       await player.play();
     } catch (playError) {
       setError(playError instanceof Error ? playError.message : "Could not play this email.");
+    }
+  }
+
+  async function uploadDictateReply(email: EmailRecord, recording: Blob | File) {
+    setDictatingIds((current) => ({ ...current, [email.id]: true }));
+    setError("");
+    try {
+      const file = recording instanceof File
+        ? recording
+        : new File([recording], `reply.${audioExtension(recording.type)}`, {
+            type: recording.type || "audio/webm",
+          });
+      const form = new FormData();
+      form.append("audio", file);
+      form.append("language_code", replyLanguages[email.id] ?? "hi-IN");
+      form.append("mode", "codemix");
+      const response = await fetch(`${API_BASE}/voice/dictate`, { method: "POST", body: form });
+      if (!response.ok) throw new Error(await responseError(response));
+      const result = (await response.json()) as DictateResponse;
+      setReplyTexts((current) => ({ ...current, [email.id]: result.text }));
+    } catch (dictateError) {
+      setError(dictateError instanceof Error ? dictateError.message : "Could not clean this reply recording.");
+    } finally {
+      setDictatingIds((current) => ({ ...current, [email.id]: false }));
+    }
+  }
+
+  async function recordReply(email: EmailRecord) {
+    if (replyRecorderRef.current?.state === "recording") {
+      if (replyRecordingId === email.id) {
+        replyRecorderRef.current.stop();
+        setReplyRecordingId(null);
+      }
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setError("Audio recording is not supported by this browser.");
+      return;
+    }
+    setError("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      replyStreamRef.current = stream;
+      replyChunksRef.current = [];
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]
+        .find((candidate) => MediaRecorder.isTypeSupported(candidate));
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      replyRecorderRef.current = recorder;
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data.size > 0) replyChunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        replyStreamRef.current = null;
+        setReplyRecordingId(null);
+        const recording = new Blob(replyChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (recording.size > 0) void uploadDictateReply(email, recording);
+        else setError("No reply audio was recorded. Try again.");
+      };
+      recorder.start();
+      setReplyRecordingId(email.id);
+    } catch (recordError) {
+      replyStreamRef.current?.getTracks().forEach((track) => track.stop());
+      replyStreamRef.current = null;
+      setError(recordError instanceof Error ? recordError.message : "Microphone permission was denied.");
     }
   }
 
@@ -311,12 +449,99 @@ export default function InboxPage() {
                       </div>
                       <p className="truncate text-sm text-[#718078]">{email.sender}</p>
                       <h2 className="mt-1 text-lg font-semibold leading-snug">{email.subject}</h2>
-                      <p className="mt-3 max-w-3xl text-sm leading-6 text-[#53645a]">{email.summary}</p>
+                      <p className="mt-3 max-w-3xl text-sm leading-6 text-[#53645a]">
+                        {translations[email.id]?.summary ?? email.summary}
+                      </p>
+                      {translations[email.id] && (
+                        <p className="mt-1 text-xs font-medium text-[#176f50]">
+                          Translated · {TRANSLATION_LANGUAGES.find(
+                            (language) => language.code === translations[email.id].target_language_code,
+                          )?.label ?? translations[email.id].target_language_code}
+                        </p>
+                      )}
                       <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3">
                         <p><span className="font-semibold text-[#33423a]">Confidence</span><br /><span className="text-[#718078]">{Math.round(email.confidence * 100)}%</span></p>
-                        <p><span className="font-semibold text-[#33423a]">Action item</span><br /><span className="text-[#718078]">{email.action_item || "None"}</span></p>
+                        <p><span className="font-semibold text-[#33423a]">Action item</span><br /><span className="text-[#718078]">{translations[email.id]?.action_item ?? email.action_item ?? "None"}</span></p>
                         <p><span className="font-semibold text-[#33423a]">Deadline</span><br /><span className="text-[#718078]">{email.deadline || "None"}</span></p>
                       </div>
+                      <div className="mt-4 flex flex-wrap items-center gap-2">
+                        <label className="sr-only" htmlFor={`translate-language-${index}`}>Translate to</label>
+                        <select
+                          className="rounded-lg border border-[#dce4dc] bg-white px-2.5 py-2 text-sm text-[#33423a]"
+                          disabled={Boolean(translatingIds[email.id])}
+                          id={`translate-language-${index}`}
+                          onChange={(event) => setTargetLanguages((current) => ({
+                            ...current,
+                            [email.id]: event.target.value,
+                          }))}
+                          value={targetLanguages[email.id] ?? "hi-IN"}
+                        >
+                          {TRANSLATION_LANGUAGES.map((language) => (
+                            <option key={language.code} value={language.code}>{language.label}</option>
+                          ))}
+                        </select>
+                        <button
+                          className="rounded-lg border border-[#cfe0d4] bg-[#f5faf6] px-3 py-2 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed] disabled:cursor-wait disabled:opacity-60"
+                          disabled={Boolean(translatingIds[email.id])}
+                          onClick={() => void translateEmail(email)}
+                          type="button"
+                        >
+                          {translatingIds[email.id] ? "Translating…" : "Translate"}
+                        </button>
+                        <label className="sr-only" htmlFor={`reply-language-${index}`}>Reply audio language</label>
+                        <select
+                          className="rounded-lg border border-[#dce4dc] bg-white px-2.5 py-2 text-sm text-[#33423a]"
+                          disabled={Boolean(dictatingIds[email.id]) || replyRecordingId === email.id}
+                          id={`reply-language-${index}`}
+                          onChange={(event) => setReplyLanguages((current) => ({
+                            ...current,
+                            [email.id]: event.target.value,
+                          }))}
+                          value={replyLanguages[email.id] ?? "hi-IN"}
+                        >
+                          <option value="hi-IN">Hindi audio</option>
+                          <option value="en-IN">English audio</option>
+                        </select>
+                        <button
+                          className={`rounded-lg px-3 py-2 text-sm font-semibold text-white transition disabled:cursor-wait disabled:opacity-60 ${replyRecordingId === email.id ? "bg-rose-600 hover:bg-rose-700" : "bg-[#243b30] hover:bg-[#172a21]"}`}
+                          disabled={Boolean(dictatingIds[email.id]) || (replyRecordingId !== null && replyRecordingId !== email.id) || recording}
+                          onClick={() => void recordReply(email)}
+                          type="button"
+                        >
+                          {dictatingIds[email.id]
+                            ? "Cleaning reply…"
+                            : replyRecordingId === email.id
+                              ? "Stop dictation"
+                              : "Dictate Reply"}
+                        </button>
+                        <label className={`cursor-pointer rounded-lg border border-[#dce4dc] bg-white px-3 py-2 text-sm font-semibold text-[#53645a] hover:bg-[#f5f7f3] ${(dictatingIds[email.id] || replyRecordingId !== null || recording) ? "pointer-events-none opacity-50" : ""}`}>
+                          Upload audio
+                          <input
+                            accept="audio/*"
+                            className="sr-only"
+                            disabled={Boolean(dictatingIds[email.id]) || replyRecordingId !== null || recording}
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              if (file) void uploadDictateReply(email, file);
+                              event.currentTarget.value = "";
+                            }}
+                            type="file"
+                          />
+                        </label>
+                      </div>
+                      <label className="mt-4 block text-sm font-semibold text-[#33423a]" htmlFor={`reply-text-${index}`}>
+                        Reply draft
+                      </label>
+                      <textarea
+                        className="mt-1 min-h-24 w-full resize-y rounded-xl border border-[#dce4dc] bg-[#fcfdfb] px-3 py-2 text-sm leading-6 text-[#33423a] outline-none focus:border-[#73aa8d] focus:ring-2 focus:ring-[#d9efe1]"
+                        id={`reply-text-${index}`}
+                        onChange={(event) => setReplyTexts((current) => ({
+                          ...current,
+                          [email.id]: event.target.value,
+                        }))}
+                        placeholder="Use Dictate Reply or upload a voice note to start a reply draft."
+                        value={replyTexts[email.id] ?? ""}
+                      />
                     </div>
                     <button
                       className="flex shrink-0 items-center justify-center gap-2 rounded-xl border border-[#cfe0d4] bg-[#f5faf6] px-4 py-2.5 text-sm font-semibold text-[#176f50] transition hover:bg-[#eaf5ed]"

@@ -75,6 +75,10 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         sarvam.synthesize_speech_bulbul("hello")
     with pytest.raises(SarvamConfigurationError):
         sarvam.transcribe_command_saaras(b"audio", "sample.wav")
+    with pytest.raises(SarvamConfigurationError):
+        sarvam.translate_text("Hello", "hi-IN")
+    with pytest.raises(SarvamConfigurationError):
+        sarvam.dictate_reply(b"audio", "reply.wav")
 
 
 def test_sarvam_speech_methods_decode_audio_and_transcribe_upload() -> None:
@@ -180,6 +184,41 @@ def test_sarvam_methods_parse_sdk_responses() -> None:
         "action_item": "Pay it.",
         "deadline": "tomorrow",
     }
+
+
+def test_sarvam_translation_and_dictate_reply_use_expected_models() -> None:
+    audio_bytes = b"reply audio"
+    translation_calls: list[dict[str, str]] = []
+
+    class FakeText:
+        @staticmethod
+        def translate(**kwargs):
+            translation_calls.append(kwargs)
+            assert kwargs["source_language_code"] == "auto"
+            assert kwargs["model"] == "mayura:v1"
+            return SimpleNamespace(translated_text="आपका बिल कल देय है।")
+
+    class FakeDictate:
+        @staticmethod
+        def transcribe(**kwargs):
+            assert kwargs["model"] == "dictate-v1-2026-11-05"
+            assert kwargs["language_code"] == "en-IN"
+            assert kwargs["mode"] == "codemix"
+            assert kwargs["file"].name == "reply.wav"
+            assert kwargs["file"].read() == audio_bytes
+            return SimpleNamespace(text="Please send the updated file.")
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(text=FakeText(), dictate=FakeDictate()),
+    )
+
+    assert sarvam.translate_text("Your bill is due tomorrow.", "hi-IN") == "आपका बिल कल देय है।"
+    assert sarvam.translate_text("Odia text", "or-IN") == "आपका बिल कल देय है।"
+    assert [call["target_language_code"] for call in translation_calls] == ["hi-IN", "od-IN"]
+    assert sarvam.dictate_reply(audio_bytes, "reply.wav", "en-IN", "codemix") == (
+        "Please send the updated file."
+    )
 
 
 def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.MonkeyPatch) -> None:

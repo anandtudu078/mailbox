@@ -9,7 +9,7 @@ from email.header import decode_header, make_header
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -19,7 +19,11 @@ from .. import db
 from ..config import settings
 from ..models import EmailRecord, PlaybackSession, TriageBucket
 from ..services.sanitizer import sanitize_email_body
-from ..services.sarvam_client import SarvamClient
+from ..services.sarvam_client import (
+    SarvamAPIError,
+    SarvamClient,
+    SarvamConfigurationError,
+)
 from ..services.triage import assign_bucket, bucket_priority_rank
 from .common import get_or_create_session, list_email_records, toggle_email_flag
 
@@ -41,6 +45,24 @@ class EmailIngestRequest(BaseModel):
     body: str | None = None
     body_clean: str | None = None
     received_at: str | None = None
+
+
+class EmailTranslationRequest(BaseModel):
+    """Mayura translation settings accepted by the email summary endpoint."""
+
+    target_language_code: Literal[
+        "hi-IN",
+        "bn-IN",
+        "ta-IN",
+        "te-IN",
+        "mr-IN",
+        "gu-IN",
+        "kn-IN",
+        "ml-IN",
+        "pa-IN",
+        "or-IN",
+        "en-IN",
+    ]
 
 
 async def _classify_and_summarize(
@@ -263,6 +285,57 @@ async def ingest_email(
     record = bucket_guess.model_copy(update={"queue_rank": queue_rank})
     await _store_email(record)
     return record
+
+
+@router.post("/inbox/{email_id}/translate")
+async def translate_email_summary(
+    email_id: str,
+    payload: EmailTranslationRequest,
+) -> dict[str, str | None]:
+    """Translate an email's summary and optional action item with Mayura."""
+    try:
+        document = await db.get_emails_collection().find_one({"id": email_id})
+    except Exception as exc:
+        logger.warning("Could not load email for translation (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
+    if document is None:
+        raise HTTPException(status_code=404, detail="Email not found")
+    try:
+        email = EmailRecord.model_validate(document)
+    except ValidationError as exc:
+        logger.warning("Stored email is invalid for translation")
+        raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
+
+    try:
+        translated_summary = await run_in_threadpool(
+            sarvam_client.translate_text,
+            email.summary,
+            payload.target_language_code,
+        )
+        translated_action_item = None
+        if email.action_item:
+            translated_action_item = await run_in_threadpool(
+                sarvam_client.translate_text,
+                email.action_item,
+                payload.target_language_code,
+            )
+    except SarvamConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+    except SarvamAPIError as exc:
+        logger.warning("Sarvam Mayura translation failed")
+        raise HTTPException(status_code=502, detail="Translation service failed") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Email text cannot be translated") from exc
+    except Exception as exc:
+        logger.warning("Sarvam Mayura translation failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Translation service failed") from exc
+
+    return {
+        "email_id": email.id,
+        "target_language_code": payload.target_language_code,
+        "summary": translated_summary,
+        "action_item": translated_action_item,
+    }
 
 
 @router.get("/inbox/queue")

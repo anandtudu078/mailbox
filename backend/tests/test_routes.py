@@ -192,6 +192,126 @@ def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     assert emails.documents[0]["flagged"] is True
 
 
+def test_email_translation_translates_summary_and_optional_action_item(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    client.post("/inbox/demo")
+    email = emails.documents[0]
+    email["action_item"] = "Review the invitation."
+    calls: list[tuple[str, str]] = []
+
+    def translate(text: str, language: str) -> str:
+        calls.append((text, language))
+        return f"{language}: {text}"
+
+    monkeypatch.setattr(inbox.sarvam_client, "translate_text", translate)
+    response = client.post(
+        f"/inbox/{email['id']}/translate",
+        json={"target_language_code": "hi-IN"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["summary"] == f"hi-IN: {email['summary']}"
+    assert response.json()["action_item"] == "hi-IN: Review the invitation."
+    assert calls == [(email["summary"], "hi-IN"), ("Review the invitation.", "hi-IN")]
+
+
+def test_translate_and_dictate_routes_return_explicit_errors_and_clean_text(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    client.post("/inbox/demo")
+    email_id = emails.documents[0]["id"]
+
+    missing_email = client.post(
+        "/inbox/missing-email/translate",
+        json={"target_language_code": "hi-IN"},
+    )
+    assert missing_email.status_code == 404
+
+    invalid_language = client.post(
+        f"/inbox/{email_id}/translate",
+        json={"target_language_code": "xx-XX"},
+    )
+    assert invalid_language.status_code == 422
+
+    def fail_translation(*_args: Any) -> str:
+        raise RuntimeError("Sarvam translation is unavailable")
+
+    monkeypatch.setattr(inbox.sarvam_client, "translate_text", fail_translation)
+    failed_translation = client.post(
+        f"/inbox/{email_id}/translate",
+        json={"target_language_code": "hi-IN"},
+    )
+    assert failed_translation.status_code == 502
+
+    def missing_api_key(*_args: Any) -> str:
+        raise SarvamConfigurationError("SARVAM_API_KEY is missing")
+
+    monkeypatch.setattr(voice.sarvam_client, "dictate_reply", missing_api_key)
+    missing_key = client.post(
+        "/voice/dictate",
+        files={"audio": ("reply.webm", b"voice note", "audio/webm")},
+    )
+    assert missing_key.status_code == 503
+
+    def dictate_reply(audio_bytes: bytes, filename: str, language_code: str, mode: str) -> str:
+        assert audio_bytes == b"voice note"
+        assert filename == "reply.webm"
+        assert language_code == "en-IN"
+        assert mode == "codemix"
+        return "Please send the updated file."
+
+    monkeypatch.setattr(voice.sarvam_client, "dictate_reply", dictate_reply)
+    dictated = client.post(
+        "/voice/dictate",
+        files={"audio": ("reply.webm", b"voice note", "audio/webm")},
+        data={"language_code": "en-IN", "mode": "codemix"},
+    )
+    assert dictated.status_code == 200
+    assert dictated.json() == {"text": "Please send the updated file."}
+
+    def fail_dictation(*_args: Any) -> str:
+        raise RuntimeError("Sarvam Dictate is unavailable")
+
+    monkeypatch.setattr(voice.sarvam_client, "dictate_reply", fail_dictation)
+    failed_dictation = client.post(
+        "/voice/dictate",
+        files={"audio": ("reply.webm", b"voice note", "audio/webm")},
+    )
+    assert failed_dictation.status_code == 502
+
+    empty_audio = client.post(
+        "/voice/dictate",
+        files={"audio": ("empty.webm", b"", "audio/webm")},
+    )
+    assert empty_audio.status_code == 400
+
+
+def test_bulbul_can_synthesize_custom_translated_text(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, emails, _ = api_client
+    client.post("/inbox/demo")
+    email_id = emails.documents[0]["id"]
+    calls: list[tuple[str, str]] = []
+
+    def synthesize(text: str, language: str) -> bytes:
+        calls.append((text, language))
+        return b"translated audio"
+
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", synthesize)
+    response = client.get(
+        f"/dictate/{email_id}",
+        params={"text": "अनुवादित सारांश", "lang": "hi-IN"},
+    )
+
+    assert response.status_code == 200
+    assert response.content == b"translated audio"
+    assert calls == [("अनुवादित सारांश", "hi-IN")]
+
+
 @pytest.mark.parametrize(
     ("transcript", "expected_intent", "expected_cursor"),
     [
