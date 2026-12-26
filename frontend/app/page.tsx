@@ -69,6 +69,7 @@ const TRANSLATION_LANGUAGES = [
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "mailbox_session_id";
+const THEME_STORAGE_KEY = "mailbox_theme";
 const DEFAULT_INBOUND_EMAIL_DOMAIN = process.env.NEXT_PUBLIC_INBOUND_EMAIL_DOMAIN || "yiacaliesi.resend.app";
 const PLAYBACK_SPEEDS = [1, 1.25, 1.5] as const;
 const EMPTY_COUNTS: Record<Bucket, number> = {
@@ -139,6 +140,8 @@ function getForwardingConfirmation(emails: EmailRecord[]) {
 }
 
 export default function InboxPage() {
+  const [theme, setTheme] = useState<"holiday" | "obsidian">("holiday");
+  const [themeReady, setThemeReady] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
   const [addressCopied, setAddressCopied] = useState(false);
@@ -158,6 +161,7 @@ export default function InboxPage() {
   const [briefingClearedIds, setBriefingClearedIds] = useState<string[]>([]);
   const [briefingActive, setBriefingActive] = useState(false);
   const [inboxZero, setInboxZero] = useState(false);
+  const [newEmailArrival, setNewEmailArrival] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState(0);
   const [playbackSpeed, setPlaybackSpeed] = useState<(typeof PLAYBACK_SPEEDS)[number]>(1);
   const [queueLoading, setQueueLoading] = useState(true);
@@ -225,6 +229,7 @@ export default function InboxPage() {
     [emails],
   );
   const briefingDurationSeconds = readyBriefingEmails.length * 12;
+  const courierUnreadCount = inboxZero ? 0 : Math.max(0, readyBriefingEmails.length - briefingClearedIds.length);
   const readingWordCount = readyBriefingEmails.reduce((wordCount, email) => {
     const sourceText = email.body_clean?.trim() || `${email.subject} ${email.summary}`;
     return wordCount + sourceText.split(/\s+/).filter(Boolean).length;
@@ -252,6 +257,15 @@ export default function InboxPage() {
       ? "Thinking"
       : isPlaying ? "Speaking" : "Idle";
   const voiceAuraState = turnTakingState.toLowerCase();
+  const courierState = inboxZero
+    ? "complete"
+    : recording
+      ? "listening"
+      : voiceBusy || speechBusy || draftingReply
+        ? "thinking"
+        : isPlaying || briefingActive
+          ? "speaking"
+          : emails.some((email) => email.status === "processing") ? "processing" : voiceAuraState;
   const activeQueuePosition = emails.findIndex((email) => email.id === currentEmailId) + 1;
   const briefingCtaLabel = inboxZero
     ? `Replay Briefing · ${readyBriefingEmails.length} emails · ~${formatDuration(briefingDurationSeconds)}`
@@ -360,6 +374,7 @@ export default function InboxPage() {
           playInterfaceChime("arrival");
         }
         if (hasNewEmails) {
+          setNewEmailArrival(true);
           setInboxZero(false);
           if (!briefingActiveRef.current) {
             briefingQueueIdsRef.current = [];
@@ -452,6 +467,23 @@ export default function InboxPage() {
     const timeout = window.setTimeout(() => setPrivacyToast(""), 2600);
     return () => window.clearTimeout(timeout);
   }, [privacyToast]);
+
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (savedTheme === "holiday" || savedTheme === "obsidian") setTheme(savedTheme);
+    setThemeReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!themeReady) return;
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  }, [theme, themeReady]);
+
+  useEffect(() => {
+    if (!newEmailArrival) return;
+    const timeout = window.setTimeout(() => setNewEmailArrival(false), 3200);
+    return () => window.clearTimeout(timeout);
+  }, [newEmailArrival]);
 
   useEffect(() => {
     setSessionId(getPersistentSessionId());
@@ -1065,14 +1097,18 @@ export default function InboxPage() {
   }
 
   return (
-    <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36" data-voice-state={voiceAuraState}>
+    <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36" data-theme={theme} data-voice-state={voiceAuraState}>
       <div className="ambient-mesh" aria-hidden="true">
         <span className="ambient-layer ambient-idle" />
         <span className="ambient-layer ambient-listening" />
         <span className="ambient-layer ambient-thinking" />
         <span className="ambient-layer ambient-speaking" />
       </div>
-      <div className="mx-auto max-w-6xl">
+      <div className="holiday-snow" aria-hidden="true">
+        <span className="snow-layer snow-layer-near" />
+        <span className="snow-layer snow-layer-far" />
+      </div>
+      <div className="relative z-10 mx-auto max-w-6xl">
         <header className="mb-10 flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
             <div className="brand-mark flex h-12 w-12 items-center justify-center rounded-2xl bg-[#176f50] text-xl font-bold text-white shadow-lg shadow-emerald-900/15">
@@ -1084,6 +1120,24 @@ export default function InboxPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-3">
+            <div className="theme-toggle" role="group" aria-label="Choose visual theme">
+              <button
+                aria-pressed={theme === "holiday"}
+                className={theme === "holiday" ? "is-active" : ""}
+                onClick={() => setTheme("holiday")}
+                type="button"
+              >
+                <span aria-hidden="true">✦</span> Holiday
+              </button>
+              <button
+                aria-pressed={theme === "obsidian"}
+                className={theme === "obsidian" ? "is-active" : ""}
+                onClick={() => setTheme("obsidian")}
+                type="button"
+              >
+                Obsidian
+              </button>
+            </div>
             <button
               aria-expanded={clearConfirmationOpen}
               aria-label="Clear my inbox data"
@@ -1157,41 +1211,85 @@ export default function InboxPage() {
             <p className="mt-3">A calm, priority-ranked listening queue—so the messages that matter find their way to you.</p>
           </div>
           <div className="hero-voice-controls">
-            <div
-              ref={voiceOrbRef}
-              className={`voice-orb ${recording ? "is-listening" : isPlaying ? "is-playing" : ""} ${inboxZero ? "is-inbox-zero" : ""}`}
-              data-state={inboxZero ? "complete" : voiceAuraState}
-              role="img"
-              aria-label={inboxZero ? "Inbox zero. All clear." : recording ? "Listening for a voice command" : voiceBusy ? "Thinking about a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}
-            >
-              <svg className="voice-aura-svg" viewBox="0 0 100 100" aria-hidden="true">
-                <defs>
-                  <linearGradient id="aura-line" x1="0" x2="1" y1="0" y2="1">
-                    <stop offset="0%" stopColor="rgb(255 255 255 / 0.8)" />
-                    <stop offset="45%" stopColor="rgb(110 231 183 / 0.65)" />
-                    <stop offset="100%" stopColor="rgb(129 140 248 / 0.18)" />
-                  </linearGradient>
-                  <radialGradient id="aura-core">
-                    <stop offset="0%" stopColor="rgb(255 255 255 / 0.46)" />
-                    <stop offset="62%" stopColor="rgb(110 231 183 / 0.16)" />
-                    <stop offset="100%" stopColor="rgb(99 102 241 / 0.02)" />
-                  </radialGradient>
-                </defs>
-                <circle className="aura-core-fill" cx="50" cy="50" r="34" fill="url(#aura-core)" />
-                <ellipse className="aura-orbit aura-orbit-one" cx="50" cy="50" rx="41" ry="25" />
-                <ellipse className="aura-orbit aura-orbit-two" cx="50" cy="50" rx="42" ry="25" />
-                <path className="aura-current" d="M50 8 C66 22 75 29 92 50 C75 68 66 78 50 92 C34 77 25 68 8 50 C25 32 35 21 50 8Z" />
-              </svg>
-              <div className="voice-orb-core" aria-hidden="true">
-                <div className="orb-bars" aria-hidden="true">
-                  {Array.from({ length: 7 }, (_, index) => <span key={index} />)}
+            <div className={`courier-aura-stage ${theme === "holiday" ? "is-holiday" : ""}`} data-state={courierState} data-new-email={newEmailArrival}>
+              {theme === "holiday" && (
+                <div className="holiday-courier" role="img" aria-label={`Holiday courier sack with ${courierUnreadCount} unread ${courierUnreadCount === 1 ? "email" : "emails"}`}>
+                  <svg viewBox="0 0 180 130" aria-hidden="true">
+                    <defs>
+                      <radialGradient id="sack-glow">
+                        <stop offset="0%" stopColor="rgb(255 207 112 / 0.42)" />
+                        <stop offset="100%" stopColor="rgb(255 207 112 / 0)" />
+                      </radialGradient>
+                      <linearGradient id="sack-cloth" x1="0" x2="1" y1="0" y2="1">
+                        <stop offset="0%" stopColor="#dcae62" />
+                        <stop offset="100%" stopColor="#916333" />
+                      </linearGradient>
+                    </defs>
+                    <ellipse className="courier-sack-glow" cx="133" cy="94" rx="42" ry="34" fill="url(#sack-glow)" />
+                    <g className="courier-sack">
+                      <path d="M112 73c6-11 13-13 22-10 8-4 17 1 19 10 8 8 10 17 7 28-2 12-10 19-25 19-14 0-23-8-26-19-3-10-2-20 3-28Z" fill="url(#sack-cloth)" stroke="#f1cb85" strokeOpacity=".72" strokeWidth="1.7" />
+                      <path d="M112 76c11 5 26 6 40 1M116 71c9 5 25 7 35 2" fill="none" stroke="#f6d89f" strokeLinecap="round" strokeWidth="2" />
+                      <path className="courier-sack-mark" d="m136 87 2.8 5.5 6.1.9-4.4 4.2 1 6-5.5-2.9-5.4 2.9 1-6-4.4-4.2 6.1-.9 2.7-5.5Z" fill="#ffedc5" opacity=".88" />
+                    </g>
+                    <path className="courier-sparkle" d="m157 56 2.3 4.6 4.7 2.2-4.7 2.3-2.3 4.6-2.2-4.6-4.7-2.3 4.7-2.2 2.2-4.6Z" fill="#ffe4a8" />
+                    <g className="courier-envelope">
+                      <rect x="124" y="39" width="19" height="14" rx="2" fill="#fff4d8" stroke="#e9bb6a" strokeWidth="1.5" />
+                      <path d="m125 41 8.5 6 8.5-6" fill="none" stroke="#c58f42" strokeWidth="1.4" />
+                    </g>
+                    <g className="courier-santa">
+                      <path d="M37 99c2-20 14-31 34-31 19 0 32 12 35 31l-9 13H47l-10-13Z" fill="#a9414a" />
+                      <path d="M50 88c7 5 24 6 35 0l11 24H46l4-24Z" fill="#c45458" />
+                      <path d="M47 98c12 7 28 8 43 0" fill="none" stroke="#f3d9b2" strokeLinecap="round" strokeWidth="5" />
+                      <circle cx="70" cy="48" r="21" fill="#f0c49c" />
+                      <path d="M51 53c1 16 8 25 19 25 12 0 19-10 20-25-6 7-13 10-20 10-8 0-14-3-19-10Z" fill="#f6eee0" />
+                      <path d="M49 44c0-17 10-28 25-28 10 0 17 5 21 14-7-2-13-1-18 2-8 4-15 9-28 12Z" fill="#b94a50" />
+                      <path d="M50 42c8-1 16-6 24-11 6-4 13-5 20-3l-2 8c-6-2-11-1-16 2-8 5-16 9-26 10v-6Z" fill="#f6eee0" />
+                      <circle cx="52" cy="40" r="5" fill="#fff8e9" />
+                      <circle cx="69" cy="48" r="1.6" fill="#49372f" />
+                      <circle cx="81" cy="48" r="1.6" fill="#49372f" />
+                      <path d="M71 56c3 2 6 2 9 0" fill="none" stroke="#aa6557" strokeLinecap="round" strokeWidth="1.5" />
+                      <path d="M44 109c-8 3-16 2-21-3m70 4c8 2 15 1 20-4" fill="none" stroke="#e1bc80" strokeLinecap="round" strokeWidth="5" />
+                    </g>
+                  </svg>
+                  <span className="courier-unread-badge">{courierUnreadCount > 99 ? "99+" : courierUnreadCount}</span>
+                </div>
+              )}
+              <div
+                ref={voiceOrbRef}
+                className={`voice-orb ${recording ? "is-listening" : isPlaying ? "is-playing" : ""} ${inboxZero ? "is-inbox-zero" : ""}`}
+                data-state={inboxZero ? "complete" : voiceAuraState}
+                role="img"
+                aria-label={inboxZero ? "Inbox zero. All clear." : recording ? "Listening for a voice command" : voiceBusy ? "Thinking about a voice command" : isPlaying ? "Reading an email aloud" : "Voice player idle"}
+              >
+                <svg className="voice-aura-svg" viewBox="0 0 100 100" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="aura-line" x1="0" x2="1" y1="0" y2="1">
+                      <stop offset="0%" stopColor="rgb(255 255 255 / 0.8)" />
+                      <stop offset="45%" stopColor="rgb(110 231 183 / 0.65)" />
+                      <stop offset="100%" stopColor="rgb(129 140 248 / 0.18)" />
+                    </linearGradient>
+                    <radialGradient id="aura-core">
+                      <stop offset="0%" stopColor="rgb(255 255 255 / 0.46)" />
+                      <stop offset="62%" stopColor="rgb(110 231 183 / 0.16)" />
+                      <stop offset="100%" stopColor="rgb(99 102 241 / 0.02)" />
+                    </radialGradient>
+                  </defs>
+                  <circle className="aura-core-fill" cx="50" cy="50" r="34" fill="url(#aura-core)" />
+                  <ellipse className="aura-orbit aura-orbit-one" cx="50" cy="50" rx="41" ry="25" />
+                  <ellipse className="aura-orbit aura-orbit-two" cx="50" cy="50" rx="42" ry="25" />
+                  <path className="aura-current" d="M50 8 C66 22 75 29 92 50 C75 68 66 78 50 92 C34 77 25 68 8 50 C25 32 35 21 50 8Z" />
+                </svg>
+                <div className="voice-orb-core" aria-hidden="true">
+                  <div className="orb-bars" aria-hidden="true">
+                    {Array.from({ length: 7 }, (_, index) => <span key={index} />)}
+                  </div>
                 </div>
               </div>
             </div>
             <div className="orb-live-status" aria-live="polite">
               <p className="orb-status-line">
                 {inboxZero
-                  ? "All clear. Quiet again."
+                  ? theme === "holiday" ? "Sack is empty! All clear." : "All clear. Quiet again."
                   : emails.length === 0
                   ? "Listening for your next email..."
                   : turnTakingState === "Speaking"
