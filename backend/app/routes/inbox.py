@@ -841,6 +841,44 @@ async def localize_email_briefing(
     }
 
 
+@router.get("/inbox/briefing")
+async def get_inbox_briefing(
+    session_id: str = Query(default="default", min_length=1),
+) -> dict[str, str | int]:
+    """Return a session's current briefing, including a useful empty fallback."""
+    try:
+        records = await list_email_records(session_id)
+    except Exception as exc:
+        logger.warning("Could not load inbox briefing (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
+
+    ready_records = [record for record in records if record.status == "ready"]
+    if not ready_records:
+        summary = "Your inbox is clear. No emails are ready for a briefing yet."
+    else:
+        summary_parts = [
+            record.summary.strip() or record.subject.strip() or "An email needs your attention."
+            for record in ready_records[:5]
+        ]
+        count_phrase = (
+            "1 email is ready for your briefing."
+            if len(ready_records) == 1
+            else f"{len(ready_records)} emails are ready for your briefing."
+        )
+        summary = count_phrase + " " + " ".join(
+            part if part.endswith((".", "!", "?")) else f"{part}."
+            for part in summary_parts
+        )
+        if len(ready_records) > len(summary_parts):
+            summary += f" And {len(ready_records) - len(summary_parts)} more."
+
+    return {
+        "session_id": session_id,
+        "summary": summary,
+        "email_count": len(ready_records),
+    }
+
+
 @router.get("/inbox/queue")
 async def get_inbox_queue(
     session_id: str = Query(default="default", min_length=1),

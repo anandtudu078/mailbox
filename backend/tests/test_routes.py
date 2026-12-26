@@ -668,6 +668,46 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
     ).status_code == 404
 
 
+def test_inbox_briefing_returns_fallback_for_empty_session(api_client) -> None:
+    client, _, _ = api_client
+
+    response = client.get("/inbox/briefing?session_id=empty-briefing-session")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "session_id": "empty-briefing-session",
+        "summary": "Your inbox is clear. No emails are ready for a briefing yet.",
+        "email_count": 0,
+    }
+
+
+def test_inbox_briefing_uses_only_ready_emails_from_requested_session(api_client) -> None:
+    client, _, _ = api_client
+    own_email = ingest_test_email(
+        client,
+        session_id="own-briefing-session",
+        message_id="own-briefing-message",
+        subject="Interview confirmation needed",
+        text="Please confirm your interview time today.",
+    )
+    ingest_test_email(
+        client,
+        session_id="other-briefing-session",
+        message_id="other-briefing-message",
+        subject="Private order update",
+        text="Your order has shipped.",
+    )
+
+    response = client.get("/inbox/briefing?session_id=own-briefing-session")
+
+    assert response.status_code == 200
+    assert response.json()["session_id"] == "own-briefing-session"
+    assert response.json()["email_count"] == 1
+    assert response.json()["summary"].startswith("1 email is ready for your briefing.")
+    assert own_email["summary"] in response.json()["summary"]
+    assert "Private order update" not in response.json()["summary"]
+
+
 def test_draft_reply_uses_email_context_and_session_scope(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
