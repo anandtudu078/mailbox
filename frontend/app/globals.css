@@ -1,12 +1,13 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --ink: #f4f4f5;
-  --muted: #a1a1aa;
-  --paper: #09090b;
-  --line: rgb(255 255 255 / 10%);
-  --green: #6ee7b7;
+  color-scheme: light;
+  --ink: #202735;
+  --muted: #64748b;
+  --paper: #f4f6fa;
+  --line: #e2e8f0;
+  --green: #16835d;
+  background: #f4f6fa;
 }
 
 * {
@@ -15,11 +16,9 @@
 
 body {
   margin: 0;
-  background:
-    radial-gradient(ellipse at 50% -18rem, rgb(99 102 241 / 13%), transparent 44rem),
-    radial-gradient(ellipse at 100% 35%, rgb(16 185 129 / 5%), transparent 32rem),
-    #09090b;
-  color: var(--ink);
+  min-height: 100%;
+  background: #f4f6fa;
+  color: #202735;
   font-family: Arial, Helvetica, sans-serif;
 }
 
@@ -2556,13 +2555,16 @@ button {
 /* Light triage workspace */
 .mailbox-shell {
   --ink: #202735;
-  --muted: #788294;
-  --line: #e8ebf1;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  --shell-bg: #f4f6fa;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
   min-height: 100vh;
   padding: 18px clamp(14px, 3vw, 42px) 118px;
   color: #202735;
   color-scheme: light;
-  background: #f5f6f9;
+  background: var(--shell-bg);
 }
 
 .mailbox-shell::before,
@@ -2598,14 +2600,15 @@ button {
   gap: clamp(18px, 3vw, 46px);
   min-height: 68px;
   padding: 0 0 17px;
-  border-bottom: 1px solid #e6e9ef;
+  border-bottom: 1px solid #e2e8f0;
+  background: #ffffff;
 }
 
 .triage-brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  color: #252b39;
+  color: #1e293b;
   font-size: 20px;
   font-weight: 750;
   letter-spacing: -0.045em;
@@ -2645,7 +2648,7 @@ button {
 .triage-search kbd { flex: 0 0 auto; padding: 2px 6px; border: 1px solid #e6e8ed; border-radius: 5px; background: #f8f9fb; color: #939ba8; font-size: 10px; }
 
 .triage-topbar-actions { display: flex; align-items: center; gap: 9px; }
-.triage-language-select select { max-width: 130px; min-height: 37px; padding: 0 27px 0 10px; border: 1px solid #e4e7ed; border-radius: 9px; outline: none; color: #465064; background: #fff; font-size: 12px; }
+.triage-language-select select { max-width: 130px; min-height: 37px; padding: 0 27px 0 10px; border: 1px solid #e2e8f0; border-radius: 9px; outline: none; color: #334155; background: #fff; font-size: 12px; }
 .triage-mic-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 11px; border: 1px solid #e4e7ed; border-radius: 999px; background: #fff; color: #566176 !important; font-size: 11px !important; font-weight: 650 !important; white-space: nowrap; }
 .triage-mic-pill.is-listening { border-color: #f3b9c3; color: #bc5264 !important; background: #fff7f8; }
 .triage-mic-dot { width: 7px; height: 7px; border-radius: 50%; background: #8e95a4; }
@@ -2702,7 +2705,7 @@ button {
 
 .triage-center { min-width: 0; }
 .triage-center-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 1px 17px; }
-.triage-eyebrow { margin: 0 0 5px; color: #9a9eab; font-size: 9px; font-weight: 750; letter-spacing: .14em; }
+.triage-eyebrow { margin: 0 0 5px; color: #64748b; font-size: 9px; font-weight: 750; letter-spacing: .14em; }
 .triage-center-heading h1,.triage-assistant-heading h2 { margin: 0; color: #242b39; font-size: 22px; font-weight: 700; letter-spacing: -.045em; }
 .triage-refresh-button { padding: 8px 10px; border: 1px solid #e3e6ed; border-radius: 8px; color: #677185 !important; background: white; font-size: 10px !important; font-weight: 650 !important; white-space: nowrap; }
 .triage-refresh-button:hover { border-color: #cccee9; color: #5852ba !important; }
@@ -2718,7 +2721,7 @@ button {
 .triage-primary-button:disabled { cursor: not-allowed; opacity: .48; }
 .triage-play-all { display: inline-flex; align-items: center; gap: 6px; }
 .triage-play-all span { font-size: 9px; }
-.triage-queue-meta { display: flex; justify-content: space-between; margin: 13px 2px 9px; color: #969dab; font-size: 9px; }
+.triage-queue-meta { display: flex; justify-content: space-between; margin: 13px 2px 9px; color: #64748b; font-size: 9px; }
 .triage-email-list { display: grid; gap: 10px; }
 .triage-email-card,.triage-draft-card { display: grid; grid-template-columns: minmax(0, 1fr) 126px; gap: 14px; padding: 14px; border: 1px solid #e6e9ef; border-radius: 12px; background: #fff; box-shadow: 0 2px 8px rgb(36 43 57 / 2%); transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
 .triage-email-card:hover { border-color: #d7d9ec; box-shadow: 0 7px 18px rgb(36 43 57 / 6%); transform: translateY(-1px); }
@@ -2915,14 +2918,32 @@ button {
 }
 
 .mailbox-shell[data-theme="obsidian"] {
+  --ink: #e6e8ef;
+  --muted: #a0a6b5;
+  --line: #2b2e3a;
+  --shell-bg: #101117;
+  --surface: #171922;
+  --surface-subtle: #1d202a;
   color-scheme: dark;
+  color: var(--ink);
+  background: var(--shell-bg);
+}
+
+:root:has(.mailbox-shell[data-theme="obsidian"]) {
+  color-scheme: dark;
+  background: #101117;
+}
+
+body:has(.mailbox-shell[data-theme="obsidian"]) {
   color: #e6e8ef;
   background: #101117;
 }
+
+.mailbox-shell[data-theme="obsidian"] .triage-dashboard { color: #e6e8ef; }
 .mailbox-shell[data-theme="obsidian"] .triage-brand,
 .mailbox-shell[data-theme="obsidian"] .triage-center-heading h1,
 .mailbox-shell[data-theme="obsidian"] .triage-assistant-heading h2 { color: #eceef5; }
-.mailbox-shell[data-theme="obsidian"] .triage-topbar { border-color: #292c37; }
+.mailbox-shell[data-theme="obsidian"] .triage-topbar { border-color: #292c37; background: #171922; }
 .mailbox-shell[data-theme="obsidian"] .triage-search,
 .mailbox-shell[data-theme="obsidian"] .triage-language-select select,
 .mailbox-shell[data-theme="obsidian"] .triage-icon-button,
@@ -2934,6 +2955,9 @@ button {
 .mailbox-shell[data-theme="obsidian"] .triage-view-toggle,
 .mailbox-shell[data-theme="obsidian"] .triage-refresh-button,
 .mailbox-shell[data-theme="obsidian"] .triage-private-card,
+.mailbox-shell[data-theme="obsidian"] .triage-clear-confirm,
+.mailbox-shell[data-theme="obsidian"] .triage-toast,
+.mailbox-shell[data-theme="obsidian"] .triage-notice,
 .mailbox-shell[data-theme="obsidian"] .triage-active-email,
 .mailbox-shell[data-theme="obsidian"] .triage-transcript,
 .mailbox-shell[data-theme="obsidian"] .triage-command-chips button,
@@ -2988,4 +3012,48 @@ button {
 
 @media (max-width: 720px) {
   .mailbox-shell[data-theme="obsidian"] .triage-private-card { background: #171922; }
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-clear-confirm,
+.mailbox-shell[data-theme="obsidian"] .triage-toast,
+.mailbox-shell[data-theme="obsidian"] .triage-notice,
+.mailbox-shell[data-theme="obsidian"] .triage-forwarding-alert {
+  border-color: #2b2e3a;
+  color: #d7dbe5;
+  background: #171922;
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-clear-confirm p,
+.mailbox-shell[data-theme="obsidian"] .triage-forwarding-alert strong,
+.mailbox-shell[data-theme="obsidian"] .triage-forwarding-alert span {
+  color: #c5cad6;
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-icon-button,
+.mailbox-shell[data-theme="obsidian"] .triage-mic-pill,
+.mailbox-shell[data-theme="obsidian"] .triage-refresh-button,
+.mailbox-shell[data-theme="obsidian"] .triage-view-toggle button,
+.mailbox-shell[data-theme="obsidian"] .triage-card-actions button,
+.mailbox-shell[data-theme="obsidian"] .triage-command-chips button {
+  color: #c5cad6 !important;
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-assistant-status,
+.mailbox-shell[data-theme="obsidian"] .triage-active-email > span,
+.mailbox-shell[data-theme="obsidian"] .triage-player-title span {
+  color: #a0a6b5;
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-forwarding-actions a,
+.mailbox-shell[data-theme="obsidian"] .triage-forwarding-actions button,
+.mailbox-shell[data-theme="obsidian"] .triage-clear-confirm button {
+  border-color: #383b49;
+  color: #c5cad6 !important;
+  background: #20222d;
+}
+
+.mailbox-shell[data-theme="obsidian"] .triage-error {
+  border-color: #633742;
+  color: #f0a7b3;
+  background: #2b1d25;
 }

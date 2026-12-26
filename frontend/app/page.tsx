@@ -2374,8 +2374,8 @@ export default function InboxPage() {
             <button aria-label="Clear data" className="triage-icon-button" onClick={() => setClearConfirmationOpen((open) => !open)} type="button" title="Clear data">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
-            <button aria-label={`Switch to ${theme === "holiday" ? "Obsidian" : "Holiday"} theme`} className="triage-icon-button triage-theme-button" onClick={() => setTheme(theme === "holiday" ? "obsidian" : "holiday")} type="button" title={`${theme === "holiday" ? "Holiday" : "Obsidian"} theme`}>
-              <span aria-hidden="true">{theme === "holiday" ? "☾" : "✦"}</span>
+            <button aria-label={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`} className="triage-icon-button triage-theme-button" onClick={() => setTheme(theme === "holiday" ? "obsidian" : "holiday")} type="button" title={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`}>
+              <span aria-hidden="true">{theme === "holiday" ? "☾" : "☀"}</span>
             </button>
           </div>
         </header>
@@ -2460,7 +2460,7 @@ export default function InboxPage() {
                   </div>
                   <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
                 </div>
-                <div className="triage-queue-meta"><span>{filteredDashboardEmails.length} messages</span><span>Sorted by priority</span></div>
+                <div className="triage-queue-meta"><span>{filteredDashboardEmails.length} {filteredDashboardEmails.length === 1 ? "message" : "messages"}</span><span>Sorted by priority</span></div>
                 {queueLoading && emails.length === 0 ? <div className="triage-empty-state"><span className="triage-loading-dot" /><strong>Connecting to your inbox…</strong><p>Your private queue will appear here.</p></div>
                   : filteredDashboardEmails.length ? (
                     <div className="triage-email-list">
