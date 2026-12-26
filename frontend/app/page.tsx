@@ -579,6 +579,10 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
+    document.documentElement.dataset.theme = theme === "obsidian" ? "dark" : "light";
+  }, [theme]);
+
+  useEffect(() => {
     if (!themeReady) return;
     window.localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme, themeReady]);
@@ -1374,7 +1378,7 @@ export default function InboxPage() {
   }
 
   return (
-    <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36" data-theme={theme} data-voice-state={voiceAuraState}>
+    <main className="mailbox-shell min-h-screen px-4 py-6 pb-36 sm:px-8 sm:py-10 sm:pb-36" data-voice-state={voiceAuraState}>
       <div className="ambient-mesh" aria-hidden="true">
         <span className="ambient-layer ambient-idle" />
         <span className="ambient-layer ambient-listening" />
