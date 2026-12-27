@@ -131,11 +131,13 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
     emails = _FakeCollection()
     sessions = _FakeCollection()
     raw_email_bodies = _FakeCollection()
+    reply_drafts = _FakeCollection()
     monkeypatch.setattr(inbox.settings, "resend_webhook_secret", "")
     monkeypatch.setattr(inbox.settings, "allow_unsigned_webhooks", True)
     monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
     monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
     monkeypatch.setattr(db, "get_raw_email_bodies_collection", lambda: raw_email_bodies)
+    monkeypatch.setattr(db, "get_reply_drafts_collection", lambda: reply_drafts)
 
     def classify(_: str, subject: str, body: str) -> dict[str, float]:
         content = f"{subject} {body}".casefold()
@@ -605,6 +607,12 @@ def test_clear_inbox_deletes_only_requested_session(api_client) -> None:
             {"session_id": "keep-me", "email_id": "keep-email"},
         ]
     )
+    db.get_reply_drafts_collection().documents.extend(
+        [
+            {"session_id": "clear-me", "email_id": first["id"], "body": "old draft"},
+            {"session_id": "keep-me", "email_id": "keep-email", "body": "keep draft"},
+        ]
+    )
 
     response = client.delete("/inbox/clear?session_id=clear-me")
 
@@ -612,15 +620,18 @@ def test_clear_inbox_deletes_only_requested_session(api_client) -> None:
     assert response.json() == {"deleted_count": 1}
     assert [document["session_id"] for document in emails.documents] == ["keep-me"]
     assert [document["session_id"] for document in raw_bodies.documents] == ["keep-me"]
+    assert [document["session_id"] for document in db.get_reply_drafts_collection().documents] == ["keep-me"]
 
 
 def test_init_indexes_configures_seventy_two_hour_raw_body_ttl(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
     emails = _FakeCollection()
     sessions = _FakeCollection()
     raw_bodies = _FakeCollection()
+    reply_drafts = _FakeCollection()
     monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
     monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
     monkeypatch.setattr(db, "get_raw_email_bodies_collection", lambda: raw_bodies)
+    monkeypatch.setattr(db, "get_reply_drafts_collection", lambda: reply_drafts)
 
     asyncio.run(db.init_indexes())
 
@@ -1301,7 +1312,7 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, _, _ = api_client
-    ingest_test_email(
+    stored = ingest_test_email(
         client,
         session_id="agent-session",
         message_id="agent-owned",
@@ -1316,16 +1327,28 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
     )
     captured: dict[str, Any] = {}
 
-    def route_command(transcript, language, metadata, today_count):
+    def route_command(
+        transcript,
+        language,
+        metadata,
+        today_count,
+        active_email_id=None,
+        active_email=None,
+        pending_draft=None,
+    ):
         captured.update(
             transcript=transcript,
             language=language,
             metadata=metadata,
             today_count=today_count,
+            active_email_id=active_email_id,
+            active_email=active_email,
+            pending_draft=pending_draft,
         )
         return {
             "action": "play_filtered",
             "email_ids": [metadata[0]["id"]],
+            "draft_body": None,
             "language": None,
             "spoken_reply": "I found one urgent invoice.",
         }
@@ -1337,6 +1360,7 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
             "session_id": "agent-session",
             "transcript": "anything about an invoice?",
             "language": "en-IN",
+            "active_email_id": stored["id"],
         },
     )
 
@@ -1349,7 +1373,117 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
     assert len(captured["metadata"]) == 1
     assert captured["metadata"][0]["subject"] == "Urgent invoice"
     assert "body" not in captured["metadata"][0]
+    assert captured["active_email_id"] == captured["metadata"][0]["id"]
+    assert "Invoice approval is needed today." in captured["active_email"]["body_clean"]
     assert isinstance(captured["today_count"], int)
+
+
+def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="voice-draft-session",
+        message_id="voice-draft-email",
+        subject="Invoice approval",
+        text="Please approve the ₹18,500 invoice by 5 PM today.",
+    )
+    calls: list[dict[str, Any]] = []
+
+    def route_command(
+        transcript,
+        language,
+        metadata,
+        today_count,
+        active_email_id=None,
+        active_email=None,
+        pending_draft=None,
+    ):
+        calls.append({
+            "transcript": transcript,
+            "language": language,
+            "metadata": metadata,
+            "today_count": today_count,
+            "active_email_id": active_email_id,
+            "active_email": active_email,
+            "pending_draft": pending_draft,
+        })
+        if transcript == "draft it":
+            return {
+                "action": "draft_reply",
+                "email_ids": [active_email_id],
+                "draft_body": "Thanks, I’ll approve the invoice by 5 PM.",
+                "language": None,
+                "spoken_reply": "Drafting: I’ll approve the invoice by five PM. Should I save it or discard it?",
+            }
+        return {
+            "action": "confirm_send",
+            "email_ids": [pending_draft["email_id"]],
+            "draft_body": pending_draft["body"],
+            "language": None,
+            "spoken_reply": "Saved as a draft. It hasn’t been sent.",
+        }
+
+    monkeypatch.setattr(voice.sarvam_client, "route_voice_command", route_command)
+    draft_response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "voice-draft-session",
+            "transcript": "draft it",
+            "language": "en-IN",
+            "active_email_id": stored["id"],
+        },
+    )
+    assert draft_response.status_code == 200, draft_response.text
+    assert draft_response.json()["action"] == "draft_reply"
+    assert draft_response.json()["email_ids"] == [stored["id"]]
+    assert calls[0]["active_email"]["body_clean"] == stored["body_clean"]
+    assert calls[0]["active_email"]["deadline"] == stored["deadline"]
+    assert "by 5 PM today" in calls[0]["active_email"]["due_dates"]
+    assert "₹18,500" in calls[0]["active_email"]["extracted_entities"]["amounts"]
+    assert "No explicit rationale was stored" in calls[0]["active_email"]["priority_reason"]
+
+    pending = {"email_id": stored["id"], "body": draft_response.json()["draft_body"]}
+    confirm_response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "voice-draft-session",
+            "transcript": "yes send",
+            "language": "en-IN",
+            "active_email_id": stored["id"],
+            "pending_draft": pending,
+        },
+    )
+    assert confirm_response.status_code == 200, confirm_response.text
+    assert confirm_response.json()["action"] == "confirm_send"
+    assert "hasn't been sent" in confirm_response.json()["spoken_reply"]
+    assert calls[1]["pending_draft"] == pending
+
+    # Read the same collection that the route persisted into.
+    saved = asyncio.run(db.get_reply_drafts_collection().find_one({
+        "session_id": "voice-draft-session",
+        "email_id": stored["id"],
+    }))
+    assert saved is not None
+    assert saved["body"] == pending["body"]
+    assert saved["status"] == "draft"
+
+
+def test_json_voice_agent_draft_context_is_session_scoped(api_client) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(client, session_id="voice-context-owner", message_id="owned-context")
+    response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "another-voice-session",
+            "transcript": "who sent this?",
+            "language": "en-IN",
+            "active_email_id": stored["id"],
+        },
+    )
+    assert response.status_code == 404
 
 
 def test_json_voice_agent_command_validates_required_fields(api_client) -> None:

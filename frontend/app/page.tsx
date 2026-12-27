@@ -41,11 +41,17 @@ interface VoiceResponse {
   current_email_id: string | null;
 }
 
-type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "change_language" | "stop";
+type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "draft_reply" | "confirm_send" | "discard_draft" | "change_language" | "stop";
+
+interface PendingVoiceDraft {
+  email_id: string;
+  body: string;
+}
 
 interface VoiceAgentResponse {
   action: VoiceAgentAction;
   email_ids: string[];
+  draft_body: string | null;
   language: string | null;
   spoken_reply: string;
   transcript: string;
@@ -338,6 +344,7 @@ export default function InboxPage() {
   const [replyRecordingId, setReplyRecordingId] = useState<string | null>(null);
   const [replyModalEmailId, setReplyModalEmailId] = useState<string | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<string, ReplyDraftResponse>>({});
+  const [pendingDraft, setPendingDraft] = useState<PendingVoiceDraft | null>(null);
   const [draftLanguages, setDraftLanguages] = useState<Record<string, string>>({});
   const [draftingReply, setDraftingReply] = useState(false);
   const [replyError, setReplyError] = useState("");
@@ -717,6 +724,7 @@ export default function InboxPage() {
       setTargetLanguages({});
       setReplyTexts({});
       setReplyDrafts({});
+      setPendingDraft(null);
       setReplyModalEmailId(null);
       setReplyError("");
       setReplyCopiedEmailId(null);
@@ -1955,6 +1963,7 @@ export default function InboxPage() {
   };
 
   async function handleWakeWordInstruction(transcript: string) {
+    let reopenCommandAfterDraft = false;
     setVoiceBusy(true);
     wakeWordListenerPausedRef.current = true;
     setWakeWordNotice("");
@@ -1969,7 +1978,13 @@ export default function InboxPage() {
       const response = await fetch(`${API_BASE}/voice/command`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sessionId, transcript, language: languageMode }),
+        body: JSON.stringify({
+          session_id: sessionId,
+          transcript,
+          language: languageMode,
+          active_email_id: activeEmail?.id ?? focusEmail?.id ?? null,
+          pending_draft: pendingDraft,
+        }),
       });
       if (!response.ok) throw new Error(await responseError(response));
       const result = await response.json() as VoiceAgentResponse;
@@ -1979,6 +1994,62 @@ export default function InboxPage() {
         spoken_reply: result.spoken_reply,
         current_email_id: currentEmailId,
       });
+
+      if (result.action === "draft_reply") {
+        const draftEmailId = result.email_ids[0];
+        const draftBody = result.draft_body?.trim();
+        if (!draftEmailId || !draftBody || !emails.some((email) => email.id === draftEmailId)) {
+          throw new Error("The voice assistant couldn't prepare a reply for the active email.");
+        }
+        setCurrentEmailId(draftEmailId);
+        setInboxZero(false);
+        setPendingDraft({ email_id: draftEmailId, body: draftBody });
+        await speakBrowserText(
+          result.spoken_reply || "I drafted a reply. Say 'send it' to save it as a draft, or 'discard' to remove it.",
+        );
+        if (wakeWordEnabledRef.current) {
+          if (wakeWordCommandTimeoutRef.current !== null) {
+            window.clearTimeout(wakeWordCommandTimeoutRef.current);
+          }
+          setWakeWordPhase("command");
+          wakeWordCommandTimeoutRef.current = window.setTimeout(() => {
+            wakeWordCommandTimeoutRef.current = null;
+            if (wakeVADRecordingRef.current || wakeVADBusyRef.current) return;
+            setWakeWordPhase("wake");
+          }, 6000);
+          reopenCommandAfterDraft = true;
+        }
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
+
+      if (result.action === "confirm_send") {
+        const confirmedDraft = pendingDraft;
+        if (confirmedDraft) {
+          const draftEmail = emails.find((email) => email.id === confirmedDraft.email_id);
+          if (draftEmail) {
+            const subject = draftEmail.subject.trim();
+            setReplyDrafts((current) => ({
+              ...current,
+              [confirmedDraft.email_id]: {
+                subject: subject.toLocaleLowerCase().startsWith("re:") ? subject : `Re: ${subject}`,
+                body: confirmedDraft.body,
+              },
+            }));
+          }
+        }
+        setPendingDraft(null);
+        await speakBrowserText(result.spoken_reply || "Saved as a draft. It hasn't been sent.");
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
+
+      if (result.action === "discard_draft") {
+        setPendingDraft(null);
+        await speakBrowserText(result.spoken_reply || "Okay, I discarded that reply draft.");
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
 
       if (result.action === "stop") {
         window.speechSynthesis?.cancel();
@@ -2042,7 +2113,7 @@ export default function InboxPage() {
         : "Could not complete that voice command.");
     } finally {
       setVoiceBusy(false);
-      setWakeWordPhase("wake");
+      if (!reopenCommandAfterDraft) setWakeWordPhase("wake");
     }
   }
 
@@ -2932,6 +3003,16 @@ export default function InboxPage() {
               >
                 <div className="now-playing-progress-fill" style={{ width: `${playbackProgress}%` }} />
               </div>
+              {pendingDraft?.email_id === activeEmail.id && (
+                <section className="pending-voice-draft" aria-live="polite" aria-label="Reply draft awaiting confirmation">
+                  <div className="pending-voice-draft-heading">
+                    <strong>Voice reply draft</strong>
+                    <span>Awaiting confirmation</span>
+                  </div>
+                  <p>{pendingDraft.body}</p>
+                  <small>Say “send it” to save this draft here, or “discard” to remove it. Nothing is sent.</small>
+                </section>
+              )}
               <div className="now-playing-footer">
                 <span>{activeEmail.status === "processing" ? "Summary is processing" : `${Math.round(activeEmail.confidence * 100)}% confidence`}</span>
                 <button

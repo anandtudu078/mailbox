@@ -59,12 +59,21 @@ _MAX_COMMAND_JSON_BYTES = 64 * 1024
 _INBOX_TIMEZONE = ZoneInfo("Asia/Kolkata")
 
 
+class PendingVoiceDraft(BaseModel):
+    """Unconfirmed reply draft carried across voice-command turns."""
+
+    email_id: str = Field(min_length=1, max_length=512)
+    body: str = Field(min_length=1, max_length=10000)
+
+
 class VoiceAgentCommandRequest(BaseModel):
     """Browser-recognized transcript routed through the Sarvam voice agent."""
 
     session_id: str = Field(min_length=1, max_length=64)
     transcript: str = Field(min_length=1, max_length=2000)
     language: str = Field(default="en-IN", min_length=2, max_length=12)
+    active_email_id: str | None = Field(default=None, max_length=512)
+    pending_draft: PendingVoiceDraft | None = None
 
 
 def _parse_intent(transcript: str) -> str:
@@ -150,6 +159,57 @@ def _voice_agent_email_metadata(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _voice_agent_active_email_context(document: dict[str, Any]) -> dict[str, Any]:
+    """Build full, session-scoped context for active-email follow-up questions."""
+    body = str(document.get("body_clean") or "")
+    amounts = list(dict.fromkeys(re.findall(
+        r"(?:₹|\bINR\b|\bRs\.?\s*|\$|\bUSD\b)\s*[\d,]+(?:\.\d{1,2})?",
+        body,
+        flags=re.IGNORECASE,
+    )))
+    due_phrases = list(dict.fromkeys(re.findall(
+        r"\b(?:due|deadline|by|before|until|submit(?:ted)? by)\s+[^\n.;]{1,80}",
+        body,
+        flags=re.IGNORECASE,
+    )))
+    email_addresses = list(dict.fromkeys(re.findall(
+        r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        body,
+        flags=re.IGNORECASE,
+    )))
+    stored_entities = document.get("extracted_entities")
+    extracted_entities = stored_entities if isinstance(stored_entities, (dict, list)) else {
+        "amounts": amounts,
+        "email_addresses": email_addresses,
+    }
+    stored_due_dates = document.get("due_dates")
+    due_dates = list(dict.fromkeys(
+        ([str(document.get("deadline"))] if document.get("deadline") else [])
+        + (stored_due_dates if isinstance(stored_due_dates, list) else [])
+        + due_phrases
+    ))
+    priority = str(document.get("bucket") or "FYI")
+    confidence = float(document.get("confidence") or 0.0)
+    priority_reason = document.get("priority_reason") or (
+        f"No explicit rationale was stored; the Prism bucket is {priority} "
+        f"with {confidence:.0%} confidence. Ground any explanation in the email content."
+    )
+    return {
+        "id": str(document.get("id") or ""),
+        "sender": str(document.get("sender") or "Unknown sender"),
+        "subject": str(document.get("subject") or "No subject"),
+        "body_clean": body,
+        "priority": priority,
+        "confidence": confidence,
+        "action_item": document.get("action_item"),
+        "deadline": document.get("deadline"),
+        "extracted_entities": extracted_entities,
+        "due_dates": due_dates,
+        "priority_reason": priority_reason,
+        "received_at": str(document.get("received_at") or document.get("created_at") or ""),
+    }
+
+
 def _received_today_in_india(metadata: list[dict[str, Any]]) -> int:
     """Count records received on today's India-local date."""
     today = datetime.now(_INBOX_TIMEZONE).date()
@@ -177,13 +237,104 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
         raise HTTPException(status_code=422, detail="Provide a non-empty session_id and transcript")
     documents = await list_email_documents(session_id)
     metadata = [_voice_agent_email_metadata(document) for document in documents]
+    email_collection = db.get_emails_collection()
+    active_email_id = payload.active_email_id.strip() if payload.active_email_id else None
+    active_email_id = active_email_id or None
+    active_document = None
+    if active_email_id:
+        active_document = await email_collection.find_one({
+            "session_id": session_id,
+            "id": active_email_id,
+        })
+        if active_document is None:
+            raise HTTPException(status_code=404, detail="Active email not found")
+    pending_draft = None
+    pending_document = None
+    if payload.pending_draft is not None:
+        pending_email_id = payload.pending_draft.email_id.strip()
+        pending_body = payload.pending_draft.body.strip()
+        if not pending_email_id or not pending_body:
+            raise HTTPException(status_code=422, detail="Pending draft email and body are required")
+        pending_document = await email_collection.find_one({
+            "session_id": session_id,
+            "id": pending_email_id,
+        })
+        if pending_document is None:
+            raise HTTPException(status_code=404, detail="Pending draft email not found")
+        pending_draft = {"email_id": pending_email_id, "body": pending_body}
     routed = await run_in_threadpool(
         sarvam_client.route_voice_command,
         transcript,
         payload.language.strip(),
         metadata,
         _received_today_in_india(metadata),
+        active_email_id,
+        _voice_agent_active_email_context(active_document) if active_document else None,
+        pending_draft,
     )
+    action = routed.get("action")
+    if action == "draft_reply":
+        draft_body = routed.get("draft_body")
+        if active_document is None or not isinstance(draft_body, str) or not draft_body.strip():
+            routed = {
+                "action": "speak_reply",
+                "email_ids": [],
+                "draft_body": None,
+                "language": None,
+                "spoken_reply": "Select an active email before asking me to draft a reply.",
+            }
+        else:
+            routed["email_ids"] = [active_email_id]
+            routed["draft_body"] = draft_body.strip()[:10000]
+    elif action == "confirm_send":
+        if pending_draft is None or pending_document is None:
+            routed = {
+                "action": "speak_reply",
+                "email_ids": [],
+                "draft_body": None,
+                "language": None,
+                "spoken_reply": "There isn't a reply waiting for confirmation.",
+            }
+        else:
+            now = datetime.now(timezone.utc).isoformat()
+            subject = str(pending_document.get("subject") or "No subject").strip()
+            reply_subject = subject if subject.casefold().startswith("re:") else f"Re: {subject}"
+            saved_draft = {
+                "session_id": session_id,
+                "email_id": pending_draft["email_id"],
+                "sender": str(pending_document.get("sender") or "Unknown sender"),
+                "subject": reply_subject,
+                "body": pending_draft["body"],
+                "status": "draft",
+                "updated_at": now,
+            }
+            try:
+                await db.get_reply_drafts_collection().replace_one(
+                    {"session_id": session_id, "email_id": pending_draft["email_id"]},
+                    saved_draft,
+                    upsert=True,
+                )
+            except Exception as exc:
+                logger.exception("Could not save confirmed voice draft (%s)", type(exc).__name__)
+                raise HTTPException(status_code=503, detail="Reply draft storage is unavailable") from exc
+            routed["email_ids"] = [pending_draft["email_id"]]
+            routed["draft_body"] = pending_draft["body"]
+            routed["spoken_reply"] = "Saved as a draft. It hasn't been sent."
+    elif action == "discard_draft":
+        if pending_draft is None:
+            routed = {
+                "action": "speak_reply",
+                "email_ids": [],
+                "draft_body": None,
+                "language": None,
+                "spoken_reply": "There isn't a reply waiting to be discarded.",
+            }
+        else:
+            routed["email_ids"] = [pending_draft["email_id"]]
+            routed["draft_body"] = None
+            routed["spoken_reply"] = routed.get("spoken_reply") or "Okay, I discarded that reply draft."
+    else:
+        routed["draft_body"] = None
     return {
         **routed,
         "transcript": transcript,

@@ -1456,6 +1456,47 @@
   transition: width 180ms linear;
 }
 
+.pending-voice-draft {
+  margin-top: 1rem;
+  padding: 0.95rem 1rem;
+  border: 1px solid rgb(var(--now-playing-accent) / 30%);
+  border-radius: 0.9rem;
+  background: rgb(0 0 0 / 20%);
+}
+
+.pending-voice-draft-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  color: #f4f4f5;
+  font-size: 0.82rem;
+}
+
+.pending-voice-draft-heading span {
+  color: rgb(var(--now-playing-accent));
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.pending-voice-draft > p {
+  margin-top: 0.65rem;
+  color: #e4e4e7;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.pending-voice-draft > small {
+  display: block;
+  margin-top: 0.55rem;
+  color: #a1a1aa;
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
 .now-playing-footer { margin-top: 0.75rem; color: #71717a; font-size: 0.67rem; }
 
 .now-playing-play-button {

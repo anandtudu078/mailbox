@@ -784,6 +784,7 @@ async def clear_inbox(session_id: str = Query(..., min_length=1)) -> dict[str, i
     try:
         result = await db.get_emails_collection().delete_many({"session_id": session_id})
         await db.get_raw_email_bodies_collection().delete_many({"session_id": session_id})
+        await db.get_reply_drafts_collection().delete_many({"session_id": session_id})
         await db.get_sessions_collection().update_one(
             {"session_id": session_id},
             {

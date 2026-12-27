@@ -34,6 +34,11 @@ def get_raw_email_bodies_collection() -> AsyncIOMotorCollection:
     return get_db()["raw_email_bodies"]
 
 
+def get_reply_drafts_collection() -> AsyncIOMotorCollection:
+    """Return the session-scoped collection containing saved reply drafts."""
+    return get_db()["reply_drafts"]
+
+
 async def init_indexes() -> None:
     """Migrate legacy email ownership and create per-session indexes."""
     emails = get_emails_collection()
@@ -67,3 +72,8 @@ async def init_indexes() -> None:
     )
     await emails.create_index([("session_id", 1), ("bucket", 1), ("queue_rank", 1)])
     await get_sessions_collection().create_index("session_id", unique=True)
+    await get_reply_drafts_collection().create_index(
+        [("session_id", 1), ("email_id", 1)],
+        unique=True,
+        name="session_id_email_id_reply_draft_unique",
+    )

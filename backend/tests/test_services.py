@@ -6,6 +6,7 @@ import json
 from io import BytesIO
 import logging
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -164,9 +165,108 @@ def test_voice_agent_routes_natural_language_using_compact_inbox_metadata() -> N
     assert result == {
         "action": "play_filtered",
         "email_ids": ["urgent-1"],
+        "draft_body": None,
         "language": None,
         "spoken_reply": "I found one urgent email.",
     }
+
+
+def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> None:
+    responses = [
+        {
+            "action": "draft_reply",
+            "email_ids": ["another-email"],
+            "draft_body": "Thanks, I’ll review the invoice by 5 PM.",
+            "language": None,
+            "spoken_reply": "Drafting a reply about reviewing the invoice by five. Should I save it or discard it?",
+        },
+        {
+            "action": "confirm_send",
+            "email_ids": [],
+            "draft_body": "model altered this",
+            "language": None,
+            "spoken_reply": "Sent.",
+        },
+    ]
+    prompts: list[dict[str, Any]] = []
+
+    class FakeChat:
+        @staticmethod
+        def completions(**kwargs):
+            prompts.append(json.loads(kwargs["messages"][1]["content"]))
+            return SimpleNamespace(
+                choices=[SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps(responses.pop(0)))
+                )]
+            )
+
+    active_email = {
+        "id": "active-email",
+        "sender": "Recruiter <recruiter@example.test>",
+        "subject": "Invoice approval",
+        "body_clean": "Please approve the ₹18,500 invoice by 5 PM today.",
+        "priority": "URGENT",
+        "confidence": 0.94,
+        "action_item": "Approve the invoice",
+        "deadline": "5 PM today",
+        "extracted_entities": {"amounts": ["₹18,500"], "due_dates": ["5 PM today"]},
+        "priority_reason": "Explicit same-day approval deadline",
+    }
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+
+    draft = sarvam.route_voice_command(
+        "tell them thanks",
+        "en-IN",
+        [{"id": "active-email", "priority": "URGENT", "summary": "Invoice approval needed."}],
+        today_count=1,
+        active_email_id="active-email",
+        active_email=active_email,
+    )
+    assert prompts[0]["active_email"]["body_clean"] == active_email["body_clean"]
+    assert prompts[0]["active_email"]["extracted_entities"] == active_email["extracted_entities"]
+    assert prompts[0]["active_email"]["priority_reason"] == active_email["priority_reason"]
+    assert draft["action"] == "draft_reply"
+    assert draft["email_ids"] == ["active-email"]
+    assert draft["draft_body"] == "Thanks, I’ll review the invoice by 5 PM."
+
+    pending = {"email_id": "active-email", "body": draft["draft_body"]}
+    confirmed = sarvam.route_voice_command(
+        "yes send",
+        "en-IN",
+        [{"id": "active-email", "priority": "URGENT", "summary": "Invoice approval needed."}],
+        today_count=1,
+        active_email_id="active-email",
+        active_email=active_email,
+        pending_draft=pending,
+    )
+    assert prompts[1]["pending_draft"] == pending
+    assert confirmed["action"] == "confirm_send"
+    assert confirmed["email_ids"] == ["active-email"]
+    assert confirmed["draft_body"] == pending["body"]
+    assert "hasn't been sent" in confirmed["spoken_reply"].lower()
+
+
+def test_voice_agent_requires_pending_draft_for_confirm_or_discard() -> None:
+    outputs = [
+        {"action": "confirm_send", "email_ids": [], "draft_body": None, "language": None, "spoken_reply": "Sent."},
+        {"action": "discard_draft", "email_ids": [], "draft_body": None, "language": None, "spoken_reply": "Discarded."},
+    ]
+
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(outputs.pop(0))))]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    confirm = sarvam.route_voice_command("yes send", "en-IN", [], 0)
+    discard = sarvam.route_voice_command("never mind", "en-IN", [], 0)
+
+    assert confirm["action"] == "speak_reply"
+    assert discard["action"] == "speak_reply"
+    assert confirm["draft_body"] is None
+    assert discard["draft_body"] is None
 
 
 def test_voice_agent_invalid_json_and_missing_key_return_safe_reply() -> None:
@@ -1284,8 +1384,12 @@ def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.Mon
 
     emails = FakeCollection()
     sessions = FakeCollection()
+    raw_email_bodies = FakeCollection()
+    reply_drafts = FakeCollection()
     monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
     monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
+    monkeypatch.setattr(db, "get_raw_email_bodies_collection", lambda: raw_email_bodies)
+    monkeypatch.setattr(db, "get_reply_drafts_collection", lambda: reply_drafts)
 
     asyncio.run(db.init_indexes())
 
@@ -1297,3 +1401,7 @@ def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.Mon
     assert emails.indexes[0][1]["unique"] is True
     assert emails.indexes[1][1]["partialFilterExpression"] == {"message_id": {"$type": "string"}}
     assert sessions.indexes == [("session_id", {"unique": True})]
+    assert reply_drafts.indexes == [(
+        [("session_id", 1), ("email_id", 1)],
+        {"unique": True, "name": "session_id_email_id_reply_draft_unique"},
+    )]
