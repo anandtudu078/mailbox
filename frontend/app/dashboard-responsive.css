@@ -825,3 +825,85 @@ button.triage-quick-action:hover { transform: translateY(-1px); box-shadow: 0 3p
   .setup-address-row button,
   .setup-test-action > button { width: 100%; }
 }
+
+.triage-wake-word-status.is-idle i { animation: triage-status-breathe 2.4s ease-in-out infinite; }
+.triage-wake-word-status.is-recording { border-color: #e7aeb7; color: #a63d53; background: #fff3f5; }
+.triage-wake-word-status.is-recording i { background: #d65b72; animation: triage-status-ring .9s ease-out infinite; }
+.triage-wake-word-status.is-processing { background-image: linear-gradient(110deg, transparent 25%, rgb(112 105 209 / 9%) 48%, transparent 72%); background-size: 220% 100%; animation: triage-status-shimmer 2.2s ease-in-out infinite; }
+
+.triage-live-voice-strip {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px 12px;
+  min-height: 38px;
+  margin: 8px 0 0;
+  padding: 7px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg-surface) 94%, #716bd0 6%);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.triage-live-voice-state { display: inline-flex; min-width: max-content; align-items: center; gap: 7px; color: var(--text-primary); font-weight: 700; }
+.triage-live-voice-state i { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: #6b7280; }
+.triage-live-voice-strip.is-idle .triage-live-voice-state i { background: #7181d1; animation: triage-status-breathe 2.4s ease-in-out infinite; }
+.triage-live-voice-strip.is-recording .triage-live-voice-state i { background: #d65b72; animation: triage-status-ring .9s ease-out infinite; }
+.triage-live-voice-strip.is-processing .triage-live-voice-state i { background: #716bd0; animation: triage-status-breathe 1.1s ease-in-out infinite; }
+.triage-live-voice-strip.is-processing { background-image: linear-gradient(110deg, transparent 25%, rgb(112 105 209 / 6%) 48%, transparent 72%); background-size: 220% 100%; animation: triage-status-shimmer 2.2s ease-in-out infinite; }
+.triage-live-voice-transcript { overflow: hidden; min-width: 0; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.triage-live-draft-hint { color: #5b55bd; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.triage-live-mic-warning { grid-column: 1 / -1; color: #a04b27; font-size: 11px; font-weight: 650; }
+
+.triage-pending-draft {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, #716bd0 30%, var(--border-subtle));
+  border-radius: 11px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, #716bd0 7%, var(--bg-surface));
+}
+.triage-pending-draft > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 10px; }
+.triage-pending-draft strong { color: var(--text-primary); font-size: 12px; font-weight: 750; }
+.triage-pending-draft > div span,
+.triage-pending-draft small { color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.triage-pending-draft p { margin: 7px 0; color: var(--text-primary); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.triage-email-card.is-active,
+.focus-card.is-active { outline: 2px solid rgb(112 106 207 / 22%); outline-offset: 2px; }
+:root[data-theme="dark"] .triage-live-voice-strip.is-recording .triage-live-voice-state { color: #fecdd3; }
+:root[data-theme="dark"] .triage-live-voice-strip.is-processing .triage-live-voice-state { color: #e0deff; }
+:root[data-theme="dark"] .triage-live-draft-hint { color: #c7c4ff; }
+:root[data-theme="dark"] .triage-live-mic-warning { color: #fbbf9a; }
+:root[data-theme="dark"] .triage-wake-word-status.is-recording { border-color: rgb(251 113 133 / 35%); color: #fecdd3; background: rgb(190 24 93 / 14%); }
+:root[data-theme="dark"] .triage-wake-word-status.is-processing { background-image: linear-gradient(110deg, transparent 25%, rgb(165 158 255 / 12%) 48%, transparent 72%); }
+:root[data-theme="dark"] .triage-email-card.is-active,
+:root[data-theme="dark"] .focus-card.is-active { outline-color: rgb(165 158 255 / 34%); }
+
+@keyframes triage-status-breathe {
+  0%, 100% { opacity: .68; box-shadow: 0 0 0 2px rgb(112 105 209 / 8%); }
+  50% { opacity: 1; box-shadow: 0 0 0 5px rgb(112 105 209 / 15%); }
+}
+@keyframes triage-status-ring {
+  0% { box-shadow: 0 0 0 0 rgb(214 91 114 / 38%); }
+  100% { box-shadow: 0 0 0 8px rgb(214 91 114 / 0%); }
+}
+@keyframes triage-status-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -120% 0; }
+}
+
+@media (max-width: 767px) {
+  .triage-live-voice-strip { grid-template-columns: auto minmax(0, 1fr); gap: 6px 9px; }
+  .triage-live-draft-hint,
+  .triage-live-mic-warning { grid-column: 1 / -1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .triage-wake-word-status.is-idle i,
+  .triage-wake-word-status.is-recording i,
+  .triage-wake-word-status.is-processing,
+  .triage-live-voice-strip.is-idle .triage-live-voice-state i,
+  .triage-live-voice-strip.is-recording .triage-live-voice-state i,
+  .triage-live-voice-strip.is-processing { animation: none; }
+}

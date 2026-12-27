@@ -346,6 +346,8 @@ export default function InboxPage() {
   const [wakeWordStatus, setWakeWordStatus] = useState<WakeWordStatus>("idle");
   const [wakeWordError, setWakeWordError] = useState("");
   const [wakeWordNotice, setWakeWordNotice] = useState("");
+  const [wakeMicMuted, setWakeMicMuted] = useState(false);
+  const [lastSaarasTranscript, setLastSaarasTranscript] = useState("");
   const [error, setError] = useState("");
   const [voiceResult, setVoiceResult] = useState<VoiceResponse | null>(null);
   const [translations, setTranslations] = useState<Record<string, TranslationResult>>({});
@@ -383,6 +385,7 @@ export default function InboxPage() {
   const analyserFrameRef = useRef<number | null>(null);
   const wakeWordCommandTimeoutRef = useRef<number | null>(null);
   const wakeAcknowledgementRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const wakeCommandRetryUsedRef = useRef(false);
   const wakeVADChimeUntilRef = useRef(0);
   const wakeWordEnabledRef = useRef(false);
   const wakeWordPhaseRef = useRef(wakeWordPhase);
@@ -478,6 +481,27 @@ export default function InboxPage() {
       : isPlaying ? "Speaking" : "Idle";
   const wakeWordListenerPaused = isPlaying || speechBusy || recording || voiceBusy
     || browserSpeechBusy || wakeVADBusy || replyRecordingId !== null || wakeWordPhase === "paused";
+  const wakeVoiceStatusLabel = wakeWordSupported === false
+    ? "Mic unavailable"
+    : wakeWordEnabled && wakeMicMuted
+      ? "Mic muted"
+      : wakeVADRecording
+        ? "Recording..."
+        : wakeWordStatus === "transcribing" || wakeVADBusy
+          ? "Transcribing..."
+          : wakeWordStatus === "thinking" || voiceBusy
+            ? "Thinking..."
+            : wakeWordStatus === "acknowledging" || wakeWordStatus === "speaking" || browserSpeechBusy || isPlaying
+              ? "Speaking..."
+              : wakeWordEnabled
+                ? wakeWordPhase === "command" ? "Listening for command" : "Listening for Hey Mailbox"
+                : "Idle";
+  const wakeVoiceAnimation = wakeVADRecording
+    ? "is-recording"
+    : ["transcribing", "thinking", "speaking", "acknowledging"].includes(wakeWordStatus)
+      || wakeVADBusy || voiceBusy || browserSpeechBusy || isPlaying
+      ? "is-processing"
+      : "is-idle";
   wakeWordEnabledRef.current = wakeWordEnabled;
   wakeWordPhaseRef.current = wakeWordPhase;
   wakeWordListenerPausedRef.current = wakeWordListenerPaused;
@@ -882,6 +906,7 @@ export default function InboxPage() {
       if (context && context.state !== "closed") void context.close();
       setWakeWordPhase("wake");
       setWakeWordStatus("idle");
+      setWakeMicMuted(false);
       return;
     }
 
@@ -911,6 +936,7 @@ export default function InboxPage() {
     let levelLogged = false;
     let stopTimer: number | null = null;
     let requestController: AbortController | null = null;
+    let updateMicrophoneMuteState: (() => void) | null = null;
     let peakRms = 0;
     let lastPeakLogAt = 0;
     const samples = new Float32Array(2048);
@@ -965,6 +991,7 @@ export default function InboxPage() {
         if (disposed || !wakeWordEnabledRef.current) return;
 
         if (mode === "wake") {
+          setLastSaarasTranscript(transcript || "Didn't catch that");
           if (containsWakePhrase(transcript)) {
             console.log("[wake-vad] wake phrase matched");
             setWakeWordPhase("paused");
@@ -977,11 +1004,33 @@ export default function InboxPage() {
         }
 
         if (!transcript) {
-          setWakeWordPhase("wake");
-          setWakeWordStatus("listening");
-          setWakeWordNotice("I couldn't hear that command. Say 'Hey Mailbox' to try again.");
+          setLastSaarasTranscript("Didn't catch that");
+          setWakeWordNotice("Didn't catch that");
+          if (!wakeCommandRetryUsedRef.current) {
+            wakeCommandRetryUsedRef.current = true;
+            setWakeWordPhase("paused");
+            await speakBrowserText("I didn't catch that. Please say your command once more.", "en-IN");
+            if (!disposed && wakeWordEnabledRef.current) {
+              setWakeWordPhase("command");
+              setWakeWordStatus("listening");
+              if (wakeWordCommandTimeoutRef.current !== null) {
+                window.clearTimeout(wakeWordCommandTimeoutRef.current);
+              }
+              wakeWordCommandTimeoutRef.current = window.setTimeout(() => {
+                wakeWordCommandTimeoutRef.current = null;
+                if (wakeVADRecordingRef.current || wakeVADBusyRef.current) return;
+                setWakeWordPhase("wake");
+                setWakeWordStatus("listening");
+              }, 7000);
+            }
+          } else {
+            setWakeWordPhase("wake");
+            setWakeWordStatus("listening");
+            setWakeWordNotice("Didn't catch that. Say 'Hey Mailbox' to try again.");
+          }
           return;
         }
+        setLastSaarasTranscript(transcript);
         if (wakeWordCommandTimeoutRef.current !== null) {
           window.clearTimeout(wakeWordCommandTimeoutRef.current);
           wakeWordCommandTimeoutRef.current = null;
@@ -1141,6 +1190,15 @@ export default function InboxPage() {
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
+        const microphoneTracks = stream.getAudioTracks();
+        updateMicrophoneMuteState = () => {
+          if (!disposed) setWakeMicMuted(microphoneTracks.some((track) => track.muted));
+        };
+        microphoneTracks.forEach((track) => {
+          track.addEventListener("mute", updateMicrophoneMuteState!);
+          track.addEventListener("unmute", updateMicrophoneMuteState!);
+        });
+        updateMicrophoneMuteState();
         context = wakeVADAudioContextRef.current;
         if (!context || context.state === "closed") {
           context = new window.AudioContext();
@@ -1192,6 +1250,12 @@ export default function InboxPage() {
         } catch {
           // Ignore an already stopped recorder during cleanup.
         }
+      }
+      if (updateMicrophoneMuteState) {
+        stream?.getAudioTracks().forEach((track) => {
+          track.removeEventListener("mute", updateMicrophoneMuteState!);
+          track.removeEventListener("unmute", updateMicrophoneMuteState!);
+        });
       }
       stream?.getTracks().forEach((track) => track.stop());
       const contextToClose = context ?? wakeVADAudioContextRef.current;
@@ -1385,7 +1449,7 @@ export default function InboxPage() {
   }, [dictatingIds, recording, refreshQueue, replyRecordingId, sessionId, voiceBusy, wakeVADBusy, wakeVADRecording]);
 
   useEffect(() => {
-    if (currentEmailId) emailCardRefs.current[currentEmailId]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (currentEmailId) emailCardRefs.current[currentEmailId]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [currentEmailId]);
 
   useEffect(() => {
@@ -2067,6 +2131,7 @@ export default function InboxPage() {
   }
 
   async function beginWakeCommand() {
+    wakeCommandRetryUsedRef.current = false;
     setWakeWordPhase("paused");
     setWakeWordStatus("acknowledging");
     await speakBrowserText("Yes sir", "en-IN", true);
@@ -2306,6 +2371,7 @@ export default function InboxPage() {
       const response = await fetch(`${API_BASE}/voice/dictate`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await responseError(response));
       const result = (await response.json()) as DictateResponse;
+      setLastSaarasTranscript(result.text.trim() || "Didn't catch that");
       setReplyTexts((current) => ({ ...current, [email.id]: result.text }));
       setReplyDrafts((current) => {
         const next = { ...current };
@@ -3281,7 +3347,11 @@ export default function InboxPage() {
               {focusMode && focusEmail && courierHiddenEmailIds.includes(focusEmail.id) ? (
                 <div className="filter-empty-state" role="status">A new email is arriving in your inbox…</div>
               ) : focusMode && focusEmail ? (
-                <article className={`focus-card ${focusEmail.id === flaggedActionId ? "is-flag-action" : ""}`} aria-label="Focused email">
+                <article
+                  ref={(element) => { emailCardRefs.current[focusEmail.id] = element; }}
+                  className={`focus-card ${focusEmail.id === currentEmailId ? "is-active" : ""} ${focusEmail.id === flaggedActionId ? "is-flag-action" : ""}`}
+                  aria-label="Focused email"
+                >
                   <div className="mb-5 flex flex-wrap items-center gap-2">
                     <span className={`bucket-pill bucket-${focusEmail.bucket.toLowerCase()} rounded-full px-3 py-1 text-xs font-bold tracking-[0.13em]`}>
                       {focusEmail.bucket === "URGENT" ? "Urgent" : focusEmail.bucket === "UNCERTAIN" ? "Uncertain" : focusEmail.bucket === "FYI" ? "FYI" : "Noise"}
@@ -3296,6 +3366,13 @@ export default function InboxPage() {
                   <p className="focus-summary mt-6" aria-live="polite">
                     {translations[focusEmail.id]?.summary ?? focusEmail.summary}
                   </p>
+                  {pendingDraft?.email_id === focusEmail.id && (
+                    <section className="triage-pending-draft" aria-live="polite" aria-label="Voice reply draft">
+                      <div><strong>Voice reply draft</strong><span>Awaiting confirmation</span></div>
+                      <p>{pendingDraft.body}</p>
+                      <small>Say “Send”, “Edit”, or “Discard”</small>
+                    </section>
+                  )}
                   {translations[focusEmail.id] && (
                     <p className="mt-3 text-xs font-medium text-emerald-300">
                       Translated · {TRANSLATION_LANGUAGES.find((language) => language.code === translations[focusEmail.id].target_language_code)?.label ?? translations[focusEmail.id].target_language_code}
@@ -3585,33 +3662,29 @@ export default function InboxPage() {
                     </button>
                     {(wakeWordEnabled || wakeWordSupported === false || Boolean(wakeWordError)) && (
                       <span
-                        className={`triage-wake-word-status ${["listening", "acknowledging"].includes(wakeWordStatus) || wakeVADRecording ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""} ${wakeWordSupported === false ? "is-unsupported" : ""} ${wakeWordError ? "has-error" : ""}`}
+                        className={`triage-wake-word-status ${wakeVADRecording ? "is-recording" : ""} ${wakeVoiceAnimation} ${wakeWordListenerPaused ? "is-paused" : ""} ${wakeWordSupported === false ? "is-unsupported" : ""} ${wakeWordError ? "has-error" : ""}`}
                         role="status"
                         aria-live="polite"
                         title={wakeWordSupported === false
                           ? "Microphone audio detection is not supported in this browser"
-                          : wakeWordError || (wakeWordListenerPaused ? "The wake listener pauses during playback and microphone recording" : "Listening for the wake phrase")}
+                          : wakeMicMuted && wakeWordEnabled
+                            ? "Mic is muted by your system or hardware"
+                            : wakeWordError || (wakeWordListenerPaused ? "The wake listener pauses during playback and microphone recording" : "Listening for the wake phrase")}
                       >
-                        <i />{wakeWordSupported === false
-                          ? "Mic API unsupported"
-                          : wakeWordStatus === "acknowledging"
-                            ? "Yes sir"
-                            : wakeWordStatus === "transcribing"
-                              ? "Transcribing..."
-                              : wakeWordStatus === "thinking" || wakeVADBusy || voiceBusy
-                                ? "Thinking..."
-                                : wakeWordStatus === "speaking" || browserSpeechBusy || isPlaying
-                                  ? "Speaking..."
-                                  : wakeWordStatus === "listening" || wakeVADRecording || wakeWordPhase === "command"
-                                    ? "Listening..."
-                                    : wakeWordListenerPaused
-                                      ? "Paused during playback"
-                                      : "Listening..."}
+                        <i />{wakeWordSupported === false ? "Mic API unsupported" : wakeVoiceStatusLabel}
                         {wakeWordError && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
                       </span>
                     )}
                     <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
                   </div>
+                </div>
+                <div className={`triage-live-voice-strip ${wakeVoiceAnimation}`} role="status" aria-live="polite">
+                  <span className="triage-live-voice-state"><i aria-hidden="true" />{wakeVoiceStatusLabel}</span>
+                  <span className="triage-live-voice-transcript" title={lastSaarasTranscript || "No Saaras transcript yet"}>
+                    {lastSaarasTranscript ? <>Heard: “{lastSaarasTranscript}”</> : "Heard: —"}
+                  </span>
+                  {wakeWordEnabled && wakeMicMuted && <span className="triage-live-mic-warning">Mic is muted by your system/hardware</span>}
+                  {pendingDraft && <span className="triage-live-draft-hint">Say “Send”, “Edit”, or “Discard”</span>}
                 </div>
                 <section className="daily-briefing-snapshot" aria-label="Daily briefing snapshot">
                   <div className="daily-briefing-copy">
@@ -3676,6 +3749,13 @@ export default function InboxPage() {
                               <button className="triage-email-heading" onClick={() => { if (email.id !== currentEmailId) audioRef.current?.pause(); setCurrentEmailId(email.id); }} type="button">{email.subject}</button>
                               <p className="triage-email-sender">{email.sender}</p>
                               <p className="triage-email-summary">{translated?.summary ?? email.summary}</p>
+                              {pendingDraft?.email_id === email.id && (
+                                <section className="triage-pending-draft" aria-live="polite" aria-label="Voice reply draft">
+                                  <div><strong>Voice reply draft</strong><span>Awaiting confirmation</span></div>
+                                  <p>{pendingDraft.body}</p>
+                                  <small>Say “Send”, “Edit”, or “Discard”</small>
+                                </section>
+                              )}
                               {quickActions.length > 0 && (
                                 <div className="triage-quick-actions" aria-label="Quick email actions">
                                   {quickActions.map((action) => {
