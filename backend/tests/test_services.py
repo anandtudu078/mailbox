@@ -7,6 +7,7 @@ from io import BytesIO
 import logging
 from types import SimpleNamespace
 from typing import Any
+import wave
 
 import httpx
 import pytest
@@ -21,6 +22,8 @@ from backend.app.services.sarvam_client import (
     SarvamClient,
     SarvamConfigurationError,
     add_briefing_transition,
+    normalize_full_email_text,
+    _split_full_email_for_bulbul,
 )
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
@@ -193,6 +196,89 @@ def test_voice_agent_routes_natural_language_using_compact_inbox_metadata() -> N
         "language": None,
         "spoken_reply": "I found one urgent email.",
     }
+
+
+@pytest.mark.parametrize("action", ["read_full", "next_email"])
+def test_voice_agent_accepts_conversational_triage_actions(action: str) -> None:
+    response_content = json.dumps({
+        "action": action,
+        "email_ids": [],
+        "draft_body": None,
+        "language": None,
+        "spoken_reply": "",
+    })
+
+    class FakeChat:
+        @staticmethod
+        def completions(**kwargs):
+            assert "read_full" in kwargs["messages"][0]["content"]
+            assert "next_email" in kwargs["messages"][0]["content"]
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=response_content))]
+            )
+
+    result = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(chat=FakeChat()),
+    ).route_voice_command(
+        "yes, read the full mail" if action == "read_full" else "no, next email",
+        "en-IN",
+        [{"id": "active-email", "priority": "URGENT"}],
+        today_count=1,
+        active_email_id="active-email",
+        active_email={
+            "id": "active-email",
+            "body_clean": "Complete message body.",
+            "confidence": 0.9,
+        },
+    )
+
+    assert result["action"] == action
+    assert result["email_ids"] == (["active-email"] if action == "read_full" else [])
+    assert result["spoken_reply"] == ""
+
+
+def test_full_email_audio_chunks_keep_sentence_boundaries_and_content() -> None:
+    body = normalize_full_email_text("First complete sentence. " + "Second word " * 24 + "ends here. Final note!")
+    chunks = _split_full_email_for_bulbul(body, max_chars=64)
+
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 64 for chunk in chunks)
+    assert " ".join(chunks) == body
+    assert chunks[0].endswith(".")
+
+
+def test_full_email_bulbul_audio_joins_chunk_wav_frames() -> None:
+    speech_texts: list[str] = []
+
+    def make_wav(text: str) -> bytes:
+        output = BytesIO()
+        with wave.open(output, "wb") as audio:
+            audio.setnchannels(1)
+            audio.setsampwidth(2)
+            audio.setframerate(16000)
+            audio.writeframes(b"\x00\x00" * len(text))
+        return output.getvalue()
+
+    class FakeSpeech:
+        @staticmethod
+        def convert(**kwargs):
+            text = kwargs["text"]
+            speech_texts.append(text)
+            return SimpleNamespace(audios=[base64.b64encode(make_wav(text)).decode("ascii")])
+
+    sarvam = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(text_to_speech=FakeSpeech()),
+    )
+
+    audio_bytes = sarvam.synthesize_full_email_bulbul("Complete message. " + "important detail " * 24)
+
+    assert len(speech_texts) > 1
+    assert all(len(text) <= 250 for text in speech_texts)
+    with wave.open(BytesIO(audio_bytes), "rb") as joined_audio:
+        frames = joined_audio.readframes(joined_audio.getnframes())
+    assert len(frames) == sum(len(text) * 2 for text in speech_texts)
 
 
 def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> None:

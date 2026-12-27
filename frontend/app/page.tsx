@@ -25,6 +25,16 @@ function createWakeAcknowledgementUtterance(): SpeechSynthesisUtterance | null {
   return utterance;
 }
 
+function createBriefingFollowUpUtterance(): SpeechSynthesisUtterance | null {
+  if (typeof window === "undefined" || !window.speechSynthesis) return null;
+  const utterance = new SpeechSynthesisUtterance("Sir, do you want me to read the full mail?");
+  utterance.lang = "en-IN";
+  utterance.rate = 1;
+  const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase() === "en-in");
+  if (voice) utterance.voice = voice;
+  return utterance;
+}
+
 interface EmailRecord {
   id: string;
   sender: string;
@@ -55,7 +65,7 @@ interface VoiceResponse {
   current_email_id: string | null;
 }
 
-type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "draft_reply" | "confirm_send" | "discard_draft" | "change_language" | "stop";
+type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "read_full" | "next_email" | "draft_reply" | "confirm_send" | "discard_draft" | "change_language" | "stop";
 
 interface PendingVoiceDraft {
   email_id: string;
@@ -184,6 +194,12 @@ function containsWakePhrase(transcript: string): boolean {
   const normalized = ` ${normalizeWakeTranscript(transcript)} `;
   return ["hey mailbox", "hello mailbox", "hi mailbox", "ok mailbox", "mailbox", "mail box", "hey mail box", "मेलबॉक्स"]
     .some((phrase) => normalized.includes(` ${phrase} `));
+}
+
+function isBargeInStopTranscript(transcript: string): boolean {
+  const normalized = normalizeWakeTranscript(transcript);
+  if (/\b(?:do not|dont|never) stop\b/.test(normalized)) return false;
+  return /^(?:(?:please|can you|could you|just)\s+)*(?:stop|pause|hold on)(?:\s+(?:please|now|reading|talking|the|this|my|audio|playback|email|mail|a|second|minute)){0,6}$/.test(normalized);
 }
 
 function isPlaybackLanguage(value: string): value is PlaybackLanguage {
@@ -386,6 +402,7 @@ export default function InboxPage() {
   const analyserFrameRef = useRef<number | null>(null);
   const wakeWordCommandTimeoutRef = useRef<number | null>(null);
   const wakeAcknowledgementRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const briefingFollowUpUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const wakeCommandRetryUsedRef = useRef(false);
   const wakeVADChimeUntilRef = useRef(0);
   const wakeWordEnabledRef = useRef(false);
@@ -410,10 +427,13 @@ export default function InboxPage() {
   const briefingActiveRef = useRef(false);
   const briefingAudioPromisesRef = useRef(new Map<string, Promise<Blob>>());
   const briefingAdvanceTimeoutRef = useRef<number | null>(null);
+  const briefingAwaitingEmailIdRef = useRef<string | null>(null);
+  const briefingPromptSpeakingRef = useRef(false);
   const emailsRef = useRef<EmailRecord[]>([]);
   const playEmailRef = useRef<(email: EmailRecord, position?: BriefingPosition) => Promise<void>>(
     () => Promise.resolve(),
   );
+  const stopBriefingPlaybackRef = useRef<() => void>(() => undefined);
   const slowWakeupRequestsRef = useRef(0);
   const queueRequestVersionRef = useRef(0);
   const queueRequestInFlightRef = useRef<Promise<void> | null>(null);
@@ -887,12 +907,14 @@ export default function InboxPage() {
   useEffect(() => {
     const prepareAcknowledgement = () => {
       wakeAcknowledgementRef.current = createWakeAcknowledgementUtterance();
+      briefingFollowUpUtteranceRef.current = createBriefingFollowUpUtterance();
     };
     prepareAcknowledgement();
     window.speechSynthesis?.addEventListener("voiceschanged", prepareAcknowledgement);
     return () => {
       window.speechSynthesis?.removeEventListener("voiceschanged", prepareAcknowledgement);
       wakeAcknowledgementRef.current = null;
+      briefingFollowUpUtteranceRef.current = null;
     };
   }, []);
 
@@ -901,6 +923,10 @@ export default function InboxPage() {
       if (wakeWordCommandTimeoutRef.current !== null) {
         window.clearTimeout(wakeWordCommandTimeoutRef.current);
         wakeWordCommandTimeoutRef.current = null;
+      }
+      const awaitingEmailId = briefingAwaitingEmailIdRef.current;
+      if (awaitingEmailId && !briefingPromptSpeakingRef.current) {
+        advanceBriefingAfterEmail(awaitingEmailId);
       }
       const context = wakeVADAudioContextRef.current;
       wakeVADAudioContextRef.current = null;
@@ -929,7 +955,7 @@ export default function InboxPage() {
     let animationFrame = 0;
     let recorder: MediaRecorder | null = null;
     let chunks: Blob[] = [];
-    let recordingMode: "wake" | "command" = "wake";
+    let recordingMode: "wake" | "command" | "barge" = "wake";
     let recordingStartedAt = 0;
     let lastVoiceAt = 0;
     let recordingDiscarded = false;
@@ -940,6 +966,7 @@ export default function InboxPage() {
     let updateMicrophoneMuteState: (() => void) | null = null;
     let peakRms = 0;
     let lastPeakLogAt = 0;
+    let bargeCooldownUntil = 0;
     const samples = new Float32Array(2048);
     const rmsThreshold = 0.008;
 
@@ -947,7 +974,7 @@ export default function InboxPage() {
       if (!disposed) setWakeVADRecording(active);
     };
 
-    const processRecording = async (blob: Blob, mode: "wake" | "command") => {
+    const processRecording = async (blob: Blob, mode: "wake" | "command" | "barge") => {
       try {
         if (!blob.size) {
           if (mode === "command" && !disposed) {
@@ -964,6 +991,8 @@ export default function InboxPage() {
             if (mode === "command") {
               setWakeWordPhase("wake");
               setWakeWordStatus("listening");
+            } else if (mode === "barge") {
+              setWakeWordStatus("speaking");
             }
           }
           return;
@@ -990,6 +1019,19 @@ export default function InboxPage() {
         console.log("[wake-saaras]", transcript);
         console.log("[wake-vad] transcript received", { mode, transcript });
         if (disposed || !wakeWordEnabledRef.current) return;
+
+        if (mode === "barge") {
+          setLastSaarasTranscript(transcript || "Listening for a stop command");
+          bargeCooldownUntil = performance.now() + 1200;
+          if (isBargeInStopTranscript(transcript)) {
+            console.log("[wake-vad] barge-in stop detected");
+            stopBriefingPlaybackRef.current();
+          } else {
+            console.debug("[wake-vad] barge-in transcript ignored", transcript);
+            setWakeWordStatus("speaking");
+          }
+          return;
+        }
 
         if (mode === "wake") {
           setLastSaarasTranscript(transcript || "Didn't catch that");
@@ -1049,6 +1091,8 @@ export default function InboxPage() {
           if (mode === "command") {
             setWakeWordPhase("wake");
             setWakeWordStatus("listening");
+          } else if (mode === "barge") {
+            setWakeWordStatus("speaking");
           }
         }
       } finally {
@@ -1077,7 +1121,7 @@ export default function InboxPage() {
       if (chimeAfterStop) playWakeWordChime();
     };
 
-    const startRecording = (mode: "wake" | "command", now: number) => {
+    const startRecording = (mode: "wake" | "command" | "barge", now: number) => {
       if (!stream || recorder || processingAudio || disposed) return;
       try {
         const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]
@@ -1112,7 +1156,10 @@ export default function InboxPage() {
           window.clearTimeout(wakeWordCommandTimeoutRef.current);
           wakeWordCommandTimeoutRef.current = null;
         }
-        stopTimer = window.setTimeout(() => stopRecording(), mode === "wake" ? 3500 : 8000);
+        stopTimer = window.setTimeout(
+          () => stopRecording(),
+          mode === "wake" ? 3500 : mode === "barge" ? 2500 : 8000,
+        );
       } catch (recordingError) {
         recorder = null;
         processingAudio = false;
@@ -1131,9 +1178,11 @@ export default function InboxPage() {
       for (const sample of samples) sumSquares += sample * sample;
       const rms = Math.sqrt(sumSquares / samples.length);
       const now = performance.now();
-      const outputPlaying = Boolean(window.speechSynthesis?.speaking
-        || (audioRef.current && !audioRef.current.paused && !audioRef.current.ended));
-      const paused = wakeWordListenerPausedRef.current || outputPlaying || processingAudio
+      const audioPlaying = Boolean(audioRef.current && !audioRef.current.paused && !audioRef.current.ended);
+      const outputPlaying = Boolean(window.speechSynthesis?.speaking || audioPlaying);
+      const bargeMode = audioPlaying;
+      const paused = (wakeWordListenerPausedRef.current && !bargeMode)
+        || (outputPlaying && !bargeMode) || processingAudio
         || now < wakeVADChimeUntilRef.current;
 
       if (!wakeWordEnabledRef.current || paused) {
@@ -1157,11 +1206,14 @@ export default function InboxPage() {
         lastPeakLogAt = now;
       }
 
-      if (rms >= rmsThreshold) {
+      const activeRmsThreshold = bargeMode ? 0.045 : rmsThreshold;
+      if (rms >= activeRmsThreshold && !(bargeMode && now < bargeCooldownUntil)) {
         lastVoiceAt = now;
         if (!recorder && !processingAudio) {
-          const mode = wakeWordPhaseRef.current === "command" ? "command" : "wake";
-          console.log("[wake-vad] level detected", { rms: Number(rms.toFixed(3)), mode });
+          const mode = bargeMode
+            ? "barge"
+            : wakeWordPhaseRef.current === "command" ? "command" : "wake";
+          console.log("[wake-vad] level detected", { rms: Number(rms.toFixed(3)), mode, threshold: activeRmsThreshold });
           startRecording(mode, now);
         } else if (!levelLogged) {
           console.log("[wake-vad] level detected", { rms: Number(rms.toFixed(3)), mode: recordingMode });
@@ -1170,9 +1222,9 @@ export default function InboxPage() {
       }
 
       if (recorder?.state === "recording") {
-        const silenceLimit = recordingMode === "wake" ? 750 : 950;
-        const maxDuration = recordingMode === "wake" ? 3500 : 8000;
-        const minimumSpeechElapsed = now - recordingStartedAt >= 400;
+        const silenceLimit = recordingMode === "wake" ? 750 : recordingMode === "barge" ? 450 : 950;
+        const maxDuration = recordingMode === "wake" ? 3500 : recordingMode === "barge" ? 2500 : 8000;
+        const minimumSpeechElapsed = now - recordingStartedAt >= (recordingMode === "barge" ? 350 : 400);
         if ((minimumSpeechElapsed && now - lastVoiceAt >= silenceLimit) || now - recordingStartedAt >= maxDuration) {
           stopRecording();
           levelLogged = false;
@@ -1759,6 +1811,19 @@ export default function InboxPage() {
     return response.blob();
   }
 
+  async function fetchFullEmailAudio(
+    email: EmailRecord,
+    language: PlaybackLanguage,
+  ): Promise<Blob> {
+    if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
+    const query = new URLSearchParams({ lang: language, session_id: sessionId, full: "true" });
+    const response = await fetch(
+      `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
+    );
+    if (!response.ok) throw new Error(await responseError(response));
+    return response.blob();
+  }
+
   function prefetchBriefingAudio(
     email: EmailRecord,
     language: PlaybackLanguage,
@@ -1848,6 +1913,7 @@ export default function InboxPage() {
     localizedOverride?: TranslationResult,
     languageOverride?: PlaybackLanguage,
     queuePosition?: BriefingPosition,
+    playbackKind: "summary" | "full" = "summary",
   ) {
     if (!sessionId || (email.status && email.status !== "ready")) return;
     if (briefingAdvanceTimeoutRef.current !== null) {
@@ -1877,7 +1943,7 @@ export default function InboxPage() {
         ?? (translations[email.id]?.target_language_code === requestedLanguage
           ? translations[email.id]
           : undefined);
-      if (!translation && requestedLanguage !== "en-IN") {
+      if (playbackKind !== "full" && !translation && requestedLanguage !== "en-IN") {
         setTranslatingIds((current) => ({ ...current, [email.id]: true }));
         try {
           translation = await requestLocalizedBriefing(email, requestedLanguage);
@@ -1887,9 +1953,11 @@ export default function InboxPage() {
         }
       }
       if (requestId !== audioRequestIdRef.current) return;
-      const audioBlob = queuePosition
-        ? await getBriefingAudio(email, requestedLanguage, queuePosition)
-        : await fetchBriefingAudio(email, requestedLanguage);
+      const audioBlob = playbackKind === "full"
+        ? await fetchFullEmailAudio(email, requestedLanguage)
+        : queuePosition
+          ? await getBriefingAudio(email, requestedLanguage, queuePosition)
+          : await fetchBriefingAudio(email, requestedLanguage);
       if (requestId !== audioRequestIdRef.current) return;
       const audioUrl = URL.createObjectURL(audioBlob);
       audioUrlRef.current = audioUrl;
@@ -1925,37 +1993,82 @@ export default function InboxPage() {
         }
         if (!wasCurrentPlayer || !briefingActiveRef.current || queuePosition === undefined) return;
 
-        const briefingIds = briefingQueueIdsRef.current;
-        if (!briefingIds.includes(email.id)) return;
-        const completedIds = briefingClearedIdsRef.current;
-        completedIds.add(email.id);
-        setBriefingClearedIds([...completedIds]);
-
-        if (completedIds.size >= briefingIds.length) {
-          briefingActiveRef.current = false;
-          setBriefingActive(false);
-          setInboxZero(true);
-          return;
-        }
-
-        const nextIndex = briefingIds.findIndex((id) => !completedIds.has(id));
-        const nextId = briefingIds[nextIndex];
-        const nextEmail = emailsRef.current.find((candidate) => candidate.id === nextId);
-        if (nextEmail && nextIndex >= 0) {
-          const nextPosition = getBriefingPosition(nextIndex, briefingIds.length);
-          briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
-            briefingAdvanceTimeoutRef.current = null;
-            if (briefingActiveRef.current) void playEmailRef.current(nextEmail, nextPosition);
-          }, 200);
-        }
+        if (!briefingQueueIdsRef.current.includes(email.id)) return;
+        const prompt = playbackKind === "full"
+          ? "Should I move to the next mail?"
+          : "Sir, do you want me to read the full mail?";
+        void askBriefingFollowUp(email.id, prompt);
       };
       await player.play();
     } catch (playError) {
       if (requestId === audioRequestIdRef.current) {
         setSpeechBusy(false);
         setError(playError instanceof Error ? playError.message : "Could not play this email.");
+        if (playbackKind === "full" && queuePosition !== undefined && briefingActiveRef.current) {
+          void askBriefingFollowUp(email.id, "I couldn't read the full mail. Should I move to the next one?");
+        }
       }
     }
+  }
+
+  function advanceBriefingAfterEmail(emailId: string) {
+    if (!briefingActiveRef.current) return;
+    const briefingIds = briefingQueueIdsRef.current;
+    if (!briefingIds.includes(emailId)) return;
+    const completedIds = briefingClearedIdsRef.current;
+    completedIds.add(emailId);
+    setBriefingClearedIds([...completedIds]);
+    briefingAwaitingEmailIdRef.current = null;
+
+    if (completedIds.size >= briefingIds.length) {
+      briefingActiveRef.current = false;
+      setBriefingActive(false);
+      setInboxZero(true);
+      return;
+    }
+
+    const nextIndex = briefingIds.findIndex((id) => !completedIds.has(id));
+    const nextEmail = emailsRef.current.find((candidate) => candidate.id === briefingIds[nextIndex]);
+    if (!nextEmail || nextIndex < 0) return;
+    const nextPosition = getBriefingPosition(nextIndex, briefingIds.length);
+    briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
+      briefingAdvanceTimeoutRef.current = null;
+      if (briefingActiveRef.current) void playEmailRef.current(nextEmail, nextPosition);
+    }, 200);
+  }
+
+  async function askBriefingFollowUp(emailId: string, prompt: string) {
+    briefingAwaitingEmailIdRef.current = emailId;
+    briefingPromptSpeakingRef.current = true;
+    setWakeWordPhase("paused");
+    await speakBrowserText(
+      prompt,
+      "en-IN",
+      false,
+      prompt === "Sir, do you want me to read the full mail?",
+    );
+    briefingPromptSpeakingRef.current = false;
+    if (!briefingActiveRef.current || briefingAwaitingEmailIdRef.current !== emailId) return;
+
+    if (!wakeWordEnabledRef.current) {
+      advanceBriefingAfterEmail(emailId);
+      return;
+    }
+
+    if (wakeWordCommandTimeoutRef.current !== null) {
+      window.clearTimeout(wakeWordCommandTimeoutRef.current);
+    }
+    setWakeWordPhase("command");
+    setWakeWordStatus("listening");
+    setWakeWordNotice("");
+    wakeWordCommandTimeoutRef.current = window.setTimeout(() => {
+      wakeWordCommandTimeoutRef.current = null;
+      if (wakeVADRecordingRef.current || wakeVADBusyRef.current) return;
+      setWakeWordPhase("wake");
+      setWakeWordStatus("listening");
+      console.log("[wake-vad] briefing response timed out; advancing queue");
+      advanceBriefingAfterEmail(emailId);
+    }, 6000);
   }
 
   function startBriefing(emailIds?: string[]) {
@@ -1969,6 +2082,7 @@ export default function InboxPage() {
       briefingAdvanceTimeoutRef.current = null;
     }
     briefingAudioPromisesRef.current.clear();
+    briefingAwaitingEmailIdRef.current = null;
     const queueIds = queueEmails.map((email) => email.id);
     briefingQueueIdsRef.current = queueIds;
     briefingClearedIdsRef.current = new Set();
@@ -2004,6 +2118,43 @@ export default function InboxPage() {
     else if (activeEmail) togglePlayback();
     else startBriefing();
   }
+
+  function stopBriefingPlayback() {
+    audioRequestIdRef.current += 1;
+    window.speechSynthesis?.cancel();
+    const player = audioRef.current;
+    if (player) {
+      player.pause();
+      player.currentTime = 0;
+    }
+    if (briefingAdvanceTimeoutRef.current !== null) {
+      window.clearTimeout(briefingAdvanceTimeoutRef.current);
+      briefingAdvanceTimeoutRef.current = null;
+    }
+    if (wakeWordCommandTimeoutRef.current !== null) {
+      window.clearTimeout(wakeWordCommandTimeoutRef.current);
+      wakeWordCommandTimeoutRef.current = null;
+    }
+    briefingActiveRef.current = false;
+    briefingQueueIdsRef.current = [];
+    briefingClearedIdsRef.current = new Set();
+    briefingAwaitingEmailIdRef.current = null;
+    briefingAudioPromisesRef.current.clear();
+    setBriefingActive(false);
+    setBriefingQueueIds([]);
+    setBriefingClearedIds([]);
+    setInboxZero(false);
+    setBrowserSpeechBusy(false);
+    setSpeechBusy(false);
+    setIsPlaying(false);
+    setPlaybackProgress(0);
+    setLastSaarasTranscript("Paused");
+    setWakeWordPhase("wake");
+    setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
+    console.log("[wake-vad] playback paused by voice command");
+  }
+
+  stopBriefingPlaybackRef.current = stopBriefingPlayback;
 
   playEmailRef.current = (email, position) => playEmail(email, undefined, undefined, position);
 
@@ -2097,6 +2248,7 @@ export default function InboxPage() {
     text: string,
     requestedLanguage: string = languageMode,
     usePreparedAcknowledgement = false,
+    usePreparedBriefingFollowUp = false,
   ): Promise<void> {
     if (typeof window === "undefined" || !window.speechSynthesis || !text.trim()) {
       return Promise.resolve();
@@ -2104,9 +2256,12 @@ export default function InboxPage() {
     window.speechSynthesis.cancel();
     const utterance = usePreparedAcknowledgement
       ? wakeAcknowledgementRef.current ?? createWakeAcknowledgementUtterance()
-      : new SpeechSynthesisUtterance(text.trim());
+      : usePreparedBriefingFollowUp
+        ? briefingFollowUpUtteranceRef.current ?? createBriefingFollowUpUtterance()
+        : new SpeechSynthesisUtterance(text.trim());
     if (!utterance) return Promise.resolve();
-    wakeAcknowledgementRef.current = null;
+    if (usePreparedAcknowledgement) wakeAcknowledgementRef.current = null;
+    if (usePreparedBriefingFollowUp) briefingFollowUpUtteranceRef.current = null;
     utterance.lang = requestedLanguage === "hinglish" ? "hi-IN" : requestedLanguage;
     utterance.rate = 0.96;
     setBrowserSpeechBusy(true);
@@ -2128,6 +2283,9 @@ export default function InboxPage() {
         setBrowserSpeechBusy(false);
         if (usePreparedAcknowledgement) {
           wakeAcknowledgementRef.current = createWakeAcknowledgementUtterance();
+        }
+        if (usePreparedBriefingFollowUp) {
+          briefingFollowUpUtteranceRef.current = createBriefingFollowUpUtterance();
         }
         setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
         resolve();
@@ -2232,6 +2390,42 @@ export default function InboxPage() {
         return;
       }
 
+      if (result.action === "read_full") {
+        const fullEmailId = result.email_ids[0] ?? briefingAwaitingEmailIdRef.current;
+        const fullEmail = emails.find((email) => email.id === fullEmailId);
+        if (!fullEmail) {
+          await speakBrowserText("I couldn't find the active email to read in full.");
+          return;
+        }
+        if (wakeWordCommandTimeoutRef.current !== null) {
+          window.clearTimeout(wakeWordCommandTimeoutRef.current);
+          wakeWordCommandTimeoutRef.current = null;
+        }
+        const queueIndex = briefingQueueIdsRef.current.indexOf(fullEmail.id);
+        const queuePosition = briefingActiveRef.current && queueIndex >= 0
+          ? getBriefingPosition(queueIndex, briefingQueueIdsRef.current.length)
+          : undefined;
+        setCurrentEmailId(fullEmail.id);
+        void playEmail(fullEmail, undefined, languageMode, queuePosition, "full");
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
+
+      if (result.action === "next_email") {
+        if (wakeWordCommandTimeoutRef.current !== null) {
+          window.clearTimeout(wakeWordCommandTimeoutRef.current);
+          wakeWordCommandTimeoutRef.current = null;
+        }
+        const awaitingEmailId = briefingAwaitingEmailIdRef.current;
+        if (awaitingEmailId) {
+          advanceBriefingAfterEmail(awaitingEmailId);
+        } else {
+          playAdjacentEmail(1);
+        }
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
+
       if (result.action === "confirm_send") {
         const confirmedDraft = pendingDraft;
         if (confirmedDraft) {
@@ -2261,18 +2455,7 @@ export default function InboxPage() {
       }
 
       if (result.action === "stop") {
-        window.speechSynthesis?.cancel();
-        audioRef.current?.pause();
-        if (briefingAdvanceTimeoutRef.current !== null) {
-          window.clearTimeout(briefingAdvanceTimeoutRef.current);
-          briefingAdvanceTimeoutRef.current = null;
-        }
-        briefingActiveRef.current = false;
-        briefingQueueIdsRef.current = [];
-        briefingAudioPromisesRef.current.clear();
-        setBriefingActive(false);
-        setBriefingQueueIds([]);
-        setBrowserSpeechBusy(false);
+        stopBriefingPlayback();
         console.log("[wake-vad] action executed", result.action);
         return;
       }
@@ -2292,6 +2475,16 @@ export default function InboxPage() {
 
       if (result.action === "speak_reply") {
         await speakBrowserText(result.spoken_reply || "I couldn't understand that. Could you say it another way?");
+        const awaitingEmailId = briefingAwaitingEmailIdRef.current;
+        if (awaitingEmailId && briefingActiveRef.current && wakeWordEnabledRef.current) {
+          reopenCommandAfterDraft = true;
+          await askBriefingFollowUp(
+            awaitingEmailId,
+            "Would you like me to read the full mail, or move to the next one?",
+          );
+        } else if (awaitingEmailId && briefingActiveRef.current) {
+          advanceBriefingAfterEmail(awaitingEmailId);
+        }
         console.log("[wake-vad] action executed", result.action);
         return;
       }

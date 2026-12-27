@@ -447,6 +447,110 @@ def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     assert emails.documents[0]["flagged"] is True
 
 
+def test_full_email_audio_is_explicit_session_scoped_and_translated(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="full-audio-session",
+        message_id="full-audio-message",
+        subject="Complete notice",
+        text="First paragraph. Please review the complete details below.",
+    )
+    speech_calls: list[tuple[str, str]] = []
+    translation_calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "synthesize_speech_bulbul",
+        lambda text, language: speech_calls.append((text, language)) or b"summary-audio",
+    )
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "translate_full_content",
+        lambda text, language: translation_calls.append((text, language)) or "अनुवादित पूरा ईमेल।",
+    )
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "synthesize_full_email_bulbul",
+        lambda text, language: speech_calls.append((text, language)) or b"full-audio",
+    )
+
+    summary_response = client.get(
+        f"/dictate/{stored['id']}?session_id=full-audio-session&lang=en-IN"
+    )
+    full_response = client.get(
+        f"/dictate/{stored['id']}?session_id=full-audio-session&lang=hi-IN&full=true"
+    )
+    wrong_session_response = client.get(
+        f"/dictate/{stored['id']}?session_id=other-session&full=true"
+    )
+
+    assert summary_response.content == b"summary-audio"
+    assert speech_calls[0][0] == "Summary for Complete notice."
+    assert full_response.content == b"full-audio"
+    assert translation_calls == [
+        ("First paragraph. Please review the complete details below.", "hi-IN")
+    ]
+    assert speech_calls[1] == ("अनुवादित पूरा ईमेल।", "hi-IN")
+    assert wrong_session_response.status_code == 404
+
+
+def test_voice_command_router_returns_full_and_next_email_actions(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="interactive-voice-session",
+        message_id="interactive-voice-email",
+    )
+
+    def route_command(transcript, *_args, **_kwargs):
+        if transcript == "read it":
+            return {
+                "action": "read_full",
+                "email_ids": [stored["id"]],
+                "draft_body": None,
+                "language": None,
+                "spoken_reply": "",
+            }
+        return {
+            "action": "next_email",
+            "email_ids": [],
+            "draft_body": None,
+            "language": None,
+            "spoken_reply": "",
+        }
+
+    monkeypatch.setattr(voice.sarvam_client, "route_voice_command", route_command)
+    full_response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "interactive-voice-session",
+            "transcript": "read it",
+            "active_email_id": stored["id"],
+        },
+    )
+    next_response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "interactive-voice-session",
+            "transcript": "next email",
+            "active_email_id": stored["id"],
+        },
+    )
+
+    assert full_response.status_code == next_response.status_code == 200
+    assert full_response.json()["action"] == "read_full"
+    assert full_response.json()["email_ids"] == [stored["id"]]
+    assert full_response.json()["spoken_reply"] == stored["body_clean"]
+    assert next_response.json()["action"] == "next_email"
+    assert next_response.json()["spoken_reply"] == ""
+
+
 def test_ingestion_passes_full_body_and_extracted_attachment_text_to_105b(
     api_client,
     monkeypatch: pytest.MonkeyPatch,

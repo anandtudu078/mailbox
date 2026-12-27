@@ -22,6 +22,7 @@ from ..services.sarvam_client import (
     SarvamConfigurationError,
     SPOKEN_SUMMARY_VERSION,
     add_briefing_transition,
+    normalize_full_email_text,
     normalize_spoken_text,
     normalize_summary_language,
     prepare_spoken_summary,
@@ -339,7 +340,31 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
             "spoken_reply": spoken_reply,
         }
     action = routed.get("action")
-    if action == "draft_reply":
+    if action == "read_full":
+        if active_document is None or not active_email_id:
+            routed = {
+                "action": "speak_reply",
+                "email_ids": [],
+                "draft_body": None,
+                "language": None,
+                "spoken_reply": "There isn't an active email to read in full.",
+            }
+        else:
+            routed["email_ids"] = [active_email_id]
+            routed["spoken_reply"] = str(active_document.get("body_clean") or "")
+    elif action == "next_email":
+        if active_document is None:
+            routed = {
+                "action": "speak_reply",
+                "email_ids": [],
+                "draft_body": None,
+                "language": None,
+                "spoken_reply": "There isn't an active email to move on from.",
+            }
+        else:
+            routed["email_ids"] = []
+            routed["spoken_reply"] = ""
+    elif action == "draft_reply":
         draft_body = routed.get("draft_body")
         draft_email_id = pending_draft["email_id"] if pending_draft else active_email_id
         if not draft_email_id or active_document is None or not isinstance(draft_body, str) or not draft_body.strip():
@@ -441,8 +466,9 @@ async def dictate_email(
     lang: str = Query(default="en", min_length=2),
     session_id: str = Query(default="default", min_length=1),
     position: Literal["first", "middle", "last"] | None = Query(default=None),
+    full: bool = Query(default=False),
 ) -> Response:
-    """Synthesize only a versioned Sarvam 105B spoken summary."""
+    """Synthesize a versioned summary, or full body after an explicit voice request."""
     document = await db.get_emails_collection().find_one(
         {"id": email_id, "session_id": session_id}
     )
@@ -451,24 +477,54 @@ async def dictate_email(
 
     try:
         normalized_language = normalize_summary_language(lang)
-        briefing = await generate_spoken_briefing(
-            document,
-            normalized_language,
-            sarvam_client,
-            getattr(request.app.state, "sarvam_http_client", None),
-        )
+        if full:
+            speech_text = normalize_full_email_text(str(document.get("body_clean") or ""))
+            if not speech_text:
+                raise ValueError("Email body is empty")
+            if normalized_language != "en-IN":
+                speech_text = await run_in_threadpool(
+                    sarvam_client.translate_full_content,
+                    speech_text,
+                    normalized_language,
+                )
+                speech_text = normalize_full_email_text(speech_text)
+                if not speech_text:
+                    raise ValueError("Translated email body is empty")
+            logger.info("Bulbul input verified: source=explicit_full_body chars=%d", len(speech_text))
+        else:
+            briefing = await generate_spoken_briefing(
+                document,
+                normalized_language,
+                sarvam_client,
+                getattr(request.app.state, "sarvam_http_client", None),
+            )
+            speech_text = normalize_spoken_text(
+                prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
+            )
+            if position is not None:
+                speech_text = add_briefing_transition(speech_text, position, normalized_language)
+            if not speech_text or len(speech_text) > 250:
+                logger.error("Refusing invalid Bulbul input from spoken_summary (chars=%d)", len(speech_text))
+                raise HTTPException(status_code=500, detail="Could not prepare a safe spoken summary")
+            logger.info("Bulbul input verified: source=spoken_summary chars=%d", len(speech_text))
+            assert 0 < len(speech_text) <= 250
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
         logger.exception(
-            "Briefing step Sarvam 105B failed email_id=%s language=%s response_body=%s",
+            "Briefing preparation failed email_id=%s language=%s response_body=%s",
             email_id,
             lang,
             _provider_response_body(exc),
         )
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
+        raise HTTPException(
+            status_code=422,
+            detail="Email has no text to synthesize" if full else "Unsupported speech language",
+        ) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception(
             "Email briefing preparation failed email_id=%s language=%s response_body=%s",
@@ -478,18 +534,8 @@ async def dictate_email(
         )
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
-    spoken_summary = normalize_spoken_text(
-        prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
-    )
-    if position is not None:
-        spoken_summary = add_briefing_transition(spoken_summary, position, normalized_language)
-    if not spoken_summary or len(spoken_summary) > 250:
-        logger.error("Refusing invalid Bulbul input from spoken_summary (chars=%d)", len(spoken_summary))
-        raise HTTPException(status_code=500, detail="Could not prepare a safe spoken summary")
-    logger.info("Bulbul input verified: source=spoken_summary chars=%d", len(spoken_summary))
-    assert 0 < len(spoken_summary) <= 250
-
-    cache_key = _audio_cache_key(email_id, normalized_language, spoken_summary)
+    cache_email_id = f"{email_id}:full" if full else email_id
+    cache_key = _audio_cache_key(cache_email_id, normalized_language, speech_text)
     audio_cache = document.get("audio_cache")
     cached_audio_base64 = (
         audio_cache.get(cache_key) if isinstance(audio_cache, dict) else None
@@ -505,9 +551,14 @@ async def dictate_email(
 
     logger.info("audio_cache_miss")
     try:
+        synthesize = (
+            sarvam_client.synthesize_full_email_bulbul
+            if full
+            else sarvam_client.synthesize_speech_bulbul
+        )
         audio = await run_in_threadpool(
-            sarvam_client.synthesize_speech_bulbul,
-            spoken_summary,
+            synthesize,
+            speech_text,
             normalized_language,
         )
     except SarvamConfigurationError as exc:
