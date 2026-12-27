@@ -14,7 +14,7 @@ import pytest
 from backend.app import db
 from backend.app.config import load_settings
 from backend.app.models import TriageBucket
-from backend.app.routes.common import generate_spoken_briefing
+from backend.app.routes.common import generate_spoken_briefing, is_email_new_since
 from backend.app.services.sanitizer import sanitize_email_body
 from backend.app.services.sarvam_client import (
     SarvamAPIError,
@@ -66,6 +66,24 @@ def test_assign_bucket_uses_confidence_gate_and_thresholds(
 
 def test_bucket_priority_rank() -> None:
     assert [bucket_priority_rank(bucket) for bucket in TriageBucket] == [1, 2, 3, 4]
+
+
+def test_email_new_since_uses_received_at_then_created_at() -> None:
+    last_briefed_at = "2026-01-01T00:00:00+00:00"
+
+    assert is_email_new_since(
+        {"received_at": "2026-01-02T00:00:00+00:00"},
+        last_briefed_at,
+    )
+    assert not is_email_new_since(
+        {"received_at": "2026-01-01T00:00:00+00:00"},
+        last_briefed_at,
+    )
+    assert is_email_new_since(
+        {"received_at": "invalid", "created_at": "2026-01-02T00:00:00+00:00"},
+        last_briefed_at,
+    )
+    assert is_email_new_since({"received_at": "missing"}, None)
 
 
 @pytest.mark.parametrize(
@@ -148,8 +166,11 @@ def test_voice_agent_routes_natural_language_using_compact_inbox_metadata() -> N
             assert prompt["transcript"] == "only urgent ones"
             assert prompt["inbox_count"] == 1
             assert prompt["inbox_count_received_today_india"] == 1
+            assert prompt["delta_emails"] == 1
+            assert prompt["last_briefed_at"] == "2026-01-01T00:00:00+00:00"
             assert prompt["emails"][0]["id"] == "urgent-1"
-            assert set(prompt["emails"][0]) == {"id", "sender", "subject", "priority"}
+            assert set(prompt["emails"][0]) == {"id", "sender", "subject", "priority", "is_new"}
+            assert prompt["emails"][0]["is_new"] is True
             assert "body" not in prompt["emails"][0]
             return SimpleNamespace(
                 choices=[SimpleNamespace(message=SimpleNamespace(content=f"```json\n{response_content}\n```"))]
@@ -159,8 +180,10 @@ def test_voice_agent_routes_natural_language_using_compact_inbox_metadata() -> N
     result = sarvam.route_voice_command(
         "only urgent ones",
         "en-IN",
-        [{"id": "urgent-1", "priority": "URGENT", "summary": "Bill due today."}],
+        [{"id": "urgent-1", "priority": "URGENT", "summary": "Bill due today.", "is_new": True}],
         today_count=1,
+        delta_emails=1,
+        last_briefed_at="2026-01-01T00:00:00+00:00",
     )
 
     assert result == {
@@ -252,6 +275,7 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
         "sender": "Updates <updates@example.test>",
         "subject": "Travel update",
         "priority": "FYI",
+        "is_new": False,
     }
     assert prompts[0]["max_tokens"] == 250
     assert draft["action"] == "draft_reply"

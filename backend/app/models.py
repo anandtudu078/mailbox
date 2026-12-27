@@ -45,3 +45,4 @@ class PlaybackSession(BaseModel):
     flagged_ids: list[str]
     skipped_ids: list[str]
     updated_at: str
+    last_briefed_at: str | None = None

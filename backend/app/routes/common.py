@@ -64,6 +64,7 @@ async def get_or_create_session(session_id: str) -> PlaybackSession:
                 "flagged_ids": [],
                 "skipped_ids": [],
                 "updated_at": _now_iso(),
+                "last_briefed_at": None,
             }
         },
         upsert=True,
@@ -72,6 +73,45 @@ async def get_or_create_session(session_id: str) -> PlaybackSession:
     if session is None:
         raise RuntimeError(f"Playback session {session_id!r} could not be created")
     return PlaybackSession.model_validate(session)
+
+
+def is_email_new_since(document: dict[str, Any], last_briefed_at: str | None) -> bool:
+    """Return whether an email timestamp is newer than its session's last briefing."""
+    if not last_briefed_at:
+        return True
+
+    def parse_timestamp(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            parsed = value
+        elif isinstance(value, str) and value.strip():
+            try:
+                parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        else:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    last_briefed = parse_timestamp(last_briefed_at)
+    if last_briefed is None:
+        return True
+    received_at = parse_timestamp(document.get("received_at"))
+    if received_at is None:
+        received_at = parse_timestamp(document.get("created_at"))
+    return received_at is not None and received_at > last_briefed
+
+
+async def mark_session_briefed(session_id: str) -> str:
+    """Persist the start time of a full or delta briefing for this session."""
+    await get_or_create_session(session_id)
+    timestamp = _now_iso()
+    await db.get_sessions_collection().update_one(
+        {"session_id": session_id},
+        {"$set": {"last_briefed_at": timestamp, "updated_at": timestamp}},
+    )
+    return timestamp
 
 
 async def list_email_documents(session_id: str) -> list[dict[str, Any]]:

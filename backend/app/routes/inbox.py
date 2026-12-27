@@ -35,8 +35,10 @@ from .common import (
     ensure_spoken_summary,
     generate_spoken_briefing,
     get_or_create_session,
+    is_email_new_since,
     list_email_documents,
     list_email_records,
+    mark_session_briefed,
     toggle_email_flag,
 )
 
@@ -1046,10 +1048,16 @@ async def get_inbox_queue(
 ) -> dict[str, Any]:
     """Return emails grouped by triage bucket and this session's cursor state."""
     session: PlaybackSession = await get_or_create_session(session_id)
+    documents = await list_email_documents(session_id)
+    documents_by_id = {str(document.get("id") or ""): document for document in documents}
     records = await list_email_records(session_id)
     groups = {bucket.value: [] for bucket in TriageBucket}
     for record in records:
-        groups[record.bucket.value].append(record)
+        document = documents_by_id.get(record.id, {})
+        groups[record.bucket.value].append({
+            **record.model_dump(mode="json"),
+            "is_new": is_email_new_since(document, session.last_briefed_at),
+        })
 
     current_email_id = None
     if 0 <= session.cursor_index < len(records):
@@ -1062,6 +1070,17 @@ async def get_inbox_queue(
             "cursor_index": session.cursor_index,
             "current_email_id": current_email_id,
         },
+    }
+
+
+@router.post("/inbox/briefing/started")
+async def start_inbox_briefing(
+    session_id: str = Query(default="default", min_length=1),
+) -> dict[str, str]:
+    """Record that this session has started a full or delta voice briefing."""
+    return {
+        "session_id": session_id,
+        "last_briefed_at": await mark_session_briefed(session_id),
     }
 
 

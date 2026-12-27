@@ -31,6 +31,7 @@ interface EmailRecord {
   subject: string;
   body_clean?: string;
   received_at?: string;
+  is_new?: boolean;
   summary: string;
   bucket: Bucket;
   confidence: number;
@@ -1976,6 +1977,17 @@ export default function InboxPage() {
     setBriefingClearedIds([]);
     setBriefingActive(true);
     setInboxZero(false);
+    if (sessionId) {
+      void fetch(
+        `${API_BASE}/inbox/briefing/started?session_id=${encodeURIComponent(sessionId)}`,
+        { method: "POST" },
+      ).then((response) => {
+        if (!response.ok) throw new Error("Could not mark this briefing as started.");
+        void refreshQueue(false, true);
+      }).catch((briefingError: unknown) => {
+        console.warn("Could not update last briefed timestamp", briefingError);
+      });
+    }
     void playEmail(queueEmails[0], undefined, languageMode, "first");
   }
 
@@ -3358,6 +3370,7 @@ export default function InboxPage() {
                     </span>
                     {focusEmail.status === "processing" && <span className="email-status-badge is-processing"><span aria-hidden="true" />Summarizing…</span>}
                     {focusEmail.status === "failed" && <span className="email-status-badge is-failed">Processing failed · Forward again</span>}
+                    {focusEmail.is_new && <span className="triage-new-badge">New</span>}
                     {focusEmail.flagged && <span className="text-xs font-semibold text-amber-300">★ Flagged</span>}
                     <span className="ml-auto text-xs text-[#718078]">Focus mode · {emails.findIndex((email) => email.id === focusEmail.id) + 1} of {emails.length}</span>
                   </div>
@@ -3740,6 +3753,7 @@ export default function InboxPage() {
                                 <span className={`triage-bucket-pill tone-${email.bucket.toLowerCase()}`}>{email.bucket === "UNCERTAIN" ? "Check manually" : email.bucket}</span>
                                 {email.status === "processing" && <span className="triage-status-processing">Summarizing…</span>}
                                 {email.status === "failed" && <span className="triage-status-failed">Processing failed</span>}
+                                {email.is_new && <span className="triage-new-badge">New</span>}
                                 {email.flagged && <span className="triage-flagged">★ Flagged</span>}
                                 {sensitive && <span className="triage-sensitive-pill" title="This email may contain sensitive information"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none"><rect x="3" y="7" width="10" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.3" /><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>Sensitive</span>}
                                 {autoBlurSensitive && sensitive && <button aria-pressed={previewRevealed} className="triage-preview-toggle" onClick={() => setRevealedSensitiveEmailIds((current) => previewRevealed ? current.filter((id) => id !== email.id) : [...current, email.id])} type="button">{previewRevealed ? "Hide preview" : "Reveal preview"}</button>}

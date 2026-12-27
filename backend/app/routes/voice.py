@@ -30,8 +30,10 @@ from .common import (
     _provider_response_body,
     generate_spoken_briefing,
     get_or_create_session,
+    is_email_new_since,
     list_email_documents,
     list_email_records,
+    mark_session_briefed,
     toggle_email_flag,
 )
 
@@ -235,8 +237,25 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
     transcript = payload.transcript.strip()
     if not session_id or not transcript:
         raise HTTPException(status_code=422, detail="Provide a non-empty session_id and transcript")
+    session = await get_or_create_session(session_id)
     documents = await list_email_documents(session_id)
-    metadata = [_voice_agent_email_metadata(document) for document in documents]
+    new_documents = [
+        document
+        for document in documents
+        if is_email_new_since(document, session.last_briefed_at)
+    ]
+    delta_documents = [
+        document
+        for document in new_documents
+        if document.get("status", "ready") == "ready"
+    ]
+    metadata = [
+        {
+            **_voice_agent_email_metadata(document),
+            "is_new": is_email_new_since(document, session.last_briefed_at),
+        }
+        for document in documents
+    ]
     email_collection = db.get_emails_collection()
     pending_draft = None
     pending_document = None
@@ -276,7 +295,49 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
         active_email_id,
         _voice_agent_active_email_context(active_document) if active_document else None,
         pending_draft,
+        delta_emails=len(delta_documents),
+        last_briefed_at=session.last_briefed_at,
     )
+    is_delta_request = _is_delta_briefing_request(transcript)
+    if is_delta_request and not delta_documents:
+        routed = {
+            "action": "speak_reply",
+            "email_ids": [],
+            "draft_body": None,
+            "language": None,
+            "spoken_reply": "You're all caught up—no new urgent emails since your last briefing.",
+        }
+    elif is_delta_request:
+        count = len(delta_documents)
+        if session.last_briefed_at:
+            spoken_reply = (
+                f"{count} new email since your last check-in."
+                if count == 1
+                else f"{count} new emails since your last check-in."
+            )
+        else:
+            spoken_reply = (
+                "1 email is ready for your first briefing."
+                if count == 1
+                else f"{count} emails are ready for your first briefing."
+            )
+        urgent_count = sum(
+            str(document.get("bucket") or "").upper() == "URGENT"
+            for document in delta_documents
+        )
+        if urgent_count:
+            spoken_reply += (
+                " One needs your attention."
+                if urgent_count == 1
+                else f" {urgent_count} need your attention."
+            )
+        routed = {
+            "action": "play_filtered",
+            "email_ids": [str(document.get("id") or "") for document in delta_documents],
+            "draft_body": None,
+            "language": None,
+            "spoken_reply": spoken_reply,
+        }
     action = routed.get("action")
     if action == "draft_reply":
         draft_body = routed.get("draft_body")
@@ -341,11 +402,36 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
             routed["spoken_reply"] = routed.get("spoken_reply") or "Okay, I discarded that reply draft."
     else:
         routed["draft_body"] = None
+    if routed.get("action") == "play_all" or (
+        is_delta_request and routed.get("action") == "play_filtered"
+    ):
+        routed["last_briefed_at"] = await mark_session_briefed(session_id)
     return {
         **routed,
         "transcript": transcript,
         "session_id": session_id,
     }
+
+
+def _is_delta_briefing_request(transcript: str) -> bool:
+    """Recognize common explicit requests to hear only mail since the last briefing."""
+    normalized = transcript.casefold().replace("’", "'").replace("'", "")
+    normalized = " ".join(re.sub(r"[^\w\s]", " ", normalized).split())
+    phrases = (
+        "catch me up",
+        "catch up",
+        "whats new",
+        "what is new",
+        "any new email",
+        "new emails",
+        "anything new",
+        "what did i miss",
+        "since my last briefing",
+        "since the last briefing",
+        "since my last check in",
+        "delta briefing",
+    )
+    return any(phrase in normalized for phrase in phrases)
 
 
 @router.get("/dictate/{email_id}")

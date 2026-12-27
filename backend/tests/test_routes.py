@@ -222,6 +222,187 @@ def test_demo_endpoint_is_removed_and_new_inbox_is_empty(api_client) -> None:
     assert emails.documents == []
 
 
+def test_queue_new_badges_follow_session_last_briefed_timestamp(api_client) -> None:
+    client, _, sessions = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="delta-queue-session",
+        message_id="delta-queue-email",
+    )
+    client.get("/inbox/queue?session_id=delta-queue-session")
+    session = next(item for item in sessions.documents if item["session_id"] == "delta-queue-session")
+    session["last_briefed_at"] = "2026-01-01T00:00:00+00:00"
+
+    queue = client.get("/inbox/queue?session_id=delta-queue-session")
+
+    assert queue.status_code == 200
+    assert queue.json()["session"]["last_briefed_at"] == "2026-01-01T00:00:00+00:00"
+    assert queue.json()["groups"][stored["bucket"]][0]["is_new"] is True
+
+
+def test_briefing_started_persists_last_briefed_at_and_clears_new_badges(api_client) -> None:
+    client, _, sessions = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="delta-start-session",
+        message_id="delta-start-email",
+    )
+
+    started = client.post("/inbox/briefing/started?session_id=delta-start-session")
+
+    assert started.status_code == 200
+    last_briefed_at = started.json()["last_briefed_at"]
+    session = next(item for item in sessions.documents if item["session_id"] == "delta-start-session")
+    assert session["last_briefed_at"] == last_briefed_at
+    queue = client.get("/inbox/queue?session_id=delta-start-session")
+    assert queue.json()["groups"][stored["bucket"]][0]["is_new"] is False
+
+
+def test_voice_catch_up_routes_only_delta_and_updates_timestamp(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _, sessions = api_client
+    first = ingest_test_email(
+        client,
+        session_id="delta-command-session",
+        message_id="delta-command-one",
+        subject="Old notice",
+        text="Routine account update.",
+    )
+    second = ingest_test_email(
+        client,
+        session_id="delta-command-session",
+        message_id="delta-command-two",
+        subject="Urgent approval",
+        text="Please approve the invoice today.",
+    )
+    prior_briefing = "2026-01-01T00:00:00+00:00"
+    client.get("/inbox/queue?session_id=delta-command-session")
+    session = next(item for item in sessions.documents if item["session_id"] == "delta-command-session")
+    session["last_briefed_at"] = prior_briefing
+    captured: dict[str, Any] = {}
+
+    def route_command(
+        transcript,
+        language,
+        metadata,
+        today_count,
+        active_email_id=None,
+        active_email=None,
+        pending_draft=None,
+        *,
+        delta_emails=0,
+        last_briefed_at=None,
+    ):
+        captured.update(
+            transcript=transcript,
+            delta_emails=delta_emails,
+            last_briefed_at=last_briefed_at,
+            new_ids=[email["id"] for email in metadata if email.get("is_new")],
+        )
+        return {
+            "action": "play_all",
+            "email_ids": [first["id"], second["id"]],
+            "draft_body": None,
+            "language": None,
+            "spoken_reply": "Starting your briefing.",
+        }
+
+    monkeypatch.setattr(voice.sarvam_client, "route_voice_command", route_command)
+    response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "delta-command-session",
+            "transcript": "Catch me up, what's new?",
+            "language": "en-IN",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert captured["delta_emails"] == 2
+    assert captured["last_briefed_at"] == prior_briefing
+    assert set(captured["new_ids"]) == {first["id"], second["id"]}
+    assert result["action"] == "play_filtered"
+    assert set(result["email_ids"]) == {first["id"], second["id"]}
+    assert "2 new emails" in result["spoken_reply"]
+    session = next(item for item in sessions.documents if item["session_id"] == "delta-command-session")
+    assert session["last_briefed_at"] > prior_briefing
+
+
+def test_voice_catch_up_with_no_delta_speaks_caught_up_and_follow_up_does_not_advance_timestamp(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, sessions = api_client
+    ingest_test_email(
+        client,
+        session_id="delta-empty-session",
+        message_id="delta-empty-email",
+    )
+    prior_briefing = "2040-01-01T00:00:00+00:00"
+    client.get("/inbox/queue?session_id=delta-empty-session")
+    session = next(item for item in sessions.documents if item["session_id"] == "delta-empty-session")
+    session["last_briefed_at"] = prior_briefing
+
+    def route_command(*_args, **_kwargs):
+        return {
+            "action": "speak_reply",
+            "email_ids": [],
+            "draft_body": None,
+            "language": None,
+            "spoken_reply": "A generic response.",
+        }
+
+    monkeypatch.setattr(voice.sarvam_client, "route_voice_command", route_command)
+    catch_up = client.post(
+        "/voice/command",
+        json={"session_id": "delta-empty-session", "transcript": "Any new emails?"},
+    )
+
+    assert catch_up.status_code == 200
+    assert catch_up.json()["action"] == "speak_reply"
+    assert catch_up.json()["spoken_reply"] == "You're all caught up—no new urgent emails since your last briefing."
+    session = next(item for item in sessions.documents if item["session_id"] == "delta-empty-session")
+    assert session["last_briefed_at"] == prior_briefing
+
+    follow_up = client.post(
+        "/voice/command",
+        json={"session_id": "delta-empty-session", "transcript": "Who sent the last one?"},
+    )
+    assert follow_up.status_code == 200
+    assert session["last_briefed_at"] == prior_briefing
+
+
+def test_full_voice_briefing_advances_last_briefed_timestamp(api_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _, sessions = api_client
+    ingest_test_email(
+        client,
+        session_id="full-briefing-session",
+        message_id="full-briefing-email",
+    )
+    client.get("/inbox/queue?session_id=full-briefing-session")
+    session = next(item for item in sessions.documents if item["session_id"] == "full-briefing-session")
+    session["last_briefed_at"] = "2026-01-01T00:00:00+00:00"
+
+    monkeypatch.setattr(
+        voice.sarvam_client,
+        "route_voice_command",
+        lambda *_args, **_kwargs: {
+            "action": "play_all",
+            "email_ids": [],
+            "draft_body": None,
+            "language": None,
+            "spoken_reply": "Starting the full briefing.",
+        },
+    )
+    response = client.post(
+        "/voice/command",
+        json={"session_id": "full-briefing-session", "transcript": "Read all my mail"},
+    )
+
+    assert response.status_code == 200
+    assert session["last_briefed_at"] > "2026-01-01T00:00:00+00:00"
+
+
 def test_ingest_eml_flag_dictate_and_voice_command(api_client) -> None:
     client, emails, sessions = api_client
     eml = (
@@ -1335,6 +1516,9 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
         active_email_id=None,
         active_email=None,
         pending_draft=None,
+        *,
+        delta_emails=0,
+        last_briefed_at=None,
     ):
         captured.update(
             transcript=transcript,
@@ -1344,6 +1528,9 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
             active_email_id=active_email_id,
             active_email=active_email,
             pending_draft=pending_draft,
+            delta_emails=delta_emails,
+            last_briefed_at=last_briefed_at,
+            new_ids=[email["id"] for email in metadata if email.get("is_new")],
         )
         return {
             "action": "play_filtered",
@@ -1376,6 +1563,8 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
     assert captured["active_email_id"] == captured["metadata"][0]["id"]
     assert "Invoice approval is needed today." in captured["active_email"]["body_clean"]
     assert isinstance(captured["today_count"], int)
+    assert isinstance(captured["delta_emails"], int)
+    assert captured["last_briefed_at"] is None
 
 
 def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
@@ -1407,6 +1596,9 @@ def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
         active_email_id=None,
         active_email=None,
         pending_draft=None,
+        *,
+        delta_emails=0,
+        last_briefed_at=None,
     ):
         calls.append({
             "transcript": transcript,

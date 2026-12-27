@@ -871,6 +871,7 @@ button.triage-quick-action:hover { transform: translateY(-1px); box-shadow: 0 3p
 .triage-pending-draft p { margin: 7px 0; color: var(--text-primary); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .triage-email-card.is-active,
 .focus-card.is-active { outline: 2px solid rgb(112 106 207 / 22%); outline-offset: 2px; }
+.triage-new-badge { display: inline-flex; align-items: center; border: 1px solid #b9ddcd; border-radius: 999px; padding: 3px 8px; color: #236d4b; background: #eaf6ef; font-size: 11px; font-weight: 750; letter-spacing: .04em; line-height: 1.2; }
 :root[data-theme="dark"] .triage-live-voice-strip.is-recording .triage-live-voice-state { color: #fecdd3; }
 :root[data-theme="dark"] .triage-live-voice-strip.is-processing .triage-live-voice-state { color: #e0deff; }
 :root[data-theme="dark"] .triage-live-draft-hint { color: #c7c4ff; }
@@ -879,6 +880,7 @@ button.triage-quick-action:hover { transform: translateY(-1px); box-shadow: 0 3p
 :root[data-theme="dark"] .triage-wake-word-status.is-processing { background-image: linear-gradient(110deg, transparent 25%, rgb(165 158 255 / 12%) 48%, transparent 72%); }
 :root[data-theme="dark"] .triage-email-card.is-active,
 :root[data-theme="dark"] .focus-card.is-active { outline-color: rgb(165 158 255 / 34%); }
+:root[data-theme="dark"] .triage-new-badge { border-color: rgb(74 222 128 / 28%); color: #bbf7d0; background: rgb(34 197 94 / 13%); }
 
 @keyframes triage-status-breathe {
   0%, 100% { opacity: .68; box-shadow: 0 0 0 2px rgb(112 105 209 / 8%); }
