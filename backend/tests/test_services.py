@@ -143,12 +143,13 @@ def test_voice_agent_routes_natural_language_using_compact_inbox_metadata() -> N
         @staticmethod
         def completions(**kwargs):
             assert kwargs["model"] == "sarvam-105b"
-            assert kwargs["max_tokens"] >= 512
+            assert kwargs["max_tokens"] == 250
             prompt = json.loads(kwargs["messages"][1]["content"])
             assert prompt["transcript"] == "only urgent ones"
             assert prompt["inbox_count"] == 1
             assert prompt["inbox_count_received_today_india"] == 1
             assert prompt["emails"][0]["id"] == "urgent-1"
+            assert set(prompt["emails"][0]) == {"id", "sender", "subject", "priority"}
             assert "body" not in prompt["emails"][0]
             return SimpleNamespace(
                 choices=[SimpleNamespace(message=SimpleNamespace(content=f"```json\n{response_content}\n```"))]
@@ -202,6 +203,7 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
         def completions(**kwargs):
             prompt = json.loads(kwargs["messages"][1]["content"])
             prompt["system_prompt"] = kwargs["messages"][0]["content"]
+            prompt["max_tokens"] = kwargs["max_tokens"]
             prompts.append(prompt)
             return SimpleNamespace(
                 choices=[SimpleNamespace(
@@ -226,7 +228,18 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
     draft = sarvam.route_voice_command(
         "tell them thanks",
         "en-IN",
-        [{"id": "active-email", "priority": "URGENT", "summary": "Invoice approval needed."}],
+        [
+            {"id": "active-email", "priority": "URGENT", "summary": "Invoice approval needed."},
+            {
+                "id": "other-email",
+                "sender": "Updates <updates@example.test>",
+                "subject": "Travel update",
+                "priority": "FYI",
+                "is_read": True,
+                "created_at": "2026-12-27T09:00:00+05:30",
+                "summary": "Train booking confirmed.",
+            },
+        ],
         today_count=1,
         active_email_id="active-email",
         active_email=active_email,
@@ -234,6 +247,13 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
     assert prompts[0]["active_email"]["body_clean"] == active_email["body_clean"]
     assert prompts[0]["active_email"]["extracted_entities"] == active_email["extracted_entities"]
     assert prompts[0]["active_email"]["priority_reason"] == active_email["priority_reason"]
+    assert prompts[0]["emails"][1] == {
+        "id": "other-email",
+        "sender": "Updates <updates@example.test>",
+        "subject": "Travel update",
+        "priority": "FYI",
+    }
+    assert prompts[0]["max_tokens"] == 250
     assert draft["action"] == "draft_reply"
     assert draft["email_ids"] == ["active-email"]
     assert draft["draft_body"] == "Thanks, I’ll review the invoice by 5 PM."

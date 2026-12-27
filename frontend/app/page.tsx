@@ -11,6 +11,19 @@ type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 type BriefingPosition = "first" | "middle" | "last";
 type QuickAction = { kind: "otp" | "amount" | "deadline"; label: string; value?: string };
 type ForwardingGuide = "gmail" | "outlook";
+type WakeWordStatus = "idle" | "listening" | "acknowledging" | "transcribing" | "thinking" | "speaking";
+
+function createWakeAcknowledgementUtterance(): SpeechSynthesisUtterance | null {
+  if (typeof window === "undefined" || !window.speechSynthesis) return null;
+  const utterance = new SpeechSynthesisUtterance("Yes sir");
+  utterance.lang = "en-IN";
+  utterance.rate = 0.96;
+  const voices = window.speechSynthesis.getVoices();
+  const voice = voices.find((item) => item.lang.toLowerCase() === "en-in")
+    ?? voices.find((item) => item.lang.toLowerCase().startsWith("en-"));
+  if (voice) utterance.voice = voice;
+  return utterance;
+}
 
 interface EmailRecord {
   id: string;
@@ -330,7 +343,7 @@ export default function InboxPage() {
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
   const [wakeWordSupported, setWakeWordSupported] = useState<boolean | null>(null);
   const [wakeWordPhase, setWakeWordPhase] = useState<"wake" | "command" | "paused">("wake");
-  const [wakeWordAcknowledging, setWakeWordAcknowledging] = useState(false);
+  const [wakeWordStatus, setWakeWordStatus] = useState<WakeWordStatus>("idle");
   const [wakeWordError, setWakeWordError] = useState("");
   const [wakeWordNotice, setWakeWordNotice] = useState("");
   const [error, setError] = useState("");
@@ -369,6 +382,8 @@ export default function InboxPage() {
   const audioSourceElementRef = useRef<HTMLAudioElement | null>(null);
   const analyserFrameRef = useRef<number | null>(null);
   const wakeWordCommandTimeoutRef = useRef<number | null>(null);
+  const wakeAcknowledgementRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const wakeVADChimeUntilRef = useRef(0);
   const wakeWordEnabledRef = useRef(false);
   const wakeWordPhaseRef = useRef(wakeWordPhase);
   const wakeWordListenerPausedRef = useRef(false);
@@ -397,6 +412,9 @@ export default function InboxPage() {
   );
   const slowWakeupRequestsRef = useRef(0);
   const queueRequestVersionRef = useRef(0);
+  const queueRequestInFlightRef = useRef<Promise<void> | null>(null);
+  const queueRequestControllerRef = useRef<AbortController | null>(null);
+  const queuePollingControllerRef = useRef<AbortController | null>(null);
   const themeRef = useRef(theme);
   const themeReadyRef = useRef(themeReady);
 
@@ -547,29 +565,33 @@ export default function InboxPage() {
   const playWakeWordChime = useCallback(() => {
     if (typeof window === "undefined" || !window.AudioContext) return;
     try {
-      let context = audioContextRef.current;
+      let context = wakeVADAudioContextRef.current ?? audioContextRef.current;
       if (!context) {
         context = new window.AudioContext();
-        audioContextRef.current = context;
+        wakeVADAudioContextRef.current = context;
+      } else if (context.state === "closed") {
+        context = new window.AudioContext();
+        wakeVADAudioContextRef.current = context;
       }
       const playTone = () => {
         if (context?.state !== "running") return;
+        wakeVADChimeUntilRef.current = performance.now() + 240;
         const oscillator = context.createOscillator();
         const gain = context.createGain();
         const now = context.currentTime;
         oscillator.type = "sine";
-        oscillator.frequency.setValueAtTime(740, now);
-        oscillator.frequency.exponentialRampToValueAtTime(988, now + 0.1);
+        oscillator.frequency.setValueAtTime(880, now);
         gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.exponentialRampToValueAtTime(0.012, now + 0.018);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+        gain.gain.exponentialRampToValueAtTime(0.008, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
         oscillator.connect(gain);
         gain.connect(context.destination);
         oscillator.start(now);
-        oscillator.stop(now + 0.17);
+        oscillator.stop(now + 0.08);
       };
       if (context.state === "suspended") void context.resume().then(playTone).catch(() => undefined);
       else playTone();
+      wakeVADChimeUntilRef.current = performance.now() + 240;
     } catch {
       // The wake listener remains useful when browser audio cues are unavailable.
     }
@@ -615,67 +637,81 @@ export default function InboxPage() {
     setCourierDropQueue((current) => [...current, ...newIds]);
   }, []);
 
-  const refreshQueue = useCallback(async (showWakeupStatus = false, silent = false) => {
+  const refreshQueue = useCallback(async (showWakeupStatus = false, silent = false, background = false) => {
     if (!sessionId) return;
+    if (queueRequestInFlightRef.current) return queueRequestInFlightRef.current;
+
     const requestVersion = ++queueRequestVersionRef.current;
+    const controller = new AbortController();
+    queueRequestControllerRef.current = controller;
+    if (background) queuePollingControllerRef.current = controller;
     if (!silent) setQueueLoading(true);
-    try {
-      const loadQueue = async () => {
-        const response = await fetch(
-          `${API_BASE}/inbox/queue?session_id=${encodeURIComponent(sessionId)}`,
-          { cache: "no-store" },
-        );
-        if (!response.ok) throw new Error(await responseError(response));
-        const payload = (await response.json()) as QueueResponse;
-        if (requestVersion !== queueRequestVersionRef.current) return;
-        setInboundEmailDomain(payload.inbound_email_domain || DEFAULT_INBOUND_EMAIL_DOMAIN);
-        const grouped = Object.fromEntries(
-          BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
-        ) as Record<Bucket, EmailRecord[]>;
-        const nextEmails = BUCKETS.flatMap((bucket) => grouped[bucket]);
-        const nextIds = new Set(nextEmails.map((email) => email.id));
-        const knownIds = knownEmailIdsRef.current;
-        const newEmailIds = knownIds === null
-          ? [...nextEmails]
-            .filter((email) => email.status !== "failed")
-            .sort((left, right) => {
-              const leftReceived = Date.parse(left.received_at ?? "");
-              const rightReceived = Date.parse(right.received_at ?? "");
-              return (Number.isFinite(rightReceived) ? rightReceived : 0)
-                - (Number.isFinite(leftReceived) ? leftReceived : 0);
-            })
-            .slice(0, 3)
-            .map((email) => email.id)
-          : nextEmails.filter((email) => !knownIds.has(email.id)).map((email) => email.id);
-        const hasNewEmails = knownIds !== null && newEmailIds.length > 0;
-        const shouldAnimateArrivals = themeReadyRef.current
-          && themeRef.current === "holiday"
-          && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (shouldAnimateArrivals) enqueueCourierDrops(newEmailIds);
-        if (hasNewEmails) {
-          setInboxZero(false);
-          if (!briefingActiveRef.current) {
-            briefingQueueIdsRef.current = [];
-            briefingClearedIdsRef.current = new Set();
-            setBriefingQueueIds([]);
-            setBriefingClearedIds([]);
+    const request = (async () => {
+      try {
+        const loadQueue = async () => {
+          const response = await fetch(
+            `${API_BASE}/inbox/queue?session_id=${encodeURIComponent(sessionId)}`,
+            { cache: "no-store", signal: controller.signal },
+          );
+          if (!response.ok) throw new Error(await responseError(response));
+          const payload = (await response.json()) as QueueResponse;
+          if (requestVersion !== queueRequestVersionRef.current) return;
+          setInboundEmailDomain(payload.inbound_email_domain || DEFAULT_INBOUND_EMAIL_DOMAIN);
+          const grouped = Object.fromEntries(
+            BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
+          ) as Record<Bucket, EmailRecord[]>;
+          const nextEmails = BUCKETS.flatMap((bucket) => grouped[bucket]);
+          const nextIds = new Set(nextEmails.map((email) => email.id));
+          const knownIds = knownEmailIdsRef.current;
+          const newEmailIds = knownIds === null
+            ? [...nextEmails]
+              .filter((email) => email.status !== "failed")
+              .sort((left, right) => {
+                const leftReceived = Date.parse(left.received_at ?? "");
+                const rightReceived = Date.parse(right.received_at ?? "");
+                return (Number.isFinite(rightReceived) ? rightReceived : 0)
+                  - (Number.isFinite(leftReceived) ? leftReceived : 0);
+              })
+              .slice(0, 3)
+              .map((email) => email.id)
+            : nextEmails.filter((email) => !knownIds.has(email.id)).map((email) => email.id);
+          const hasNewEmails = knownIds !== null && newEmailIds.length > 0;
+          const shouldAnimateArrivals = themeReadyRef.current
+            && themeRef.current === "holiday"
+            && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          if (shouldAnimateArrivals) enqueueCourierDrops(newEmailIds);
+          if (hasNewEmails) {
+            setInboxZero(false);
+            if (!briefingActiveRef.current) {
+              briefingQueueIdsRef.current = [];
+              briefingClearedIdsRef.current = new Set();
+              setBriefingQueueIds([]);
+              setBriefingClearedIds([]);
+            }
           }
+          knownEmailIdsRef.current = nextIds;
+          setEmails(nextEmails);
+          setCounts(
+            Object.fromEntries(BUCKETS.map((bucket) => [bucket, grouped[bucket].length])) as Record<Bucket, number>,
+          );
+          if (!silent) {
+            setCurrentEmailId(payload.cursor?.current_email_id ?? null);
+            setError("");
+          }
+        };
+        if (showWakeupStatus) await showWakeupStatusOnSlowRequest(loadQueue);
+        else await loadQueue();
+      } finally {
+        if (queueRequestControllerRef.current === controller) {
+          queueRequestControllerRef.current = null;
+          queueRequestInFlightRef.current = null;
         }
-        knownEmailIdsRef.current = nextIds;
-        setEmails(nextEmails);
-        setCounts(
-          Object.fromEntries(BUCKETS.map((bucket) => [bucket, grouped[bucket].length])) as Record<Bucket, number>,
-        );
-        if (!silent) {
-          setCurrentEmailId(payload.cursor?.current_email_id ?? null);
-          setError("");
-        }
-      };
-      if (showWakeupStatus) await showWakeupStatusOnSlowRequest(loadQueue);
-      else await loadQueue();
-    } finally {
-      if (!silent) setQueueLoading(false);
-    }
+        if (queuePollingControllerRef.current === controller) queuePollingControllerRef.current = null;
+        if (!silent && requestVersion === queueRequestVersionRef.current) setQueueLoading(false);
+      }
+    })();
+    queueRequestInFlightRef.current = request;
+    return request;
   }, [enqueueCourierDrops, sessionId, showWakeupStatusOnSlowRequest]);
 
   async function clearInboxData() {
@@ -824,6 +860,18 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
+    const prepareAcknowledgement = () => {
+      wakeAcknowledgementRef.current = createWakeAcknowledgementUtterance();
+    };
+    prepareAcknowledgement();
+    window.speechSynthesis?.addEventListener("voiceschanged", prepareAcknowledgement);
+    return () => {
+      window.speechSynthesis?.removeEventListener("voiceschanged", prepareAcknowledgement);
+      wakeAcknowledgementRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!wakeWordEnabled) {
       if (wakeWordCommandTimeoutRef.current !== null) {
         window.clearTimeout(wakeWordCommandTimeoutRef.current);
@@ -833,6 +881,7 @@ export default function InboxPage() {
       wakeVADAudioContextRef.current = null;
       if (context && context.state !== "closed") void context.close();
       setWakeWordPhase("wake");
+      setWakeWordStatus("idle");
       return;
     }
 
@@ -840,6 +889,7 @@ export default function InboxPage() {
       setWakeWordSupported(false);
       setWakeWordEnabled(false);
       setWakeWordPhase("paused");
+      setWakeWordStatus("idle");
       setWakeWordNotice("Hands-free voice detection is not supported in this browser.");
       return;
     }
@@ -875,6 +925,7 @@ export default function InboxPage() {
         if (!blob.size) {
           if (mode === "command" && !disposed) {
             setWakeWordPhase("wake");
+            setWakeWordStatus("listening");
             setWakeWordNotice("No audio was captured. Say 'Hey Mailbox' to try again.");
           }
           return;
@@ -883,11 +934,15 @@ export default function InboxPage() {
         if (!currentSessionId) {
           if (!disposed) {
             setWakeWordNotice("Your private inbox session is not ready yet.");
-            if (mode === "command") setWakeWordPhase("wake");
+            if (mode === "command") {
+              setWakeWordPhase("wake");
+              setWakeWordStatus("listening");
+            }
           }
           return;
         }
 
+        if (!disposed) setWakeWordStatus("transcribing");
         requestController = new AbortController();
         const file = new File([blob], `wake-command.${audioExtension(blob.type)}`, {
           type: blob.type || "audio/webm",
@@ -913,16 +968,17 @@ export default function InboxPage() {
           if (containsWakePhrase(transcript)) {
             console.log("[wake-vad] wake phrase matched");
             setWakeWordPhase("paused");
-            playWakeWordChime();
             wakeWordGreetingRef.current();
           } else {
             console.log("[wake-vad] wake phrase not matched");
+            setWakeWordStatus("listening");
           }
           return;
         }
 
         if (!transcript) {
           setWakeWordPhase("wake");
+          setWakeWordStatus("listening");
           setWakeWordNotice("I couldn't hear that command. Say 'Hey Mailbox' to try again.");
           return;
         }
@@ -931,6 +987,7 @@ export default function InboxPage() {
           wakeWordCommandTimeoutRef.current = null;
         }
         setWakeWordPhase("paused");
+        setWakeWordStatus("thinking");
         await wakeWordInstructionRef.current(transcript);
       } catch (transcriptionError) {
         if (!disposed && !wakeWordEnabledRef.current) return;
@@ -939,7 +996,10 @@ export default function InboxPage() {
           setWakeWordNotice(transcriptionError instanceof Error
             ? transcriptionError.message
             : "Could not transcribe that voice command.");
-          if (mode === "command") setWakeWordPhase("wake");
+          if (mode === "command") {
+            setWakeWordPhase("wake");
+            setWakeWordStatus("listening");
+          }
         }
       } finally {
         requestController = null;
@@ -959,7 +1019,12 @@ export default function InboxPage() {
       setRecordingState(false);
       if (processingAudio) setWakeVADBusy(true);
       console.log("[wake-vad] recording stopped", { mode: recordingMode, discarded: recordingDiscarded });
+      const chimeAfterStop = recordingMode === "command" && !recordingDiscarded;
+      if (chimeAfterStop) {
+        setWakeWordStatus("transcribing");
+      }
       recorder.stop();
+      if (chimeAfterStop) playWakeWordChime();
     };
 
     const startRecording = (mode: "wake" | "command", now: number) => {
@@ -991,6 +1056,7 @@ export default function InboxPage() {
         };
         activeRecorder.start(250);
         setRecordingState(true);
+        setWakeWordStatus("listening");
         console.log("[wake-vad] recording started", { mode, threshold: rmsThreshold });
         if (mode === "command" && wakeWordCommandTimeoutRef.current !== null) {
           window.clearTimeout(wakeWordCommandTimeoutRef.current);
@@ -1017,7 +1083,8 @@ export default function InboxPage() {
       const now = performance.now();
       const outputPlaying = Boolean(window.speechSynthesis?.speaking
         || (audioRef.current && !audioRef.current.paused && !audioRef.current.ended));
-      const paused = wakeWordListenerPausedRef.current || outputPlaying || processingAudio;
+      const paused = wakeWordListenerPausedRef.current || outputPlaying || processingAudio
+        || now < wakeVADChimeUntilRef.current;
 
       if (!wakeWordEnabledRef.current || paused) {
         if (recorder?.state === "recording") stopRecording(true);
@@ -1053,9 +1120,10 @@ export default function InboxPage() {
       }
 
       if (recorder?.state === "recording") {
-        const silenceLimit = recordingMode === "wake" ? 1000 : 1500;
+        const silenceLimit = recordingMode === "wake" ? 750 : 950;
         const maxDuration = recordingMode === "wake" ? 3500 : 8000;
-        if (now - lastVoiceAt >= silenceLimit || now - recordingStartedAt >= maxDuration) {
+        const minimumSpeechElapsed = now - recordingStartedAt >= 400;
+        if ((minimumSpeechElapsed && now - lastVoiceAt >= silenceLimit) || now - recordingStartedAt >= maxDuration) {
           stopRecording();
           levelLogged = false;
         }
@@ -1088,6 +1156,7 @@ export default function InboxPage() {
         setWakeWordError("");
         setWakeWordNotice("");
         setWakeWordPhase("wake");
+        setWakeWordStatus("listening");
         peakRms = 0;
         lastPeakLogAt = performance.now();
         console.log("[wake-vad] microphone monitoring started", { threshold: rmsThreshold });
@@ -1097,6 +1166,7 @@ export default function InboxPage() {
         console.error("[wake-vad] microphone setup failed", microphoneError);
         setWakeWordEnabled(false);
         setWakeWordPhase("paused");
+        setWakeWordStatus("idle");
         setWakeWordError(microphoneError instanceof Error ? microphoneError.name : "microphone-error");
         setWakeWordNotice(microphoneError instanceof Error && microphoneError.name === "NotAllowedError"
           ? "Microphone permission was denied. Wake Word has been turned off."
@@ -1130,6 +1200,7 @@ export default function InboxPage() {
       wakeVADSetupRef.current = false;
       setWakeVADRecording(false);
       setWakeVADBusy(false);
+      setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
       if (wakeWordEnabledRef.current) console.log("[wake-vad] microphone monitoring stopped");
     };
   }, [wakeWordEnabled, playWakeWordChime]);
@@ -1268,9 +1339,14 @@ export default function InboxPage() {
   useEffect(() => {
     if (!sessionId) return;
     void refreshQueue(true).catch((loadError: unknown) => {
+      if ((loadError as Error)?.name === "AbortError") return;
       setError(loadError instanceof Error ? loadError.message : "Could not connect to the mailbox API.");
     });
     return () => {
+      const activeQueueController = queueRequestControllerRef.current;
+      queueRequestControllerRef.current = null;
+      queueRequestInFlightRef.current = null;
+      activeQueueController?.abort();
       audioRef.current?.pause();
       streamRef.current?.getTracks().forEach((track) => track.stop());
       replyStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -1292,10 +1368,11 @@ export default function InboxPage() {
   }, [refreshQueue, sessionId]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || wakeVADRecording || wakeVADBusy || voiceBusy || recording
+      || replyRecordingId !== null || Object.values(dictatingIds).some(Boolean)) return;
     const pollWhenVisible = () => {
       if (document.visibilityState === "visible") {
-        void refreshQueue(false, true).catch(() => undefined);
+        void refreshQueue(false, true, true).catch(() => undefined);
       }
     };
     const interval = window.setInterval(pollWhenVisible, 15_000);
@@ -1303,8 +1380,9 @@ export default function InboxPage() {
     return () => {
       window.clearInterval(interval);
       document.removeEventListener("visibilitychange", pollWhenVisible);
+      queuePollingControllerRef.current?.abort();
     };
-  }, [refreshQueue, sessionId]);
+  }, [dictatingIds, recording, refreshQueue, replyRecordingId, sessionId, voiceBusy, wakeVADBusy, wakeVADRecording]);
 
   useEffect(() => {
     if (currentEmailId) emailCardRefs.current[currentEmailId]?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1939,15 +2017,26 @@ export default function InboxPage() {
     });
   }
 
-  function speakBrowserText(text: string, requestedLanguage: string = languageMode): Promise<void> {
+  function speakBrowserText(
+    text: string,
+    requestedLanguage: string = languageMode,
+    usePreparedAcknowledgement = false,
+  ): Promise<void> {
     if (typeof window === "undefined" || !window.speechSynthesis || !text.trim()) {
       return Promise.resolve();
     }
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text.trim());
+    const utterance = usePreparedAcknowledgement
+      ? wakeAcknowledgementRef.current ?? createWakeAcknowledgementUtterance()
+      : new SpeechSynthesisUtterance(text.trim());
+    if (!utterance) return Promise.resolve();
+    wakeAcknowledgementRef.current = null;
     utterance.lang = requestedLanguage === "hinglish" ? "hi-IN" : requestedLanguage;
     utterance.rate = 0.96;
     setBrowserSpeechBusy(true);
+    if (wakeWordEnabledRef.current) {
+      setWakeWordStatus(usePreparedAcknowledgement ? "acknowledging" : "speaking");
+    }
     wakeWordListenerPausedRef.current = true;
 
     return new Promise((resolve) => {
@@ -1961,6 +2050,10 @@ export default function InboxPage() {
         completed = true;
         window.clearTimeout(timeout);
         setBrowserSpeechBusy(false);
+        if (usePreparedAcknowledgement) {
+          wakeAcknowledgementRef.current = createWakeAcknowledgementUtterance();
+        }
+        setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
         resolve();
       }
       utterance.onend = finish;
@@ -1975,11 +2068,12 @@ export default function InboxPage() {
 
   async function beginWakeCommand() {
     setWakeWordPhase("paused");
-    setWakeWordAcknowledging(true);
-    await speakBrowserText("Yes sir", "en-IN");
-    setWakeWordAcknowledging(false);
+    setWakeWordStatus("acknowledging");
+    await speakBrowserText("Yes sir", "en-IN", true);
     if (!wakeWordEnabledRef.current) return;
     setWakeWordPhase("command");
+    setWakeWordStatus("listening");
+    playWakeWordChime();
     if (wakeWordCommandTimeoutRef.current !== null) {
       window.clearTimeout(wakeWordCommandTimeoutRef.current);
     }
@@ -1987,6 +2081,7 @@ export default function InboxPage() {
       wakeWordCommandTimeoutRef.current = null;
       if (wakeVADRecordingRef.current || wakeVADBusyRef.current) return;
       setWakeWordPhase("wake");
+      setWakeWordStatus("listening");
       setWakeWordNotice("I didn't hear a command. Say 'Hey Mailbox' to try again.");
     }, 15000);
   }
@@ -1998,6 +2093,7 @@ export default function InboxPage() {
   async function handleWakeWordInstruction(transcript: string) {
     let reopenCommandAfterDraft = false;
     setVoiceBusy(true);
+    setWakeWordStatus("thinking");
     wakeWordListenerPausedRef.current = true;
     setWakeWordNotice("");
     setVoiceResult({
@@ -2149,6 +2245,7 @@ export default function InboxPage() {
         : "Could not complete that voice command.");
     } finally {
       setVoiceBusy(false);
+      setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
       if (!reopenCommandAfterDraft) setWakeWordPhase("wake");
     }
   }
@@ -2157,11 +2254,11 @@ export default function InboxPage() {
 
   function toggleWakeWord() {
     if (wakeWordEnabled) {
-      setWakeWordAcknowledging(false);
       setWakeVADRecording(false);
       setWakeVADBusy(false);
       setWakeWordEnabled(false);
       setWakeWordPhase("wake");
+      setWakeWordStatus("idle");
       return;
     }
     if (typeof navigator.mediaDevices?.getUserMedia !== "function" || typeof MediaRecorder === "undefined" || !("AudioContext" in window)) {
@@ -2173,7 +2270,7 @@ export default function InboxPage() {
     setWakeWordSupported(true);
     setWakeWordNotice("");
     setWakeWordPhase("wake");
-    setWakeWordAcknowledging(false);
+    setWakeWordStatus("listening");
     try {
       let context = wakeVADAudioContextRef.current;
       if (!context || context.state === "closed") {
@@ -3488,7 +3585,7 @@ export default function InboxPage() {
                     </button>
                     {(wakeWordEnabled || wakeWordSupported === false || Boolean(wakeWordError)) && (
                       <span
-                        className={`triage-wake-word-status ${wakeWordPhase === "command" && wakeWordEnabled || wakeVADRecording ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""} ${wakeWordSupported === false ? "is-unsupported" : ""} ${wakeWordError ? "has-error" : ""}`}
+                        className={`triage-wake-word-status ${["listening", "acknowledging"].includes(wakeWordStatus) || wakeVADRecording ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""} ${wakeWordSupported === false ? "is-unsupported" : ""} ${wakeWordError ? "has-error" : ""}`}
                         role="status"
                         aria-live="polite"
                         title={wakeWordSupported === false
@@ -3497,17 +3594,19 @@ export default function InboxPage() {
                       >
                         <i />{wakeWordSupported === false
                           ? "Mic API unsupported"
-                          : wakeWordAcknowledging
-                            ? "Yes sir — listening for command..."
-                            : wakeVADRecording
-                              ? "Listening..."
-                              : wakeVADBusy || voiceBusy
+                          : wakeWordStatus === "acknowledging"
+                            ? "Yes sir"
+                            : wakeWordStatus === "transcribing"
+                              ? "Transcribing..."
+                              : wakeWordStatus === "thinking" || wakeVADBusy || voiceBusy
                                 ? "Thinking..."
-                                : wakeWordPhase === "command"
-                                  ? "Yes sir — listening for command..."
-                                  : wakeWordListenerPaused
-                                    ? "Paused during playback"
-                                    : "Say 'Hey Mailbox'"}
+                                : wakeWordStatus === "speaking" || browserSpeechBusy || isPlaying
+                                  ? "Speaking..."
+                                  : wakeWordStatus === "listening" || wakeVADRecording || wakeWordPhase === "command"
+                                    ? "Listening..."
+                                    : wakeWordListenerPaused
+                                      ? "Paused during playback"
+                                      : "Listening..."}
                         {wakeWordError && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
                       </span>
                     )}

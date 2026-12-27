@@ -242,9 +242,6 @@ class SarvamClient:
                 "sender": str(email.get("sender") or "Unknown sender")[:160],
                 "subject": str(email.get("subject") or "No subject")[:240],
                 "priority": str(email.get("priority") or "FYI")[:24],
-                "is_read": bool(email.get("is_read", False)),
-                "created_at": str(email.get("created_at") or "")[:40],
-                "summary": str(email.get("summary") or "")[:240],
             }
             for email in inbox_metadata
             if email.get("id")
@@ -348,7 +345,7 @@ class SarvamClient:
                 model="sarvam-105b",
                 messages=messages,
                 temperature=0.1,
-                max_tokens=1024,
+                max_tokens=250,
             )
             parsed = _parse_voice_agent_response(_completion_content(response))
             if parsed is None:
