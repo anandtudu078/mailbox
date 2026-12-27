@@ -1296,6 +1296,70 @@ def test_voice_commands_map_intents_and_update_cursor(
         assert sessions.documents[0]["skipped_ids"]
 
 
+def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    ingest_test_email(
+        client,
+        session_id="agent-session",
+        message_id="agent-owned",
+        subject="Urgent invoice",
+        text="Invoice approval is needed today.",
+    )
+    ingest_test_email(
+        client,
+        session_id="another-session",
+        message_id="other-owned",
+        subject="Private message",
+    )
+    captured: dict[str, Any] = {}
+
+    def route_command(transcript, language, metadata, today_count):
+        captured.update(
+            transcript=transcript,
+            language=language,
+            metadata=metadata,
+            today_count=today_count,
+        )
+        return {
+            "action": "play_filtered",
+            "email_ids": [metadata[0]["id"]],
+            "language": None,
+            "spoken_reply": "I found one urgent invoice.",
+        }
+
+    monkeypatch.setattr(voice.sarvam_client, "route_voice_command", route_command)
+    response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "agent-session",
+            "transcript": "anything about an invoice?",
+            "language": "en-IN",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["action"] == "play_filtered"
+    assert result["transcript"] == "anything about an invoice?"
+    assert result["email_ids"] == [captured["metadata"][0]["id"]]
+    assert captured["language"] == "en-IN"
+    assert len(captured["metadata"]) == 1
+    assert captured["metadata"][0]["subject"] == "Urgent invoice"
+    assert "body" not in captured["metadata"][0]
+    assert isinstance(captured["today_count"], int)
+
+
+def test_json_voice_agent_command_validates_required_fields(api_client) -> None:
+    client, _, _ = api_client
+
+    response = client.post("/voice/command", json={"session_id": "invalid-session"})
+
+    assert response.status_code == 422
+
+
 def test_voice_endpoints_return_explicit_errors_for_empty_audio_and_api_failures(
     api_client,
     monkeypatch: pytest.MonkeyPatch,

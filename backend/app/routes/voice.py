@@ -3,13 +3,16 @@
 import base64
 import binascii
 import hashlib
+import json
 import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field, ValidationError
 
 from .. import db
 from ..models import EmailRecord, PlaybackSession
@@ -27,6 +30,7 @@ from .common import (
     _provider_response_body,
     generate_spoken_briefing,
     get_or_create_session,
+    list_email_documents,
     list_email_records,
     toggle_email_flag,
 )
@@ -51,6 +55,16 @@ _AUDIO_FILE_EXTENSIONS = {
     ".webm",
     ".wma",
 }
+_MAX_COMMAND_JSON_BYTES = 64 * 1024
+_INBOX_TIMEZONE = ZoneInfo("Asia/Kolkata")
+
+
+class VoiceAgentCommandRequest(BaseModel):
+    """Browser-recognized transcript routed through the Sarvam voice agent."""
+
+    session_id: str = Field(min_length=1, max_length=64)
+    transcript: str = Field(min_length=1, max_length=2000)
+    language: str = Field(default="en-IN", min_length=2, max_length=12)
 
 
 def _parse_intent(transcript: str) -> str:
@@ -121,6 +135,60 @@ async def _save_cursor(
     if document is None:
         raise RuntimeError(f"Playback session {session_id!r} could not be updated")
     return PlaybackSession.model_validate(document)
+
+
+def _voice_agent_email_metadata(document: dict[str, Any]) -> dict[str, Any]:
+    """Keep the command router context limited to concise inbox metadata."""
+    return {
+        "id": str(document.get("id") or ""),
+        "sender": str(document.get("sender") or "Unknown sender"),
+        "subject": str(document.get("subject") or "No subject"),
+        "priority": str(document.get("bucket") or "FYI"),
+        "is_read": bool(document.get("is_read", False)),
+        "created_at": str(document.get("created_at") or document.get("received_at") or ""),
+        "summary": str(document.get("spoken_summary") or document.get("summary") or ""),
+    }
+
+
+def _received_today_in_india(metadata: list[dict[str, Any]]) -> int:
+    """Count records received on today's India-local date."""
+    today = datetime.now(_INBOX_TIMEZONE).date()
+    count = 0
+    for email in metadata:
+        value = email.get("created_at")
+        if not isinstance(value, str) or not value:
+            continue
+        try:
+            received_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if received_at.tzinfo is None:
+            received_at = received_at.replace(tzinfo=timezone.utc)
+        if received_at.astimezone(_INBOX_TIMEZONE).date() == today:
+            count += 1
+    return count
+
+
+async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[str, Any]:
+    """Route a browser transcript using only the caller's session inbox."""
+    session_id = payload.session_id.strip()
+    transcript = payload.transcript.strip()
+    if not session_id or not transcript:
+        raise HTTPException(status_code=422, detail="Provide a non-empty session_id and transcript")
+    documents = await list_email_documents(session_id)
+    metadata = [_voice_agent_email_metadata(document) for document in documents]
+    routed = await run_in_threadpool(
+        sarvam_client.route_voice_command,
+        transcript,
+        payload.language.strip(),
+        metadata,
+        _received_today_in_india(metadata),
+    )
+    return {
+        **routed,
+        "transcript": transcript,
+        "session_id": session_id,
+    }
 
 
 @router.get("/dictate/{email_id}")
@@ -286,11 +354,36 @@ async def dictate_reply(
 
 
 @router.post("/voice/command")
-async def voice_command(
-    audio: UploadFile = File(...),
-    session_id: str = Form(..., min_length=1),
-) -> dict[str, Any]:
-    """Transcribe an uploaded audio command and update its playback session."""
+async def voice_command(request: Request) -> dict[str, Any]:
+    """Route a browser transcript or retain the legacy Saaras audio command flow."""
+    content_type_header = request.headers.get("content-type", "")
+    content_type = content_type_header.split(";", 1)[0].strip().lower()
+    if content_type == "application/json":
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > _MAX_COMMAND_JSON_BYTES:
+            raise HTTPException(status_code=413, detail="Command payload exceeds the 64 KB limit")
+        raw_body = await request.body()
+        if len(raw_body) > _MAX_COMMAND_JSON_BYTES:
+            raise HTTPException(status_code=413, detail="Command payload exceeds the 64 KB limit")
+        try:
+            payload = VoiceAgentCommandRequest.model_validate(json.loads(raw_body))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise HTTPException(status_code=422, detail="Provide session_id, transcript, and language") from exc
+        return await _route_voice_agent_command(payload)
+
+    if content_type != "multipart/form-data":
+        raise HTTPException(status_code=415, detail="Send a JSON transcript or multipart audio upload")
+    try:
+        form = await request.form()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Could not read the voice command upload") from exc
+    audio = form.get("audio")
+    session_id = str(form.get("session_id") or "").strip()
+    if not session_id or len(session_id) > 64:
+        raise HTTPException(status_code=422, detail="A valid session_id is required")
+    if audio is None or not callable(getattr(audio, "read", None)):
+        raise HTTPException(status_code=422, detail="An audio file is required")
+
     content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
     extension = (audio.filename or "").rsplit(".", 1)[-1].lower()
     is_audio_file = content_type.startswith("audio/") or (
@@ -298,9 +391,14 @@ async def voice_command(
         and f".{extension}" in _AUDIO_FILE_EXTENSIONS
     )
     if not is_audio_file:
+        await audio.close()
         raise HTTPException(status_code=415, detail="Upload a supported audio file")
-    audio_bytes = await audio.read(_MAX_AUDIO_BYTES + 1)
-    await audio.close()
+    try:
+        audio_bytes = await audio.read(_MAX_AUDIO_BYTES + 1)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Could not read uploaded audio") from exc
+    finally:
+        await audio.close()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Audio content is empty")
     if len(audio_bytes) > _MAX_AUDIO_BYTES:

@@ -41,6 +41,16 @@ interface VoiceResponse {
   current_email_id: string | null;
 }
 
+type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "change_language" | "stop";
+
+interface VoiceAgentResponse {
+  action: VoiceAgentAction;
+  email_ids: string[];
+  language: string | null;
+  spoken_reply: string;
+  transcript: string;
+}
+
 interface TranslationResult {
   email_id: string;
   target_language_code: string;
@@ -185,8 +195,8 @@ function normalizeWakeTranscript(transcript: string): string {
   return transcript.toLocaleLowerCase().replace(/[.,!?;:()[\]{}]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function hasWakeWordInstruction(transcript: string): boolean {
-  return /\b(?:read|play|start|begin|resume|skip|next|previous|repeat|again|summari[sz]e|flag|stop|pause|hindi|english)\b|हिंदी|अंग्रेज़ी|अंग्रेजी/u.test(transcript);
+function isPlaybackLanguage(value: string): value is PlaybackLanguage {
+  return PLAYBACK_LANGUAGES.some((language) => language.code === value);
 }
 
 function isSensitiveEmail(email: EmailRecord): boolean {
@@ -336,6 +346,7 @@ export default function InboxPage() {
   const [queueLoading, setQueueLoading] = useState(true);
   const [wakingServer, setWakingServer] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [browserSpeechBusy, setBrowserSpeechBusy] = useState(false);
   const [recording, setRecording] = useState(false);
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
   const [wakeWordSupported, setWakeWordSupported] = useState<boolean | null>(null);
@@ -380,10 +391,12 @@ export default function InboxPage() {
   const isListeningRef = useRef(false);
   const wakeWordCommandPendingRef = useRef(false);
   const wakeWordRestartTimeoutRef = useRef<number | null>(null);
+  const wakeWordCommandTimeoutRef = useRef<number | null>(null);
   const wakeWordGenerationRef = useRef(0);
   const wakeWordEnabledRef = useRef(false);
   const wakeWordListenerPausedRef = useRef(false);
   const wakeWordInstructionRef = useRef<(transcript: string) => void>(() => undefined);
+  const wakeWordGreetingRef = useRef<(inlineCommand: string) => void>(() => undefined);
   const soundEnabledRef = useRef(false);
   const knownEmailIdsRef = useRef<Set<string> | null>(null);
   const courierQueuedIdsRef = useRef(new Set<string>());
@@ -459,10 +472,11 @@ export default function InboxPage() {
     : "";
   const turnTakingState: "Idle" | "Speaking" | "Listening" | "Thinking" = recording
     ? "Listening"
-    : voiceBusy || speechBusy || draftingReply || Object.values(dictatingIds).some(Boolean) || Object.values(translatingIds).some(Boolean)
+    : voiceBusy || browserSpeechBusy || speechBusy || draftingReply || Object.values(dictatingIds).some(Boolean) || Object.values(translatingIds).some(Boolean)
       ? "Thinking"
       : isPlaying ? "Speaking" : "Idle";
-  const wakeWordListenerPaused = isPlaying || speechBusy || recording || voiceBusy || replyRecordingId !== null;
+  const wakeWordListenerPaused = isPlaying || speechBusy || recording || voiceBusy
+    || browserSpeechBusy || replyRecordingId !== null || wakeWordPhase === "paused";
   wakeWordEnabledRef.current = wakeWordEnabled;
   wakeWordListenerPausedRef.current = wakeWordListenerPaused;
   const voiceAuraState = turnTakingState.toLowerCase();
@@ -470,7 +484,7 @@ export default function InboxPage() {
     ? "complete"
     : recording
       ? "listening"
-      : voiceBusy || speechBusy || draftingReply
+      : voiceBusy || browserSpeechBusy || speechBusy || draftingReply
         ? "thinking"
         : isPlaying || briefingActive
           ? "speaking"
@@ -822,6 +836,10 @@ export default function InboxPage() {
   useEffect(() => {
     if (!wakeWordEnabled) {
       wakeWordCommandPendingRef.current = false;
+      if (wakeWordCommandTimeoutRef.current !== null) {
+        window.clearTimeout(wakeWordCommandTimeoutRef.current);
+        wakeWordCommandTimeoutRef.current = null;
+      }
       setWakeWordPhase("wake");
       return;
     }
@@ -894,27 +912,37 @@ export default function InboxPage() {
       const normalized = normalizeWakeTranscript(transcript);
       if (!normalized) return;
 
-      const wakePhrase = /\b(?:hey mailbox|ok mailbox|mailbox)\b|मेलबॉक्स/u.exec(normalized);
+      const wakePhrase = /\b(?:(?:hey|hello|ok)\s+)?mailbox\b|मेलबॉक्स/u.exec(normalized);
       if (!wakeWordCommandPendingRef.current) {
         if (!wakePhrase) return;
-        wakeWordCommandPendingRef.current = true;
-        setWakeWordPhase("command");
+        const inlineCommand = transcript
+          .replace(/^\s*(?:(?:hey|hello|ok)\s+)?mailbox\b[\s,.:;!?-]*/i, "")
+          .replace(/^\s*मेलबॉक्स[\s,.:;!?-]*/u, "")
+          .trim();
+        wakeWordListenerPausedRef.current = true;
+        setWakeWordPhase("paused");
         playWakeWordChime();
+        recognition.stop();
+        wakeWordGreetingRef.current(inlineCommand);
+        return;
       }
 
       const instruction = wakePhrase
-        ? normalized.slice(wakePhrase.index + wakePhrase[0].length).trim()
-        : normalized;
-      if (hasWakeWordInstruction(instruction)) {
-        wakeWordCommandPendingRef.current = false;
-        setWakeWordPhase("wake");
-        recognition.stop();
-        wakeWordInstructionRef.current(instruction);
-      } else if (isFinal && instruction && !wakePhrase) {
-        wakeWordCommandPendingRef.current = false;
-        setWakeWordPhase("wake");
-        setWakeWordNotice("Try saying read my mails, skip, Hindi, English, or stop.");
+        ? transcript
+          .replace(/^\s*(?:(?:hey|hello|ok)\s+)?mailbox\b[\s,.:;!?-]*/i, "")
+          .replace(/^\s*मेलबॉक्स[\s,.:;!?-]*/u, "")
+          .trim()
+        : transcript.trim();
+      if (!isFinal || !instruction) return;
+      wakeWordCommandPendingRef.current = false;
+      if (wakeWordCommandTimeoutRef.current !== null) {
+        window.clearTimeout(wakeWordCommandTimeoutRef.current);
+        wakeWordCommandTimeoutRef.current = null;
       }
+      wakeWordListenerPausedRef.current = true;
+      setWakeWordPhase("paused");
+      recognition.stop();
+      wakeWordInstructionRef.current(instruction);
     };
 
     recognition.onerror = (event) => {
@@ -1660,14 +1688,18 @@ export default function InboxPage() {
     }
   }
 
-  function startBriefing() {
-    if (readyBriefingEmails.length === 0) return;
+  function startBriefing(emailIds?: string[]) {
+    const requestedIds = emailIds ? new Set(emailIds) : null;
+    const queueEmails = requestedIds
+      ? readyBriefingEmails.filter((email) => requestedIds.has(email.id))
+      : readyBriefingEmails;
+    if (queueEmails.length === 0) return;
     if (briefingAdvanceTimeoutRef.current !== null) {
       window.clearTimeout(briefingAdvanceTimeoutRef.current);
       briefingAdvanceTimeoutRef.current = null;
     }
     briefingAudioPromisesRef.current.clear();
-    const queueIds = readyBriefingEmails.map((email) => email.id);
+    const queueIds = queueEmails.map((email) => email.id);
     briefingQueueIdsRef.current = queueIds;
     briefingClearedIdsRef.current = new Set();
     briefingActiveRef.current = true;
@@ -1675,7 +1707,7 @@ export default function InboxPage() {
     setBriefingClearedIds([]);
     setBriefingActive(true);
     setInboxZero(false);
-    void playEmail(readyBriefingEmails[0], undefined, languageMode, "first");
+    void playEmail(queueEmails[0], undefined, languageMode, "first");
   }
 
   function cyclePlaybackSpeed() {
@@ -1780,58 +1812,155 @@ export default function InboxPage() {
     });
   }
 
+  function speakBrowserText(text: string, requestedLanguage: string = languageMode): Promise<void> {
+    if (typeof window === "undefined" || !window.speechSynthesis || !text.trim()) {
+      return Promise.resolve();
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text.trim());
+    utterance.lang = requestedLanguage === "hinglish" ? "hi-IN" : requestedLanguage;
+    utterance.rate = 0.96;
+    setBrowserSpeechBusy(true);
+    wakeWordListenerPausedRef.current = true;
+
+    return new Promise((resolve) => {
+      let completed = false;
+      const timeout = window.setTimeout(() => {
+        window.speechSynthesis.cancel();
+        finish();
+      }, Math.min(15000, Math.max(4000, text.length * 110)));
+      function finish() {
+        if (completed) return;
+        completed = true;
+        window.clearTimeout(timeout);
+        setBrowserSpeechBusy(false);
+        resolve();
+      }
+      utterance.onend = finish;
+      utterance.onerror = finish;
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finish();
+      }
+    });
+  }
+
+  async function beginWakeCommand(inlineCommand: string) {
+    setWakeWordPhase("paused");
+    await speakBrowserText("Yes sir", "en-IN");
+    if (!wakeWordEnabledRef.current) return;
+    if (inlineCommand) {
+      setWakeWordPhase("wake");
+      wakeWordInstructionRef.current(inlineCommand);
+      return;
+    }
+    wakeWordCommandPendingRef.current = true;
+    setWakeWordPhase("command");
+    if (wakeWordCommandTimeoutRef.current !== null) {
+      window.clearTimeout(wakeWordCommandTimeoutRef.current);
+    }
+    wakeWordCommandTimeoutRef.current = window.setTimeout(() => {
+      wakeWordCommandTimeoutRef.current = null;
+      wakeWordCommandPendingRef.current = false;
+      setWakeWordPhase("wake");
+      setWakeWordNotice("I didn't hear a command. Say 'Hey Mailbox' to try again.");
+    }, 7000);
+  }
+
+  wakeWordGreetingRef.current = (inlineCommand) => {
+    void beginWakeCommand(inlineCommand);
+  };
+
   async function handleWakeWordInstruction(transcript: string) {
+    setVoiceBusy(true);
+    wakeWordListenerPausedRef.current = true;
+    setWakeWordNotice("");
     setVoiceResult({
       transcript,
-      intent: "wake_word",
+      intent: "thinking",
       spoken_reply: "",
       current_email_id: currentEmailId,
     });
-    if (/\b(?:hindi)\b|हिंदी/u.test(transcript)) {
-      handleLanguageChange("hi-IN");
-      return;
-    }
-    if (/\benglish\b|अंग्रेज़ी|अंग्रेजी/u.test(transcript)) {
-      handleLanguageChange("en-IN");
-      return;
-    }
-    if (/\b(?:read|play|start|begin|resume|briefing|mails?|emails?)\b/u.test(transcript)) {
-      handleBriefingAction();
-      return;
-    }
-    if (/\b(?:stop|pause)\b/u.test(transcript)) {
-      audioRef.current?.pause();
-      return;
-    }
-    if (/\b(?:skip|next)\b/u.test(transcript)) {
-      await runVoiceCommandChip("next");
-      return;
-    }
-    if (/\bprevious\b/u.test(transcript)) {
-      await runVoiceCommandChip("previous");
-      return;
-    }
-    if (/\b(?:repeat|again)\b/u.test(transcript)) {
-      await runVoiceCommandChip("repeat");
-      return;
-    }
-    if (/\b(?:summari[sz]e|summary)\b/u.test(transcript)) {
-      await runVoiceCommandChip("summarize");
-      return;
-    }
-    if (/\bflag\b/u.test(transcript)) {
-      await runVoiceCommandChip("flag");
-      return;
-    }
-    setWakeWordNotice("Try saying read my mails, skip, Hindi, English, or stop.");
-  }
+    try {
+      if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
+      const response = await fetch(`${API_BASE}/voice/command`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, transcript, language: languageMode }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      const result = await response.json() as VoiceAgentResponse;
+      setVoiceResult({
+        transcript: result.transcript || transcript,
+        intent: result.action,
+        spoken_reply: result.spoken_reply,
+        current_email_id: currentEmailId,
+      });
 
-  wakeWordInstructionRef.current = (transcript) => {
-    void handleWakeWordInstruction(transcript).catch((commandError: unknown) => {
+      if (result.action === "stop") {
+        window.speechSynthesis?.cancel();
+        audioRef.current?.pause();
+        if (briefingAdvanceTimeoutRef.current !== null) {
+          window.clearTimeout(briefingAdvanceTimeoutRef.current);
+          briefingAdvanceTimeoutRef.current = null;
+        }
+        briefingActiveRef.current = false;
+        briefingQueueIdsRef.current = [];
+        briefingAudioPromisesRef.current.clear();
+        setBriefingActive(false);
+        setBriefingQueueIds([]);
+        setBrowserSpeechBusy(false);
+        return;
+      }
+
+      if (result.action === "change_language") {
+        if (!result.language || !isPlaybackLanguage(result.language)) {
+          throw new Error("The requested playback language is not supported.");
+        }
+        handleLanguageChange(result.language);
+        await speakBrowserText(
+          result.spoken_reply || `Language changed to ${PLAYBACK_LANGUAGES.find((item) => item.code === result.language)?.label ?? result.language}.`,
+          result.language,
+        );
+        return;
+      }
+
+      if (result.action === "speak_reply") {
+        await speakBrowserText(result.spoken_reply || "I couldn't understand that. Could you say it another way?");
+        return;
+      }
+
+      if (result.spoken_reply) await speakBrowserText(result.spoken_reply);
+      if (result.action === "play_all") {
+        startBriefing();
+        if (readyBriefingEmails.length === 0 && !result.spoken_reply) {
+          await speakBrowserText("You don't have any emails ready to hear.");
+        }
+        return;
+      }
+
+      const requestedIds = new Set(result.email_ids);
+      const playableIds = readyBriefingEmails
+        .filter((email) => requestedIds.has(email.id))
+        .map((email) => email.id);
+      if (playableIds.length) {
+        startBriefing(playableIds);
+      } else if (!result.spoken_reply) {
+        await speakBrowserText("I couldn't find any matching emails that are ready to play.");
+      }
+    } catch (commandError) {
       setWakeWordNotice(commandError instanceof Error
         ? commandError.message
         : "Could not complete that voice command.");
-    });
+    } finally {
+      setVoiceBusy(false);
+      setWakeWordPhase("wake");
+    }
+  }
+
+  wakeWordInstructionRef.current = (transcript) => {
+    void handleWakeWordInstruction(transcript);
   };
 
   function toggleWakeWord() {
@@ -3152,7 +3281,17 @@ export default function InboxPage() {
                         aria-live="polite"
                         title={wakeWordSupported === false ? "This browser does not support the microphone recognition API" : wakeWordError || (wakeWordListenerPaused ? "Wake listener pauses during playback and microphone recording" : "Listening for the wake phrase")}
                       >
-                        <i />{wakeWordSupported === false ? "Mic API unsupported" : wakeWordPhase === "command" && wakeWordEnabled ? "Listening..." : "Say 'Hey Mailbox'"}
+                        <i />{wakeWordSupported === false
+                          ? "Mic API unsupported"
+                          : wakeWordPhase === "command" && wakeWordEnabled
+                            ? "Listening..."
+                            : browserSpeechBusy
+                              ? "Speaking..."
+                              : voiceBusy
+                                ? "Thinking..."
+                                : wakeWordListenerPaused
+                                  ? "Paused during playback"
+                                  : "Say 'Hey Mailbox'"}
                         {wakeWordError && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
                       </span>
                     )}

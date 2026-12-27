@@ -128,6 +128,67 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         sarvam.draft_reply_105b("sender", "subject", "summary", "send a reply", "en-IN")
 
 
+def test_voice_agent_routes_natural_language_using_compact_inbox_metadata() -> None:
+    response_content = json.dumps(
+        {
+            "action": "play_filtered",
+            "email_ids": ["urgent-1", "not-in-inbox"],
+            "language": None,
+            "spoken_reply": "I found one urgent email.",
+        }
+    )
+
+    class FakeChat:
+        @staticmethod
+        def completions(**kwargs):
+            assert kwargs["model"] == "sarvam-105b"
+            assert kwargs["max_tokens"] >= 512
+            prompt = json.loads(kwargs["messages"][1]["content"])
+            assert prompt["transcript"] == "only urgent ones"
+            assert prompt["inbox_count"] == 1
+            assert prompt["inbox_count_received_today_india"] == 1
+            assert prompt["emails"][0]["id"] == "urgent-1"
+            assert "body" not in prompt["emails"][0]
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=f"```json\n{response_content}\n```"))]
+            )
+
+    sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
+    result = sarvam.route_voice_command(
+        "only urgent ones",
+        "en-IN",
+        [{"id": "urgent-1", "priority": "URGENT", "summary": "Bill due today."}],
+        today_count=1,
+    )
+
+    assert result == {
+        "action": "play_filtered",
+        "email_ids": ["urgent-1"],
+        "language": None,
+        "spoken_reply": "I found one urgent email.",
+    }
+
+
+def test_voice_agent_invalid_json_and_missing_key_return_safe_reply() -> None:
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not JSON"))])
+
+    expected_action = "speak_reply"
+    invalid_result = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(chat=FakeChat()),
+    ).route_voice_command("catch me up", "en-IN", [], today_count=0)
+    missing_key_result = SarvamClient(api_key="").route_voice_command(
+        "catch me up", "en-IN", [], today_count=0
+    )
+
+    assert invalid_result["action"] == expected_action
+    assert missing_key_result["action"] == expected_action
+    assert invalid_result["spoken_reply"]
+
+
 def test_sarvam_speech_methods_decode_audio_and_transcribe_upload() -> None:
     audio_bytes = b"RIFF-test-wave-data"
     audio_file = BytesIO(b"webm sample")
