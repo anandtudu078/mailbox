@@ -1562,3 +1562,84 @@ def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.Mon
         [("session_id", 1), ("email_id", 1)],
         {"unique": True, "name": "session_id_email_id_reply_draft_unique"},
     )]
+
+
+def test_async_voice_router_and_bulbul_stream_use_shared_http_client() -> None:
+    requests: list[httpx.Request] = []
+    command_result = {
+        "action": "speak_reply",
+        "email_ids": [],
+        "draft_body": None,
+        "language": None,
+        "spoken_reply": "There are two emails.",
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/v1/chat/completions":
+            payload = json.loads(request.content)
+            assert payload["model"] == "sarvam-105b"
+            assert payload["max_tokens"] == 250
+            assert json.loads(payload["messages"][1]["content"])["transcript"] == "how many emails"
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": json.dumps(command_result)}}]},
+            )
+        assert request.url.path == "/text-to-speech/stream"
+        assert request.headers["api-subscription-key"] == "test-key"
+        payload = json.loads(request.content)
+        assert payload["model"] == "bulbul:v4-flash"
+        assert payload["output_audio_codec"] == "mp3"
+        assert payload["text"] == "Short spoken summary."
+        return httpx.Response(200, headers={"content-type": "audio/mpeg"}, content=b"mp3-chunk")
+
+    async def exercise_shared_pool() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as shared_client:
+            sarvam = SarvamClient(api_key="test-key")
+            routed = await sarvam.route_voice_command_async(
+                "how many emails",
+                "en-IN",
+                [],
+                2,
+                shared_client,
+            )
+            stream = await sarvam.open_bulbul_stream(
+                "Short spoken summary.", "en-IN", shared_client
+            )
+            audio = b"".join([chunk async for chunk in stream.aiter_bytes()])
+            await stream.aclose()
+
+        assert routed["action"] == "speak_reply"
+        assert routed["spoken_reply"] == "There are two emails."
+        assert audio == b"mp3-chunk"
+        assert len(requests) == 2
+
+    asyncio.run(exercise_shared_pool())
+
+
+def test_async_saaras_and_dictate_use_pooled_multipart_requests() -> None:
+    paths: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        assert request.headers["api-subscription-key"] == "test-key"
+        body = await request.aread()
+        assert b"voice note" in body
+        if request.url.path == "/speech-to-text":
+            return httpx.Response(200, json={"transcript": "next"})
+        assert request.url.path == "/v2/dictate"
+        return httpx.Response(200, json={"text": "Please send the file."})
+
+    async def exercise_shared_pool() -> tuple[str, str]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as shared_client:
+            sarvam = SarvamClient(api_key="test-key")
+            transcript = await sarvam.transcribe_command_saaras_async(
+                b"voice note", "command.webm", shared_client, "audio/webm"
+            )
+            dictated = await sarvam.dictate_reply_async(
+                b"voice note", "reply.webm", "en-IN", "codemix", shared_client, "audio/webm"
+            )
+            return transcript, dictated
+
+    assert asyncio.run(exercise_shared_pool()) == ("next", "Please send the file.")
+    assert paths == ["/speech-to-text", "/v2/dictate"]

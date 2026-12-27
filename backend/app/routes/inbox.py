@@ -805,7 +805,10 @@ async def clear_inbox(session_id: str = Query(..., min_length=1)) -> dict[str, i
 
 
 @router.post("/inbox/draft-reply")
-async def draft_email_reply(payload: DraftReplyRequest) -> dict[str, str]:
+async def draft_email_reply(
+    payload: DraftReplyRequest,
+    request: Request,
+) -> dict[str, str]:
     """Generate a grounded reply for an email in the caller's session."""
     email_id = payload.email_id.strip()
     session_id = payload.session_id.strip()
@@ -829,14 +832,25 @@ async def draft_email_reply(payload: DraftReplyRequest) -> dict[str, str]:
         raise HTTPException(status_code=500, detail="Stored email record is invalid") from exc
 
     try:
-        body = await run_in_threadpool(
-            sarvam_client.draft_reply_105b,
-            email.sender,
-            email.subject,
-            email.summary,
-            spoken_intent,
-            payload.language,
-        )
+        shared_http_client = getattr(request.app.state, "sarvam_http_client", None)
+        if shared_http_client is None:
+            body = await run_in_threadpool(
+                sarvam_client.draft_reply_105b,
+                email.sender,
+                email.subject,
+                email.summary,
+                spoken_intent,
+                payload.language,
+            )
+        else:
+            body = await sarvam_client.draft_reply_105b_async(
+                email.sender,
+                email.subject,
+                email.summary,
+                spoken_intent,
+                payload.language,
+                shared_http_client,
+            )
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:

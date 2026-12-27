@@ -551,6 +551,81 @@ def test_voice_command_router_returns_full_and_next_email_actions(
     assert next_response.json()["spoken_reply"] == ""
 
 
+def test_exact_playback_voice_commands_skip_sarvam_105b(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="instant-voice-session",
+        message_id="instant-voice-message",
+        text="The complete message body for replay.",
+    )
+
+    def unexpected_llm_call(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("exact playback command should not call Sarvam 105B")
+
+    monkeypatch.setattr(voice.sarvam_client, "route_voice_command", unexpected_llm_call)
+    shared = {"session_id": "instant-voice-session", "active_email_id": stored["id"]}
+
+    stop = client.post("/voice/command", json={**shared, "transcript": "hold on"})
+    next_email = client.post("/voice/command", json={**shared, "transcript": "next mail"})
+    read_full = client.post(
+        "/voice/command",
+        json={**shared, "transcript": "okay", "briefing_followup": True},
+    )
+    repeat = client.post("/voice/command", json={**shared, "transcript": "say that again"})
+
+    assert [response.json()["action"] for response in (stop, next_email, read_full, repeat)] == [
+        "stop",
+        "next_email",
+        "read_full",
+        "repeat",
+    ]
+    assert read_full.json()["spoken_reply"] == stored["body_clean"]
+    assert repeat.json()["email_ids"] == [stored["id"]]
+
+
+def test_streamed_bulbul_route_returns_mp3_chunks_and_caches_audio(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, emails, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="streaming-audio-session",
+        message_id="streaming-audio-message",
+        subject="Streaming summary",
+    )
+    requested: list[tuple[str, str]] = []
+
+    class FakeAudioStream:
+        async def aiter_bytes(self):
+            yield b"mp3-first-"
+            yield b"mp3-second"
+
+        async def aclose(self) -> None:
+            return None
+
+    async def open_stream(text: str, language: str, _http_client: Any) -> FakeAudioStream:
+        requested.append((text, language))
+        return FakeAudioStream()
+
+    monkeypatch.setattr(voice.sarvam_client, "open_bulbul_stream", open_stream)
+    response = client.get(
+        f"/dictate/{stored['id']}",
+        params={"session_id": "streaming-audio-session", "lang": "en-IN", "stream": "true"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.content == b"mp3-first-mp3-second"
+    assert requested == [("Summary for Streaming summary.", "en-IN")]
+    saved = next(document for document in emails.documents if document["id"] == stored["id"])
+    assert any(value == base64.b64encode(response.content).decode("ascii") for value in saved["audio_cache"].values())
+
+
 def test_ingestion_passes_full_body_and_extracted_attachment_text_to_105b(
     api_client,
     monkeypatch: pytest.MonkeyPatch,

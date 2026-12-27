@@ -65,7 +65,7 @@ interface VoiceResponse {
   current_email_id: string | null;
 }
 
-type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "read_full" | "next_email" | "draft_reply" | "confirm_send" | "discard_draft" | "change_language" | "stop";
+type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "read_full" | "next_email" | "repeat" | "draft_reply" | "confirm_send" | "discard_draft" | "change_language" | "stop";
 
 interface PendingVoiceDraft {
   email_id: string;
@@ -188,6 +188,23 @@ function getBriefingAudioKey(emailId: string, language: PlaybackLanguage, positi
 function normalizeWakeTranscript(transcript: string): string {
   return transcript.toLocaleLowerCase().normalize("NFKC")
     .replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+function getInstantVoiceAction(
+  transcript: string,
+  hasBriefingFollowUp: boolean,
+  hasPendingDraft: boolean,
+  hasActiveEmail: boolean,
+): VoiceAgentAction | null {
+  const command = normalizeWakeTranscript(transcript);
+  if (["stop", "pause", "hold on"].includes(command)) return "stop";
+  if (["next", "skip", "next mail", "next email"].includes(command)) return "next_email";
+  if (hasPendingDraft || !hasActiveEmail) return null;
+  if (["repeat", "say that again"].includes(command)) return "repeat";
+  if (hasBriefingFollowUp && ["read it", "yes", "okay", "full mail", "read full"].includes(command)) {
+    return "read_full";
+  }
+  return null;
 }
 
 function containsWakePhrase(transcript: string): boolean {
@@ -791,7 +808,7 @@ export default function InboxPage() {
       }
       audioRef.current = null;
       audioEmailIdRef.current = null;
-      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      if (audioUrlRef.current?.startsWith("blob:")) URL.revokeObjectURL(audioUrlRef.current);
       audioUrlRef.current = null;
       setCurrentEmailId(null);
       setIsPlaying(false);
@@ -1471,7 +1488,7 @@ export default function InboxPage() {
         replyRecorderRef.current.onstop = null;
         replyRecorderRef.current.stop();
       }
-      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      if (audioUrlRef.current?.startsWith("blob:")) URL.revokeObjectURL(audioUrlRef.current);
       if (analyserFrameRef.current !== null) window.cancelAnimationFrame(analyserFrameRef.current);
       audioSourceRef.current?.disconnect();
       audioSourceRef.current = null;
@@ -1802,26 +1819,29 @@ export default function InboxPage() {
     position?: BriefingPosition,
   ): Promise<Blob> {
     if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
-    const query = new URLSearchParams({ lang: language, session_id: sessionId });
-    if (position) query.set("position", position);
-    const response = await fetch(
-      `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
-    );
+    const response = await fetch(getBriefingAudioUrl(email, language, position));
     if (!response.ok) throw new Error(await responseError(response));
     return response.blob();
   }
 
-  async function fetchFullEmailAudio(
+  function getBriefingAudioUrl(
     email: EmailRecord,
     language: PlaybackLanguage,
-  ): Promise<Blob> {
-    if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
-    const query = new URLSearchParams({ lang: language, session_id: sessionId, full: "true" });
-    const response = await fetch(
-      `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
-    );
-    if (!response.ok) throw new Error(await responseError(response));
-    return response.blob();
+    position?: BriefingPosition,
+  ): string {
+    const query = new URLSearchParams({ lang: language, session_id: sessionId ?? "", stream: "true" });
+    if (position) query.set("position", position);
+    return `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`;
+  }
+
+  function getFullEmailAudioUrl(email: EmailRecord, language: PlaybackLanguage): string {
+    const query = new URLSearchParams({
+      lang: language,
+      session_id: sessionId ?? "",
+      full: "true",
+      stream: "true",
+    });
+    return `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`;
   }
 
   function prefetchBriefingAudio(
@@ -1936,7 +1956,8 @@ export default function InboxPage() {
     setSpeechBusy(true);
     setPlaybackProgress(0);
     audioRef.current?.pause();
-    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    if (audioUrlRef.current?.startsWith("blob:")) URL.revokeObjectURL(audioUrlRef.current);
+    audioUrlRef.current = null;
     if (queuePosition !== undefined) prefetchNextBriefingAudio(email.id, requestedLanguage);
     try {
       let translation = localizedOverride
@@ -1953,15 +1974,25 @@ export default function InboxPage() {
         }
       }
       if (requestId !== audioRequestIdRef.current) return;
-      const audioBlob = playbackKind === "full"
-        ? await fetchFullEmailAudio(email, requestedLanguage)
-        : queuePosition
-          ? await getBriefingAudio(email, requestedLanguage, queuePosition)
-          : await fetchBriefingAudio(email, requestedLanguage);
-      if (requestId !== audioRequestIdRef.current) return;
-      const audioUrl = URL.createObjectURL(audioBlob);
+      let audioUrl: string;
+      if (playbackKind === "full") {
+        audioUrl = getFullEmailAudioUrl(email, requestedLanguage);
+      } else if (queuePosition && briefingAudioPromisesRef.current.has(
+        getBriefingAudioKey(email.id, requestedLanguage, queuePosition),
+      )) {
+        const audioBlob = await getBriefingAudio(email, requestedLanguage, queuePosition);
+        audioUrl = URL.createObjectURL(audioBlob);
+      } else {
+        audioUrl = getBriefingAudioUrl(email, requestedLanguage, queuePosition);
+      }
+      if (requestId !== audioRequestIdRef.current) {
+        if (audioUrl.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
+        return;
+      }
       audioUrlRef.current = audioUrl;
-      const player = new Audio(audioUrl);
+      const player = new Audio();
+      player.crossOrigin = "anonymous";
+      player.src = audioUrl;
       player.playbackRate = playbackSpeed;
       audioRef.current = player;
       audioEmailIdRef.current = email.id;
@@ -1985,7 +2016,7 @@ export default function InboxPage() {
         setIsPlaying(false);
         setPlaybackProgress(0);
         playInterfaceChime("stop");
-        URL.revokeObjectURL(audioUrl);
+        if (audioUrl.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
         if (audioUrlRef.current === audioUrl) audioUrlRef.current = null;
         if (audioRef.current === player) {
           audioRef.current = null;
@@ -1998,6 +2029,16 @@ export default function InboxPage() {
           ? "Should I move to the next mail?"
           : "Sir, do you want me to read the full mail?";
         void askBriefingFollowUp(email.id, prompt);
+      };
+      player.onerror = () => {
+        if (audioRef.current !== player) return;
+        setSpeechBusy(false);
+        setIsPlaying(false);
+        setError("Could not load this email's audio. Please try again.");
+        if (audioUrl.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
+        if (audioUrlRef.current === audioUrl) audioUrlRef.current = null;
+        audioRef.current = null;
+        audioEmailIdRef.current = null;
       };
       await player.play();
     } catch (playError) {
@@ -2339,19 +2380,40 @@ export default function InboxPage() {
     });
     try {
       if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
-      const response = await fetch(`${API_BASE}/voice/command`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: sessionId,
+      const briefingFollowUpEmailId = briefingAwaitingEmailIdRef.current;
+      const activeEmailId = briefingFollowUpEmailId ?? activeEmail?.id ?? focusEmail?.id ?? null;
+      const instantAction = getInstantVoiceAction(
+        transcript,
+        Boolean(briefingFollowUpEmailId),
+        Boolean(pendingDraft),
+        Boolean(activeEmailId),
+      );
+      let result: VoiceAgentResponse;
+      if (instantAction) {
+        result = {
+          action: instantAction,
+          email_ids: ["read_full", "repeat"].includes(instantAction) && activeEmailId ? [activeEmailId] : [],
+          draft_body: null,
+          language: null,
+          spoken_reply: "",
           transcript,
-          language: languageMode,
-          active_email_id: activeEmail?.id ?? focusEmail?.id ?? null,
-          pending_draft: pendingDraft,
-        }),
-      });
-      if (!response.ok) throw new Error(await responseError(response));
-      const result = await response.json() as VoiceAgentResponse;
+        };
+      } else {
+        const response = await fetch(`${API_BASE}/voice/command`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: sessionId,
+            transcript,
+            language: languageMode,
+            active_email_id: activeEmailId,
+            pending_draft: pendingDraft,
+            briefing_followup: Boolean(briefingFollowUpEmailId),
+          }),
+        });
+        if (!response.ok) throw new Error(await responseError(response));
+        result = await response.json() as VoiceAgentResponse;
+      }
       setVoiceResult({
         transcript: result.transcript || transcript,
         intent: result.action,
@@ -2407,6 +2469,23 @@ export default function InboxPage() {
           : undefined;
         setCurrentEmailId(fullEmail.id);
         void playEmail(fullEmail, undefined, languageMode, queuePosition, "full");
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
+
+      if (result.action === "repeat") {
+        const repeatedEmailId = result.email_ids[0] ?? briefingAwaitingEmailIdRef.current ?? currentEmailId;
+        const repeatedEmail = emails.find((email) => email.id === repeatedEmailId);
+        if (!repeatedEmail) {
+          await speakBrowserText("I couldn't find the active email to repeat.");
+          return;
+        }
+        const queueIndex = briefingQueueIdsRef.current.indexOf(repeatedEmail.id);
+        const queuePosition = briefingActiveRef.current && queueIndex >= 0
+          ? getBriefingPosition(queueIndex, briefingQueueIdsRef.current.length)
+          : undefined;
+        setCurrentEmailId(repeatedEmail.id);
+        void playEmail(repeatedEmail, undefined, languageMode, queuePosition);
         console.log("[wake-vad] action executed", result.action);
         return;
       }
