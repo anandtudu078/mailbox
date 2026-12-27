@@ -1111,6 +1111,37 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     assert emails.documents[0]["spoken_summaries"]["v7_ultrashort_spoken:hi-IN"] == "A short localized summary."
 
 
+def test_queue_position_cue_is_opt_in_for_briefing_audio(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(client, message_id="position-cue-test")
+    speech_inputs: list[tuple[str, str]] = []
+
+    async def get_summary(*_args) -> dict[str, str]:
+        return {"spoken_summary": "Google sent an update today."}
+
+    def synthesize(text: str, language: str) -> bytes:
+        speech_inputs.append((text, language))
+        return b"audio"
+
+    monkeypatch.setattr(voice, "generate_spoken_briefing", get_summary)
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", synthesize)
+
+    positioned = client.get(
+        f"/dictate/{stored['id']}",
+        params={"lang": "hi-IN", "position": "first"},
+    )
+    single_email = client.get(f"/dictate/{stored['id']}", params={"lang": "hi-IN"})
+
+    assert positioned.status_code == single_email.status_code == 200
+    assert speech_inputs == [
+        ("सबसे पहले, Google sent an update today.", "hi-IN"),
+        ("Google sent an update today.", "hi-IN"),
+    ]
+
+
 def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
     api_client,
     monkeypatch: pytest.MonkeyPatch,

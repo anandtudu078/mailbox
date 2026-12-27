@@ -18,6 +18,7 @@ from ..services.sarvam_client import (
     SarvamClient,
     SarvamConfigurationError,
     SPOKEN_SUMMARY_VERSION,
+    add_briefing_transition,
     normalize_spoken_text,
     normalize_summary_language,
     prepare_spoken_summary,
@@ -128,6 +129,7 @@ async def dictate_email(
     request: Request,
     lang: str = Query(default="en", min_length=2),
     session_id: str = Query(default="default", min_length=1),
+    position: Literal["first", "middle", "last"] | None = Query(default=None),
 ) -> Response:
     """Synthesize only a versioned Sarvam 105B spoken summary."""
     document = await db.get_emails_collection().find_one(
@@ -168,6 +170,8 @@ async def dictate_email(
     spoken_summary = normalize_spoken_text(
         prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
     )
+    if position is not None:
+        spoken_summary = add_briefing_transition(spoken_summary, position, normalized_language)
     if not spoken_summary or len(spoken_summary) > 250:
         logger.error("Refusing invalid Bulbul input from spoken_summary (chars=%d)", len(spoken_summary))
         raise HTTPException(status_code=500, detail="Could not prepare a safe spoken summary")

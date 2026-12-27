@@ -8,6 +8,7 @@ const QUEUE_FILTERS = ["ALL", ...BUCKETS] as const;
 type QueueFilter = (typeof QUEUE_FILTERS)[number];
 const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop"] as const;
 type VoiceCommand = (typeof VOICE_COMMANDS)[number];
+type BriefingPosition = "first" | "middle" | "last";
 type QuickAction = { kind: "otp" | "amount" | "deadline"; label: string; value?: string };
 type ForwardingGuide = "gmail" | "outlook";
 
@@ -132,6 +133,16 @@ function formatDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainingSeconds = seconds % 60;
   return remainingSeconds ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`;
+}
+
+function getBriefingPosition(index: number, total: number): BriefingPosition {
+  if (index === 0) return "first";
+  if (index === total - 1) return "last";
+  return "middle";
+}
+
+function getBriefingAudioKey(emailId: string, language: PlaybackLanguage, position: BriefingPosition): string {
+  return `${emailId}:${language}:${position}`;
 }
 
 function isSensitiveEmail(email: EmailRecord): boolean {
@@ -325,8 +336,12 @@ export default function InboxPage() {
   const briefingQueueIdsRef = useRef<string[]>([]);
   const briefingClearedIdsRef = useRef<Set<string>>(new Set());
   const briefingActiveRef = useRef(false);
+  const briefingAudioPromisesRef = useRef(new Map<string, Promise<Blob>>());
+  const briefingAdvanceTimeoutRef = useRef<number | null>(null);
   const emailsRef = useRef<EmailRecord[]>([]);
-  const playEmailRef = useRef<(email: EmailRecord) => Promise<void>>(() => Promise.resolve());
+  const playEmailRef = useRef<(email: EmailRecord, position?: BriefingPosition) => Promise<void>>(
+    () => Promise.resolve(),
+  );
   const slowWakeupRequestsRef = useRef(0);
   const queueRequestVersionRef = useRef(0);
   const themeRef = useRef(theme);
@@ -584,6 +599,11 @@ export default function InboxPage() {
 
       queueRequestVersionRef.current += 1;
       audioRequestIdRef.current += 1;
+      if (briefingAdvanceTimeoutRef.current !== null) {
+        window.clearTimeout(briefingAdvanceTimeoutRef.current);
+        briefingAdvanceTimeoutRef.current = null;
+      }
+      briefingAudioPromisesRef.current.clear();
       briefingActiveRef.current = false;
       briefingQueueIdsRef.current = [];
       briefingClearedIdsRef.current = new Set();
@@ -1163,9 +1183,75 @@ export default function InboxPage() {
     return (await response.json()) as TranslationResult;
   }
 
+  async function fetchBriefingAudio(
+    email: EmailRecord,
+    language: PlaybackLanguage,
+    position?: BriefingPosition,
+  ): Promise<Blob> {
+    if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
+    const query = new URLSearchParams({ lang: language, session_id: sessionId });
+    if (position) query.set("position", position);
+    const response = await fetch(
+      `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
+    );
+    if (!response.ok) throw new Error(await responseError(response));
+    return response.blob();
+  }
+
+  function prefetchBriefingAudio(
+    email: EmailRecord,
+    language: PlaybackLanguage,
+    position: BriefingPosition,
+  ): Promise<Blob> {
+    const key = getBriefingAudioKey(email.id, language, position);
+    const existing = briefingAudioPromisesRef.current.get(key);
+    if (existing) return existing;
+
+    const request = fetchBriefingAudio(email, language, position).catch((prefetchError: unknown) => {
+      if (briefingAudioPromisesRef.current.get(key) === request) {
+        briefingAudioPromisesRef.current.delete(key);
+      }
+      throw prefetchError;
+    });
+    briefingAudioPromisesRef.current.set(key, request);
+    return request;
+  }
+
+  async function getBriefingAudio(
+    email: EmailRecord,
+    language: PlaybackLanguage,
+    position: BriefingPosition,
+  ): Promise<Blob> {
+    const key = getBriefingAudioKey(email.id, language, position);
+    const prefetched = briefingAudioPromisesRef.current.get(key);
+    if (!prefetched) return fetchBriefingAudio(email, language, position);
+    try {
+      return await prefetched;
+    } finally {
+      if (briefingAudioPromisesRef.current.get(key) === prefetched) {
+        briefingAudioPromisesRef.current.delete(key);
+      }
+    }
+  }
+
+  function prefetchNextBriefingAudio(emailId: string, language: PlaybackLanguage) {
+    const queueIds = briefingQueueIdsRef.current;
+    const currentIndex = queueIds.indexOf(emailId);
+    const nextIndex = currentIndex + 1;
+    if (currentIndex < 0 || nextIndex >= queueIds.length) return;
+    const nextEmail = emailsRef.current.find((email) => email.id === queueIds[nextIndex]);
+    if (!nextEmail) return;
+    const position = getBriefingPosition(nextIndex, queueIds.length);
+    void prefetchBriefingAudio(nextEmail, language, position).catch(() => undefined);
+  }
+
   async function localizeEmail(email: EmailRecord, language: PlaybackLanguage) {
     if (!sessionId) return;
     const shouldResumePlayback = email.id === currentEmailId && (isPlaying || speechBusy);
+    const queueIndex = briefingQueueIdsRef.current.indexOf(email.id);
+    const queuePosition = briefingActiveRef.current && queueIndex >= 0
+      ? getBriefingPosition(queueIndex, briefingQueueIdsRef.current.length)
+      : undefined;
     if (email.id === currentEmailId) {
       audioRequestIdRef.current += 1;
       audioRef.current?.pause();
@@ -1181,12 +1267,12 @@ export default function InboxPage() {
           delete next[email.id];
           return next;
         });
-        if (shouldResumePlayback) void playEmail(email, undefined, language);
+        if (shouldResumePlayback) void playEmail(email, undefined, language, queuePosition);
         return;
       }
       const localized = await requestLocalizedBriefing(email, language);
       setTranslations((current) => ({ ...current, [email.id]: localized }));
-      if (shouldResumePlayback) void playEmail(email, localized, language);
+      if (shouldResumePlayback) void playEmail(email, localized, language, queuePosition);
     } catch (localizationError) {
       setError(localizationError instanceof Error
         ? localizationError.message
@@ -1200,8 +1286,20 @@ export default function InboxPage() {
     email: EmailRecord,
     localizedOverride?: TranslationResult,
     languageOverride?: PlaybackLanguage,
+    queuePosition?: BriefingPosition,
   ) {
     if (!sessionId || (email.status && email.status !== "ready")) return;
+    if (briefingAdvanceTimeoutRef.current !== null) {
+      window.clearTimeout(briefingAdvanceTimeoutRef.current);
+      briefingAdvanceTimeoutRef.current = null;
+    }
+    if (queuePosition === undefined && briefingActiveRef.current) {
+      briefingActiveRef.current = false;
+      setBriefingActive(false);
+      setBriefingQueueIds([]);
+      briefingQueueIdsRef.current = [];
+      briefingAudioPromisesRef.current.clear();
+    }
     await prepareAudioContextForPlayback();
     const requestId = ++audioRequestIdRef.current;
     const requestedLanguage = languageOverride ?? languageMode;
@@ -1212,6 +1310,7 @@ export default function InboxPage() {
     setPlaybackProgress(0);
     audioRef.current?.pause();
     if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+    if (queuePosition !== undefined) prefetchNextBriefingAudio(email.id, requestedLanguage);
     try {
       let translation = localizedOverride
         ?? (translations[email.id]?.target_language_code === requestedLanguage
@@ -1227,15 +1326,9 @@ export default function InboxPage() {
         }
       }
       if (requestId !== audioRequestIdRef.current) return;
-      const query = new URLSearchParams({
-        lang: requestedLanguage,
-        session_id: sessionId,
-      });
-      const response = await fetch(
-        `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`,
-      );
-      if (!response.ok) throw new Error(await responseError(response));
-      const audioBlob = await response.blob();
+      const audioBlob = queuePosition
+        ? await getBriefingAudio(email, requestedLanguage, queuePosition)
+        : await fetchBriefingAudio(email, requestedLanguage);
       if (requestId !== audioRequestIdRef.current) return;
       const audioUrl = URL.createObjectURL(audioBlob);
       audioUrlRef.current = audioUrl;
@@ -1269,7 +1362,7 @@ export default function InboxPage() {
           audioRef.current = null;
           audioEmailIdRef.current = null;
         }
-        if (!wasCurrentPlayer || !briefingActiveRef.current) return;
+        if (!wasCurrentPlayer || !briefingActiveRef.current || queuePosition === undefined) return;
 
         const briefingIds = briefingQueueIdsRef.current;
         if (!briefingIds.includes(email.id)) return;
@@ -1284,9 +1377,16 @@ export default function InboxPage() {
           return;
         }
 
-        const nextId = briefingIds.find((id) => !completedIds.has(id));
+        const nextIndex = briefingIds.findIndex((id) => !completedIds.has(id));
+        const nextId = briefingIds[nextIndex];
         const nextEmail = emailsRef.current.find((candidate) => candidate.id === nextId);
-        if (nextEmail) void playEmailRef.current(nextEmail);
+        if (nextEmail && nextIndex >= 0) {
+          const nextPosition = getBriefingPosition(nextIndex, briefingIds.length);
+          briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
+            briefingAdvanceTimeoutRef.current = null;
+            if (briefingActiveRef.current) void playEmailRef.current(nextEmail, nextPosition);
+          }, 200);
+        }
       };
       await player.play();
     } catch (playError) {
@@ -1299,6 +1399,11 @@ export default function InboxPage() {
 
   function startBriefing() {
     if (readyBriefingEmails.length === 0) return;
+    if (briefingAdvanceTimeoutRef.current !== null) {
+      window.clearTimeout(briefingAdvanceTimeoutRef.current);
+      briefingAdvanceTimeoutRef.current = null;
+    }
+    briefingAudioPromisesRef.current.clear();
     const queueIds = readyBriefingEmails.map((email) => email.id);
     briefingQueueIdsRef.current = queueIds;
     briefingClearedIdsRef.current = new Set();
@@ -1307,7 +1412,7 @@ export default function InboxPage() {
     setBriefingClearedIds([]);
     setBriefingActive(true);
     setInboxZero(false);
-    void playEmail(readyBriefingEmails[0]);
+    void playEmail(readyBriefingEmails[0], undefined, languageMode, "first");
   }
 
   function cyclePlaybackSpeed() {
@@ -1324,7 +1429,7 @@ export default function InboxPage() {
     else startBriefing();
   }
 
-  playEmailRef.current = playEmail;
+  playEmailRef.current = (email, position) => playEmail(email, undefined, undefined, position);
 
   function togglePlayback() {
     if (!activeEmail || (activeEmail.status && activeEmail.status !== "ready")) return;

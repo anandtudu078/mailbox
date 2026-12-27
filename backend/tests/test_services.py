@@ -19,6 +19,7 @@ from backend.app.services.sarvam_client import (
     SarvamAPIError,
     SarvamClient,
     SarvamConfigurationError,
+    add_briefing_transition,
 )
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
@@ -64,6 +65,25 @@ def test_assign_bucket_uses_confidence_gate_and_thresholds(
 
 def test_bucket_priority_rank() -> None:
     assert [bucket_priority_rank(bucket) for bucket in TriageBucket] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    ("position", "language", "expected"),
+    [
+        ("first", "en-IN", "First up, Google sent an update today."),
+        ("middle", "en-IN", "Next, Google sent an update today."),
+        ("last", "en-IN", "And lastly, Google sent an update today."),
+        ("first", "hi-IN", "सबसे पहले, Google sent an update today."),
+        ("middle", "hi-IN", "अगला मेल, Google sent an update today."),
+        ("last", "hi-IN", "और आख़िरी में, Google sent an update today."),
+    ],
+)
+def test_briefing_transition_is_localized_and_normalized(
+    position: str,
+    language: str,
+    expected: str,
+) -> None:
+    assert add_briefing_transition('  "Google -- sent an update... today."  ', position, language) == expected
 
 
 def test_settings_load_resend_key_and_inbound_domain(monkeypatch: pytest.MonkeyPatch) -> None:

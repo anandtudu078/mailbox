@@ -105,6 +105,20 @@ _SUMMARY_LANGUAGE_CODES = {
     "pa-in": "pa-IN",
     "od-in": "od-IN",
 }
+_BRIEFING_TRANSITIONS = {
+    "en-IN": ("First up,", "Next,", "And lastly,"),
+    "hi-IN": ("सबसे पहले,", "अगला मेल,", "और आख़िरी में,"),
+    "hinglish": ("Sabse pehle,", "Agla mail,", "Aur aakhri mein,"),
+    "bn-IN": ("প্রথমে,", "এরপর,", "সবশেষে,"),
+    "ta-IN": ("முதலில்,", "அடுத்து,", "கடைசியாக,"),
+    "te-IN": ("ముందుగా,", "తర్వాత,", "చివరిగా,"),
+    "mr-IN": ("सर्वात आधी,", "पुढचा मेल,", "आणि शेवटी,"),
+    "gu-IN": ("સૌથી પહેલાં,", "આગળનો ઈમેલ,", "છેલ્લે,"),
+    "kn-IN": ("ಮೊದಲಿಗೆ,", "ಮುಂದೆ,", "ಕೊನೆಯದಾಗಿ,"),
+    "ml-IN": ("ആദ്യം,", "അടുത്തത്,", "അവസാനമായി,"),
+    "pa-IN": ("ਸਭ ਤੋਂ ਪਹਿਲਾਂ,", "ਅਗਲੀ ਈਮੇਲ,", "ਅਖੀਰ ਵਿੱਚ,"),
+    "od-IN": ("ପ୍ରଥମେ,", "ପରେ,", "ଶେଷରେ,"),
+}
 _BULBUL_PROFILES = {
     language: ("bulbul:v4-flash", language, "shubh_enhi_ads")
     for language in (
@@ -742,6 +756,19 @@ def normalize_summary_language(language: str) -> str:
         return language_key
     language_prefix = language_key.split("-", 1)[0]
     return f"{language_prefix}-IN"
+
+
+def add_briefing_transition(text: str, position: str, language: str) -> str:
+    """Add a short, localized position cue to a full-queue spoken summary."""
+    normalized_text = normalize_spoken_text(text)
+    normalized_language = normalize_summary_language(language)
+    transitions = _BRIEFING_TRANSITIONS.get(normalized_language)
+    if transitions is None:
+        return normalized_text
+    transition_index = {"first": 0, "middle": 1, "last": 2}.get(position)
+    if transition_index is None:
+        return normalized_text
+    return normalize_spoken_text(f"{transitions[transition_index]} {normalized_text}")
 
 
 def _normalize_mayura_language(language: str) -> str:
