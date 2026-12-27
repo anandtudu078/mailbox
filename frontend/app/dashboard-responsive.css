@@ -506,6 +506,82 @@
 .triage-skip-noise.is-active { border-color: #a5b4fc; color: #4338ca; background: #eef2ff; }
 .triage-skip-noise.is-active > span { color: #4f46e5; }
 
+.triage-playback-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.triage-wake-word-toggle {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  font-size: 14px;
+  font-weight: 650;
+  white-space: nowrap;
+  transition: color .18s ease, border-color .18s ease, background-color .18s ease;
+}
+
+.triage-wake-word-toggle > span { color: #64748b; font-size: 15px; }
+.triage-wake-word-toggle:hover:not(:disabled) { border-color: #a5b4fc; color: #4338ca; }
+.triage-wake-word-toggle.is-active { border-color: #a5b4fc; color: #4338ca; background: #eef2ff; }
+.triage-wake-word-toggle.is-active > span { color: #4f46e5; }
+.triage-wake-word-toggle:disabled { cursor: not-allowed; opacity: .48; }
+
+.triage-wake-word-status {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1px solid #dcefe5;
+  border-radius: 999px;
+  color: #28775a;
+  background: #f1faf5;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.triage-wake-word-status i { width: 7px; height: 7px; border-radius: 50%; background: #46a77e; box-shadow: 0 0 0 3px rgb(70 167 126 / 12%); }
+.triage-wake-word-status.is-listening { border-color: #c9c7f5; color: #514bb1; background: #f3f2ff; }
+.triage-wake-word-status.is-listening i { background: #7069d1; box-shadow: 0 0 0 3px rgb(112 105 209 / 13%); animation: triage-dot-pulse 1.15s ease-in-out infinite; }
+.triage-wake-word-status.is-paused { opacity: .72; }
+
+:root[data-theme="dark"] .triage-wake-word-toggle {
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+
+:root[data-theme="dark"] .triage-wake-word-toggle.is-active {
+  border-color: rgb(129 140 248 / 45%);
+  color: #e0e7ff;
+  background: rgb(99 102 241 / 20%);
+}
+
+:root[data-theme="dark"] .triage-wake-word-status {
+  border-color: rgb(74 222 128 / 20%);
+  color: #a7f3d0;
+  background: rgb(16 185 129 / 10%);
+}
+
+:root[data-theme="dark"] .triage-wake-word-status.is-listening {
+  border-color: rgb(165 158 255 / 28%);
+  color: #d7d4ff;
+  background: rgb(99 102 241 / 16%);
+}
+
 :root[data-theme="dark"] .triage-skip-noise {
   border-color: var(--border-subtle);
   color: var(--text-primary);

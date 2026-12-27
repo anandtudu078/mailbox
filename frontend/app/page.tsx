@@ -84,6 +84,32 @@ interface CourierWalker {
   direction: "left" | "right";
 }
 
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike extends ArrayLike<SpeechRecognitionAlternativeLike> {
+  isFinal: boolean;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
 const TRANSLATION_LANGUAGES = [
   { code: "hi-IN", label: "Hindi" },
   { code: "bn-IN", label: "Bengali" },
@@ -143,6 +169,22 @@ function getBriefingPosition(index: number, total: number): BriefingPosition {
 
 function getBriefingAudioKey(emailId: string, language: PlaybackLanguage, position: BriefingPosition): string {
   return `${emailId}:${language}:${position}`;
+}
+
+function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | undefined {
+  const browserWindow = window as Window & {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return browserWindow.SpeechRecognition ?? browserWindow.webkitSpeechRecognition;
+}
+
+function normalizeWakeTranscript(transcript: string): string {
+  return transcript.toLocaleLowerCase().replace(/[.,!?;:()[\]{}]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function hasWakeWordInstruction(transcript: string): boolean {
+  return /\b(?:read|play|start|begin|resume|skip|next|previous|repeat|again|summari[sz]e|flag|stop|pause|hindi|english)\b|हिंदी|अंग्रेज़ी|अंग्रेजी/u.test(transcript);
 }
 
 function isSensitiveEmail(email: EmailRecord): boolean {
@@ -293,6 +335,10 @@ export default function InboxPage() {
   const [wakingServer, setWakingServer] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
+  const [wakeWordSupported, setWakeWordSupported] = useState<boolean | null>(null);
+  const [wakeWordPhase, setWakeWordPhase] = useState<"wake" | "command" | "paused">("wake");
+  const [wakeWordNotice, setWakeWordNotice] = useState("");
   const [error, setError] = useState("");
   const [voiceResult, setVoiceResult] = useState<VoiceResponse | null>(null);
   const [translations, setTranslations] = useState<Record<string, TranslationResult>>({});
@@ -327,6 +373,13 @@ export default function InboxPage() {
   const audioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const audioSourceElementRef = useRef<HTMLAudioElement | null>(null);
   const analyserFrameRef = useRef<number | null>(null);
+  const wakeWordRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const wakeWordCommandPendingRef = useRef(false);
+  const wakeWordRestartTimeoutRef = useRef<number | null>(null);
+  const wakeWordGenerationRef = useRef(0);
+  const wakeWordEnabledRef = useRef(false);
+  const wakeWordListenerPausedRef = useRef(false);
+  const wakeWordInstructionRef = useRef<(transcript: string) => void>(() => undefined);
   const soundEnabledRef = useRef(false);
   const knownEmailIdsRef = useRef<Set<string> | null>(null);
   const courierQueuedIdsRef = useRef(new Set<string>());
@@ -405,6 +458,9 @@ export default function InboxPage() {
     : voiceBusy || speechBusy || draftingReply || Object.values(dictatingIds).some(Boolean) || Object.values(translatingIds).some(Boolean)
       ? "Thinking"
       : isPlaying ? "Speaking" : "Idle";
+  const wakeWordListenerPaused = isPlaying || speechBusy || recording || voiceBusy || replyRecordingId !== null;
+  wakeWordEnabledRef.current = wakeWordEnabled;
+  wakeWordListenerPausedRef.current = wakeWordListenerPaused;
   const voiceAuraState = turnTakingState.toLowerCase();
   const courierState = inboxZero
     ? "complete"
@@ -481,6 +537,37 @@ export default function InboxPage() {
     setSoundEnabled(enabled);
     if (enabled) playInterfaceChime("start");
   }, [playInterfaceChime]);
+
+  const playWakeWordChime = useCallback(() => {
+    if (typeof window === "undefined" || !window.AudioContext) return;
+    try {
+      let context = audioContextRef.current;
+      if (!context) {
+        context = new window.AudioContext();
+        audioContextRef.current = context;
+      }
+      const playTone = () => {
+        if (context?.state !== "running") return;
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        const now = context.currentTime;
+        oscillator.type = "sine";
+        oscillator.frequency.setValueAtTime(740, now);
+        oscillator.frequency.exponentialRampToValueAtTime(988, now + 0.1);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.012, now + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(now);
+        oscillator.stop(now + 0.17);
+      };
+      if (context.state === "suspended") void context.resume().then(playTone).catch(() => undefined);
+      else playTone();
+    } catch {
+      // The wake listener remains useful when browser audio cues are unavailable.
+    }
+  }, []);
 
   async function prepareAudioContextForPlayback() {
     try {
@@ -715,6 +802,146 @@ export default function InboxPage() {
     preference.addEventListener("change", updatePreference);
     return () => preference.removeEventListener("change", updatePreference);
   }, []);
+
+  useEffect(() => {
+    if (!wakeWordNotice) return;
+    const timeout = window.setTimeout(() => setWakeWordNotice(""), 4200);
+    return () => window.clearTimeout(timeout);
+  }, [wakeWordNotice]);
+
+  useEffect(() => {
+    const supported = Boolean(getSpeechRecognitionConstructor());
+    setWakeWordSupported(supported);
+    if (!supported) setWakeWordNotice("Wake Word needs a browser with SpeechRecognition support.");
+  }, []);
+
+  useEffect(() => {
+    if (!wakeWordEnabled) {
+      wakeWordCommandPendingRef.current = false;
+      setWakeWordPhase("wake");
+      return;
+    }
+
+    const Recognition = getSpeechRecognitionConstructor();
+    if (!Recognition) {
+      setWakeWordSupported(false);
+      setWakeWordEnabled(false);
+      setWakeWordNotice("Wake Word is not supported in this browser.");
+      return;
+    }
+    if (wakeWordListenerPaused) {
+      setWakeWordPhase(wakeWordCommandPendingRef.current ? "command" : "paused");
+      return;
+    }
+
+    const generation = ++wakeWordGenerationRef.current;
+    const recognition = new Recognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = languageMode === "hi-IN" ? "hi-IN" : "en-IN";
+    wakeWordRecognitionRef.current = recognition;
+    setWakeWordPhase(wakeWordCommandPendingRef.current ? "command" : "wake");
+
+    recognition.onresult = (event) => {
+      let transcript = "";
+      let isFinal = false;
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        transcript += ` ${result?.[0]?.transcript ?? ""}`;
+        isFinal ||= Boolean(result?.isFinal);
+      }
+      const normalized = normalizeWakeTranscript(transcript);
+      if (!normalized) return;
+
+      const wakePhrase = /\b(?:hey mailbox|ok mailbox|mailbox)\b|मेलबॉक्स/u.exec(normalized);
+      if (!wakeWordCommandPendingRef.current) {
+        if (!wakePhrase) return;
+        wakeWordCommandPendingRef.current = true;
+        setWakeWordPhase("command");
+        playWakeWordChime();
+      }
+
+      const instruction = wakePhrase
+        ? normalized.slice(wakePhrase.index + wakePhrase[0].length).trim()
+        : normalized;
+      if (hasWakeWordInstruction(instruction)) {
+        wakeWordCommandPendingRef.current = false;
+        setWakeWordPhase("wake");
+        recognition.stop();
+        wakeWordInstructionRef.current(instruction);
+      } else if (isFinal && instruction && !wakePhrase) {
+        wakeWordCommandPendingRef.current = false;
+        setWakeWordPhase("wake");
+        setWakeWordNotice("Try saying read my mails, skip, Hindi, English, or stop.");
+      }
+    };
+
+    recognition.onerror = (event) => {
+      if (["not-allowed", "service-not-allowed", "audio-capture"].includes(event.error)) {
+        wakeWordCommandPendingRef.current = false;
+        setWakeWordSupported(false);
+        setWakeWordEnabled(false);
+        setWakeWordPhase("wake");
+        setWakeWordNotice(event.error === "audio-capture"
+          ? "Wake Word needs an available microphone. The toggle has been turned off."
+          : "Microphone permission was denied. Wake Word has been turned off.");
+      } else if (event.error !== "aborted" && event.error !== "no-speech") {
+        setWakeWordNotice("Wake Word could not connect. Turn it on again to retry.");
+      }
+    };
+
+    recognition.onend = () => {
+      if (!wakeWordEnabledRef.current || wakeWordListenerPausedRef.current
+        || wakeWordGenerationRef.current !== generation) return;
+      if (wakeWordRestartTimeoutRef.current !== null) {
+        window.clearTimeout(wakeWordRestartTimeoutRef.current);
+      }
+      wakeWordRestartTimeoutRef.current = window.setTimeout(() => {
+        wakeWordRestartTimeoutRef.current = null;
+        if (!wakeWordEnabledRef.current || wakeWordListenerPausedRef.current
+          || wakeWordGenerationRef.current !== generation
+          || wakeWordRecognitionRef.current !== recognition) return;
+        try {
+          recognition.start();
+        } catch {
+          // A browser can briefly reject a restart while its recognition service is closing.
+        }
+      }, 250);
+    };
+
+    wakeWordRestartTimeoutRef.current = window.setTimeout(() => {
+      wakeWordRestartTimeoutRef.current = null;
+      try {
+        recognition.start();
+      } catch (startError) {
+        const errorName = startError instanceof DOMException ? startError.name : "";
+        if (errorName === "NotAllowedError" || errorName === "SecurityError") {
+          setWakeWordSupported(false);
+          setWakeWordEnabled(false);
+          setWakeWordNotice("Microphone permission was denied. Wake Word has been turned off.");
+        } else {
+          setWakeWordNotice("Wake Word could not start. Check microphone access and try again.");
+        }
+      }
+    }, 140);
+
+    return () => {
+      if (wakeWordGenerationRef.current === generation) wakeWordGenerationRef.current += 1;
+      if (wakeWordRestartTimeoutRef.current !== null) {
+        window.clearTimeout(wakeWordRestartTimeoutRef.current);
+        wakeWordRestartTimeoutRef.current = null;
+      }
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.stop();
+      } catch {
+        // The recognition service may already have stopped.
+      }
+      if (wakeWordRecognitionRef.current === recognition) wakeWordRecognitionRef.current = null;
+    };
+  }, [languageMode, playWakeWordChime, wakeWordEnabled, wakeWordListenerPaused]);
 
   const activeCourierDropId = courierDropQueue[0] ?? null;
   const visibleCourier = courierWalker ?? {
@@ -1515,6 +1742,79 @@ export default function InboxPage() {
       spoken_reply: spokenReply,
       current_email_id: target.id,
     });
+  }
+
+  async function handleWakeWordInstruction(transcript: string) {
+    setVoiceResult({
+      transcript,
+      intent: "wake_word",
+      spoken_reply: "",
+      current_email_id: currentEmailId,
+    });
+    if (/\b(?:hindi)\b|हिंदी/u.test(transcript)) {
+      handleLanguageChange("hi-IN");
+      return;
+    }
+    if (/\benglish\b|अंग्रेज़ी|अंग्रेजी/u.test(transcript)) {
+      handleLanguageChange("en-IN");
+      return;
+    }
+    if (/\b(?:read|play|start|begin|resume|briefing|mails?|emails?)\b/u.test(transcript)) {
+      handleBriefingAction();
+      return;
+    }
+    if (/\b(?:stop|pause)\b/u.test(transcript)) {
+      audioRef.current?.pause();
+      return;
+    }
+    if (/\b(?:skip|next)\b/u.test(transcript)) {
+      await runVoiceCommandChip("next");
+      return;
+    }
+    if (/\bprevious\b/u.test(transcript)) {
+      await runVoiceCommandChip("previous");
+      return;
+    }
+    if (/\b(?:repeat|again)\b/u.test(transcript)) {
+      await runVoiceCommandChip("repeat");
+      return;
+    }
+    if (/\b(?:summari[sz]e|summary)\b/u.test(transcript)) {
+      await runVoiceCommandChip("summarize");
+      return;
+    }
+    if (/\bflag\b/u.test(transcript)) {
+      await runVoiceCommandChip("flag");
+      return;
+    }
+    setWakeWordNotice("Try saying read my mails, skip, Hindi, English, or stop.");
+  }
+
+  wakeWordInstructionRef.current = (transcript) => {
+    void handleWakeWordInstruction(transcript).catch((commandError: unknown) => {
+      setWakeWordNotice(commandError instanceof Error
+        ? commandError.message
+        : "Could not complete that voice command.");
+    });
+  };
+
+  function toggleWakeWord() {
+    if (wakeWordEnabled) {
+      wakeWordCommandPendingRef.current = false;
+      setWakeWordEnabled(false);
+      setWakeWordPhase("wake");
+      return;
+    }
+    if (!getSpeechRecognitionConstructor()) {
+      setWakeWordSupported(false);
+      setWakeWordNotice("Wake Word needs a browser with SpeechRecognition support.");
+      return;
+    }
+    wakeWordCommandPendingRef.current = false;
+    setWakeWordSupported(true);
+    setWakeWordNotice("");
+    setWakeWordPhase("wake");
+    setWakeWordEnabled(true);
   }
 
   async function uploadDictateReply(email: EmailRecord, recording: Blob | File) {
@@ -2716,6 +3016,7 @@ export default function InboxPage() {
         )}
         {privacyToast && <div className="triage-toast" role="status" aria-live="polite">{privacyToast}</div>}
         {wakingServer && <div className="triage-notice" role="status">Waking up server… (first load on Render free tier takes ~30–45s)</div>}
+        {wakeWordNotice && <div className="triage-notice triage-wake-word-notice" role="status" aria-live="polite">{wakeWordNotice}</div>}
         {forwardingConfirmation && (
           <section className="triage-forwarding-alert" aria-label="Gmail forwarding confirmation">
             <div><strong>Gmail forwarding confirmation</strong><span>{forwardingConfirmation.email.subject}</span></div>
@@ -2798,6 +3099,26 @@ export default function InboxPage() {
                     >
                       <span aria-hidden="true">{skipNoise ? "✓" : "◌"}</span>Skip Noise
                     </button>
+                    <button
+                      aria-pressed={wakeWordEnabled}
+                      className={`triage-wake-word-toggle ${wakeWordEnabled ? "is-active" : ""}`}
+                      disabled={wakeWordSupported === false}
+                      onClick={toggleWakeWord}
+                      title={wakeWordEnabled ? "Turn off Hey Mailbox listening" : "Enable Hey Mailbox voice activation"}
+                      type="button"
+                    >
+                      <span aria-hidden="true">{wakeWordEnabled ? "◉" : "◎"}</span>Wake Word
+                    </button>
+                    {wakeWordEnabled && (
+                      <span
+                        className={`triage-wake-word-status ${wakeWordPhase === "command" ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""}`}
+                        role="status"
+                        aria-live="polite"
+                        title={wakeWordListenerPaused ? "Wake listener pauses during playback and microphone recording" : "Listening for the wake phrase"}
+                      >
+                        <i />{wakeWordPhase === "command" ? "Listening..." : "Say 'Hey Mailbox'"}
+                      </span>
+                    )}
                     <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
                   </div>
                 </div>
