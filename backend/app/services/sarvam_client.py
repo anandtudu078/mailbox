@@ -297,11 +297,18 @@ class SarvamClient:
                     "speak_reply for questions or conversational answers. When active_email is "
                     "provided, resolve follow-up questions directly from its sender, subject, complete "
                     "body, action, deadline, extracted entities, and classification details. Do not "
-                    "invent missing facts; if the email does not say, say so. For reply requests, use "
-                    "draft_reply only when an active email exists, use only commitments explicitly "
+                    "invent missing facts; if the email does not say, say so. For a new reply request, "
+                    "use draft_reply only when an active email exists, use only commitments explicitly "
                     "stated by the user, set email_ids to that active email ID, and put the concise "
                     "ready-to-review reply body in draft_body. Briefly read back the draft and ask "
-                    "whether to save it or discard it. Never send email. Use confirm_send only when "
+                    "whether to save it or discard it. If pending_draft is present and the user asks "
+                    "to revise it (including changing a time or amount, adding/removing wording, or "
+                    "making it shorter or more formal), use draft_reply and rewrite the ENTIRE reply "
+                    "body in draft_body, applying the requested change to the existing pending draft; "
+                    "do not return only a diff or a partial edit. Set email_ids to exactly "
+                    "[pending_draft.email_id]. Set spoken_reply to a concise readback beginning "
+                    "'Updated draft:' followed by the updated draft, then ask 'Send, edit, or discard?'. "
+                    "Never send email. Use confirm_send only when "
                     "pending_draft is present and the user clearly confirms (for example, 'send it' "
                     "or 'yes send'); use discard_draft only when a pending draft exists and the user "
                     "clearly cancels it. For these actions, retain the pending draft's email ID and "
@@ -387,9 +394,20 @@ class SarvamClient:
                 if not safe_active_email or not isinstance(draft_body, str) or not draft_body.strip():
                     return _voice_agent_fallback("I need an active email before I can draft a reply.")
                 draft_body = draft_body.strip()[:10000]
-                email_ids = [safe_active_email["id"]]
+                draft_email_id = (
+                    safe_pending_draft["email_id"]
+                    if safe_pending_draft
+                    else safe_active_email["id"]
+                )
+                email_ids = [draft_email_id]
                 if not spoken_reply:
-                    spoken_reply = "I drafted a reply. Say 'send it' to save it as a draft, or 'discard' to remove it."
+                    spoken_reply = (
+                        normalize_spoken_text(
+                            f"Updated draft: {draft_body}. Send, edit, or discard?"
+                        )[:500]
+                        if safe_pending_draft
+                        else "I drafted a reply. Say 'send it' to save it as a draft, or 'discard' to remove it."
+                    )
             elif action == "confirm_send":
                 if not safe_pending_draft:
                     return _voice_agent_fallback("There isn't a reply waiting for confirmation.")

@@ -181,6 +181,13 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
             "spoken_reply": "Drafting a reply about reviewing the invoice by five. Should I save it or discard it?",
         },
         {
+            "action": "draft_reply",
+            "email_ids": ["another-email"],
+            "draft_body": "Thanks, I’ll approve the invoice by 6 PM. Thanks.",
+            "language": None,
+            "spoken_reply": "Updated draft: I’ll approve the invoice by six PM. Thanks. Send, edit, or discard?",
+        },
+        {
             "action": "confirm_send",
             "email_ids": [],
             "draft_body": "model altered this",
@@ -193,7 +200,9 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
     class FakeChat:
         @staticmethod
         def completions(**kwargs):
-            prompts.append(json.loads(kwargs["messages"][1]["content"]))
+            prompt = json.loads(kwargs["messages"][1]["content"])
+            prompt["system_prompt"] = kwargs["messages"][0]["content"]
+            prompts.append(prompt)
             return SimpleNamespace(
                 choices=[SimpleNamespace(
                     message=SimpleNamespace(content=json.dumps(responses.pop(0)))
@@ -230,6 +239,24 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
     assert draft["draft_body"] == "Thanks, I’ll review the invoice by 5 PM."
 
     pending = {"email_id": "active-email", "body": draft["draft_body"]}
+    revised_body = "Thanks, I’ll approve the invoice by 6 PM. Thanks."
+    revised = sarvam.route_voice_command(
+        "actually make it 6 PM and add thanks at the end",
+        "en-IN",
+        [{"id": "active-email", "priority": "URGENT", "summary": "Invoice approval needed."}],
+        today_count=1,
+        active_email_id="active-email",
+        active_email=active_email,
+        pending_draft=pending,
+    )
+    assert prompts[1]["pending_draft"] == pending
+    assert "rewrite the ENTIRE reply body" in prompts[1]["system_prompt"]
+    assert revised["action"] == "draft_reply"
+    assert revised["email_ids"] == [pending["email_id"]]
+    assert revised["draft_body"] == revised_body
+    assert revised["spoken_reply"].startswith("Updated draft:")
+    pending = {"email_id": revised["email_ids"][0], "body": revised["draft_body"]}
+
     confirmed = sarvam.route_voice_command(
         "yes send",
         "en-IN",
@@ -239,7 +266,7 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
         active_email=active_email,
         pending_draft=pending,
     )
-    assert prompts[1]["pending_draft"] == pending
+    assert prompts[2]["pending_draft"] == pending
     assert confirmed["action"] == "confirm_send"
     assert confirmed["email_ids"] == ["active-email"]
     assert confirmed["draft_body"] == pending["body"]

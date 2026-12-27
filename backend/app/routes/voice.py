@@ -238,16 +238,6 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
     documents = await list_email_documents(session_id)
     metadata = [_voice_agent_email_metadata(document) for document in documents]
     email_collection = db.get_emails_collection()
-    active_email_id = payload.active_email_id.strip() if payload.active_email_id else None
-    active_email_id = active_email_id or None
-    active_document = None
-    if active_email_id:
-        active_document = await email_collection.find_one({
-            "session_id": session_id,
-            "id": active_email_id,
-        })
-        if active_document is None:
-            raise HTTPException(status_code=404, detail="Active email not found")
     pending_draft = None
     pending_document = None
     if payload.pending_draft is not None:
@@ -262,6 +252,21 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
         if pending_document is None:
             raise HTTPException(status_code=404, detail="Pending draft email not found")
         pending_draft = {"email_id": pending_email_id, "body": pending_body}
+    # While a draft is awaiting confirmation, route follow-ups against its
+    # owning email even if the UI's active selection changed in the meantime.
+    active_email_id = (
+        pending_draft["email_id"]
+        if pending_draft
+        else (payload.active_email_id.strip() if payload.active_email_id else None)
+    )
+    active_document = None
+    if active_email_id:
+        active_document = pending_document or await email_collection.find_one({
+            "session_id": session_id,
+            "id": active_email_id,
+        })
+        if active_document is None:
+            raise HTTPException(status_code=404, detail="Active email not found")
     routed = await run_in_threadpool(
         sarvam_client.route_voice_command,
         transcript,
@@ -275,7 +280,8 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
     action = routed.get("action")
     if action == "draft_reply":
         draft_body = routed.get("draft_body")
-        if active_document is None or not isinstance(draft_body, str) or not draft_body.strip():
+        draft_email_id = pending_draft["email_id"] if pending_draft else active_email_id
+        if not draft_email_id or active_document is None or not isinstance(draft_body, str) or not draft_body.strip():
             routed = {
                 "action": "speak_reply",
                 "email_ids": [],
@@ -284,7 +290,7 @@ async def _route_voice_agent_command(payload: VoiceAgentCommandRequest) -> dict[
                 "spoken_reply": "Select an active email before asking me to draft a reply.",
             }
         else:
-            routed["email_ids"] = [active_email_id]
+            routed["email_ids"] = [draft_email_id]
             routed["draft_body"] = draft_body.strip()[:10000]
     elif action == "confirm_send":
         if pending_draft is None or pending_document is None:

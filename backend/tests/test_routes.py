@@ -1390,6 +1390,13 @@ def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
         subject="Invoice approval",
         text="Please approve the ₹18,500 invoice by 5 PM today.",
     )
+    other_email = ingest_test_email(
+        client,
+        session_id="voice-draft-session",
+        message_id="voice-draft-other-email",
+        subject="Travel update",
+        text="Your train booking is confirmed.",
+    )
     calls: list[dict[str, Any]] = []
 
     def route_command(
@@ -1417,6 +1424,14 @@ def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
                 "draft_body": "Thanks, I’ll approve the invoice by 5 PM.",
                 "language": None,
                 "spoken_reply": "Drafting: I’ll approve the invoice by five PM. Should I save it or discard it?",
+            }
+        if transcript == "actually make it 6 PM":
+            return {
+                "action": "draft_reply",
+                "email_ids": [active_email_id],
+                "draft_body": "Thanks, I’ll approve the invoice by 6 PM.",
+                "language": None,
+                "spoken_reply": "Updated draft: I’ll approve it by six PM. Send, edit, or discard?",
             }
         return {
             "action": "confirm_send",
@@ -1446,20 +1461,38 @@ def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
     assert "No explicit rationale was stored" in calls[0]["active_email"]["priority_reason"]
 
     pending = {"email_id": stored["id"], "body": draft_response.json()["draft_body"]}
+    edit_response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "voice-draft-session",
+            "transcript": "actually make it 6 PM",
+            "language": "en-IN",
+            "active_email_id": other_email["id"],
+            "pending_draft": pending,
+        },
+    )
+    assert edit_response.status_code == 200, edit_response.text
+    assert edit_response.json()["action"] == "draft_reply"
+    assert edit_response.json()["email_ids"] == [stored["id"]]
+    assert edit_response.json()["draft_body"] == "Thanks, I’ll approve the invoice by 6 PM."
+    assert calls[1]["active_email_id"] == stored["id"]
+    assert calls[1]["active_email"]["subject"] == stored["subject"]
+    pending = {"email_id": stored["id"], "body": edit_response.json()["draft_body"]}
+
     confirm_response = client.post(
         "/voice/command",
         json={
             "session_id": "voice-draft-session",
             "transcript": "yes send",
             "language": "en-IN",
-            "active_email_id": stored["id"],
+            "active_email_id": other_email["id"],
             "pending_draft": pending,
         },
     )
     assert confirm_response.status_code == 200, confirm_response.text
     assert confirm_response.json()["action"] == "confirm_send"
     assert "hasn't been sent" in confirm_response.json()["spoken_reply"]
-    assert calls[1]["pending_draft"] == pending
+    assert calls[2]["pending_draft"] == pending
 
     # Read the same collection that the route persisted into.
     saved = asyncio.run(db.get_reply_drafts_collection().find_one({

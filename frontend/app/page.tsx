@@ -1998,6 +1998,9 @@ export default function InboxPage() {
       if (result.action === "draft_reply") {
         const draftEmailId = result.email_ids[0];
         const draftBody = result.draft_body?.trim();
+        if (pendingDraft && draftEmailId !== pendingDraft.email_id) {
+          throw new Error("The voice assistant returned an edit for a different email.");
+        }
         if (!draftEmailId || !draftBody || !emails.some((email) => email.id === draftEmailId)) {
           throw new Error("The voice assistant couldn't prepare a reply for the active email.");
         }
@@ -3010,7 +3013,7 @@ export default function InboxPage() {
                     <span>Awaiting confirmation</span>
                   </div>
                   <p>{pendingDraft.body}</p>
-                  <small>Say “send it” to save this draft here, or “discard” to remove it. Nothing is sent.</small>
+                  <small>Say “send it” to save, ask for another edit, or say “discard.” Nothing is sent.</small>
                 </section>
               )}
               <div className="now-playing-footer">
