@@ -374,6 +374,8 @@ export default function InboxPage() {
   const wakeWordListenerPausedRef = useRef(false);
   const wakeVADRecordingRef = useRef(false);
   const wakeVADBusyRef = useRef(false);
+  const wakeVADSetupRef = useRef(false);
+  const wakeVADAudioContextRef = useRef<AudioContext | null>(null);
   const languageModeRef = useRef(languageMode);
   const sessionIdRef = useRef(sessionId);
   const wakeWordInstructionRef = useRef<(transcript: string) => Promise<void>>(async () => undefined);
@@ -827,6 +829,9 @@ export default function InboxPage() {
         window.clearTimeout(wakeWordCommandTimeoutRef.current);
         wakeWordCommandTimeoutRef.current = null;
       }
+      const context = wakeVADAudioContextRef.current;
+      wakeVADAudioContextRef.current = null;
+      if (context && context.state !== "closed") void context.close();
       setWakeWordPhase("wake");
       return;
     }
@@ -838,6 +843,9 @@ export default function InboxPage() {
       setWakeWordNotice("Hands-free voice detection is not supported in this browser.");
       return;
     }
+    if (wakeVADSetupRef.current) return;
+    wakeVADSetupRef.current = true;
+
     let disposed = false;
     let stream: MediaStream | null = null;
     let context: AudioContext | null = null;
@@ -853,8 +861,10 @@ export default function InboxPage() {
     let levelLogged = false;
     let stopTimer: number | null = null;
     let requestController: AbortController | null = null;
+    let peakRms = 0;
+    let lastPeakLogAt = 0;
     const samples = new Float32Array(2048);
-    const rmsThreshold = 0.025;
+    const rmsThreshold = 0.008;
 
     const setRecordingState = (active: boolean) => {
       if (!disposed) setWakeVADRecording(active);
@@ -1012,8 +1022,22 @@ export default function InboxPage() {
       if (!wakeWordEnabledRef.current || paused) {
         if (recorder?.state === "recording") stopRecording(true);
         levelLogged = false;
+        peakRms = 0;
+        lastPeakLogAt = now;
         animationFrame = window.requestAnimationFrame(monitor);
         return;
+      }
+
+      if (wakeWordPhaseRef.current === "wake") {
+        peakRms = Math.max(peakRms, rms);
+        if (now - lastPeakLogAt >= 1000) {
+          console.debug("[wake-vad] peak rms:", peakRms.toFixed(4));
+          peakRms = 0;
+          lastPeakLogAt = now;
+        }
+      } else {
+        peakRms = 0;
+        lastPeakLogAt = now;
       }
 
       if (rms >= rmsThreshold) {
@@ -1049,7 +1073,11 @@ export default function InboxPage() {
           stream.getTracks().forEach((track) => track.stop());
           return;
         }
-        context = new window.AudioContext();
+        context = wakeVADAudioContextRef.current;
+        if (!context || context.state === "closed") {
+          context = new window.AudioContext();
+          wakeVADAudioContextRef.current = context;
+        }
         if (context.state === "suspended") await context.resume();
         const source = context.createMediaStreamSource(stream);
         analyser = context.createAnalyser();
@@ -1060,6 +1088,8 @@ export default function InboxPage() {
         setWakeWordError("");
         setWakeWordNotice("");
         setWakeWordPhase("wake");
+        peakRms = 0;
+        lastPeakLogAt = performance.now();
         console.log("[wake-vad] microphone monitoring started", { threshold: rmsThreshold });
         animationFrame = window.requestAnimationFrame(monitor);
       } catch (microphoneError) {
@@ -1094,7 +1124,10 @@ export default function InboxPage() {
         }
       }
       stream?.getTracks().forEach((track) => track.stop());
-      if (context && context.state !== "closed") void context.close();
+      const contextToClose = context ?? wakeVADAudioContextRef.current;
+      if (contextToClose && contextToClose.state !== "closed") void contextToClose.close();
+      if (wakeVADAudioContextRef.current === contextToClose) wakeVADAudioContextRef.current = null;
+      wakeVADSetupRef.current = false;
       setWakeVADRecording(false);
       setWakeVADBusy(false);
       if (wakeWordEnabledRef.current) console.log("[wake-vad] microphone monitoring stopped");
@@ -2141,6 +2174,20 @@ export default function InboxPage() {
     setWakeWordNotice("");
     setWakeWordPhase("wake");
     setWakeWordAcknowledging(false);
+    try {
+      let context = wakeVADAudioContextRef.current;
+      if (!context || context.state === "closed") {
+        context = new window.AudioContext();
+        wakeVADAudioContextRef.current = context;
+      }
+      if (context.state !== "running") {
+        void context.resume().catch((resumeError: unknown) => {
+          console.debug("[wake-vad] audio context resume failed", resumeError);
+        });
+      }
+    } catch (audioContextError) {
+      console.debug("[wake-vad] audio context setup failed", audioContextError);
+    }
     setWakeWordEnabled(true);
   }
 
