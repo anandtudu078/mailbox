@@ -557,6 +557,11 @@
 .triage-wake-word-status.is-listening { border-color: #c9c7f5; color: #514bb1; background: #f3f2ff; }
 .triage-wake-word-status.is-listening i { background: #7069d1; box-shadow: 0 0 0 3px rgb(112 105 209 / 13%); animation: triage-dot-pulse 1.15s ease-in-out infinite; }
 .triage-wake-word-status.is-paused { opacity: .72; }
+.triage-wake-word-status.is-unsupported,
+.triage-wake-word-status.has-error { border-color: #f1d4b8; color: #9a4f18; background: #fff8f0; }
+.triage-wake-word-status.is-unsupported i,
+.triage-wake-word-status.has-error i { background: #d97706; box-shadow: 0 0 0 3px rgb(217 119 6 / 12%); }
+.triage-wake-word-error { color: #9a4f18; }
 
 :root[data-theme="dark"] .triage-wake-word-toggle {
   border-color: var(--border-subtle);
@@ -581,6 +586,15 @@
   color: #d7d4ff;
   background: rgb(99 102 241 / 16%);
 }
+
+:root[data-theme="dark"] .triage-wake-word-status.is-unsupported,
+:root[data-theme="dark"] .triage-wake-word-status.has-error {
+  border-color: rgb(251 191 36 / 28%);
+  color: #fcd9a8;
+  background: rgb(217 119 6 / 13%);
+}
+
+:root[data-theme="dark"] .triage-wake-word-error { color: #fcd9a8; }
 
 :root[data-theme="dark"] .triage-skip-noise {
   border-color: var(--border-subtle);

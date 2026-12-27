@@ -102,7 +102,9 @@ interface SpeechRecognitionLike {
   interimResults: boolean;
   lang: string;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
+  onstart: (() => void) | null;
+  onaudiostart: (() => void) | null;
+  onerror: ((event: { error: string; message?: string }) => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
@@ -338,6 +340,7 @@ export default function InboxPage() {
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
   const [wakeWordSupported, setWakeWordSupported] = useState<boolean | null>(null);
   const [wakeWordPhase, setWakeWordPhase] = useState<"wake" | "command" | "paused">("wake");
+  const [wakeWordError, setWakeWordError] = useState("");
   const [wakeWordNotice, setWakeWordNotice] = useState("");
   const [error, setError] = useState("");
   const [voiceResult, setVoiceResult] = useState<VoiceResponse | null>(null);
@@ -374,6 +377,7 @@ export default function InboxPage() {
   const audioSourceElementRef = useRef<HTMLAudioElement | null>(null);
   const analyserFrameRef = useRef<number | null>(null);
   const wakeWordRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const isListeningRef = useRef(false);
   const wakeWordCommandPendingRef = useRef(false);
   const wakeWordRestartTimeoutRef = useRef<number | null>(null);
   const wakeWordGenerationRef = useRef(0);
@@ -812,7 +816,7 @@ export default function InboxPage() {
   useEffect(() => {
     const supported = Boolean(getSpeechRecognitionConstructor());
     setWakeWordSupported(supported);
-    if (!supported) setWakeWordNotice("Wake Word needs a browser with SpeechRecognition support.");
+    if (!supported) setWakeWordNotice("Mic API unsupported.");
   }, []);
 
   useEffect(() => {
@@ -841,6 +845,43 @@ export default function InboxPage() {
     recognition.lang = languageMode === "hi-IN" ? "hi-IN" : "en-IN";
     wakeWordRecognitionRef.current = recognition;
     setWakeWordPhase(wakeWordCommandPendingRef.current ? "command" : "wake");
+
+    const reportStartError = (startError: unknown) => {
+      isListeningRef.current = false;
+      const errorName = startError instanceof Error ? startError.name : "start-failed";
+      const message = startError instanceof Error ? startError.message : String(startError);
+      console.error("[Wake Word] SpeechRecognition start failed", { error: errorName, message });
+      setWakeWordError(errorName);
+      if (errorName === "NotAllowedError" || errorName === "SecurityError") {
+        setWakeWordEnabled(false);
+        setWakeWordNotice("Microphone permission was denied. Wake Word has been turned off.");
+      } else {
+        setWakeWordNotice("Wake Word could not start. Check microphone access and try again.");
+      }
+    };
+
+    const startRecognition = () => {
+      if (isListeningRef.current) {
+        console.info("[Wake Word] SpeechRecognition start skipped; already listening");
+        return;
+      }
+      isListeningRef.current = true;
+      try {
+        recognition.start();
+      } catch (startError) {
+        reportStartError(startError);
+      }
+    };
+
+    recognition.onstart = () => {
+      console.info("[Wake Word] SpeechRecognition onstart");
+      isListeningRef.current = true;
+      setWakeWordError("");
+    };
+    recognition.onaudiostart = () => {
+      console.info("[Wake Word] SpeechRecognition onaudiostart");
+      isListeningRef.current = true;
+    };
 
     recognition.onresult = (event) => {
       let transcript = "";
@@ -877,9 +918,14 @@ export default function InboxPage() {
     };
 
     recognition.onerror = (event) => {
+      isListeningRef.current = false;
+      console.error("[Wake Word] SpeechRecognition onerror", {
+        error: event.error,
+        message: event.message,
+      });
+      setWakeWordError(event.error);
       if (["not-allowed", "service-not-allowed", "audio-capture"].includes(event.error)) {
         wakeWordCommandPendingRef.current = false;
-        setWakeWordSupported(false);
         setWakeWordEnabled(false);
         setWakeWordPhase("wake");
         setWakeWordNotice(event.error === "audio-capture"
@@ -891,6 +937,8 @@ export default function InboxPage() {
     };
 
     recognition.onend = () => {
+      console.info("[Wake Word] SpeechRecognition onend");
+      isListeningRef.current = false;
       if (!wakeWordEnabledRef.current || wakeWordListenerPausedRef.current
         || wakeWordGenerationRef.current !== generation) return;
       if (wakeWordRestartTimeoutRef.current !== null) {
@@ -901,37 +949,25 @@ export default function InboxPage() {
         if (!wakeWordEnabledRef.current || wakeWordListenerPausedRef.current
           || wakeWordGenerationRef.current !== generation
           || wakeWordRecognitionRef.current !== recognition) return;
-        try {
-          recognition.start();
-        } catch {
-          // A browser can briefly reject a restart while its recognition service is closing.
-        }
+        startRecognition();
       }, 250);
     };
 
     wakeWordRestartTimeoutRef.current = window.setTimeout(() => {
       wakeWordRestartTimeoutRef.current = null;
-      try {
-        recognition.start();
-      } catch (startError) {
-        const errorName = startError instanceof DOMException ? startError.name : "";
-        if (errorName === "NotAllowedError" || errorName === "SecurityError") {
-          setWakeWordSupported(false);
-          setWakeWordEnabled(false);
-          setWakeWordNotice("Microphone permission was denied. Wake Word has been turned off.");
-        } else {
-          setWakeWordNotice("Wake Word could not start. Check microphone access and try again.");
-        }
-      }
+      startRecognition();
     }, 140);
 
     return () => {
       if (wakeWordGenerationRef.current === generation) wakeWordGenerationRef.current += 1;
+      isListeningRef.current = false;
       if (wakeWordRestartTimeoutRef.current !== null) {
         window.clearTimeout(wakeWordRestartTimeoutRef.current);
         wakeWordRestartTimeoutRef.current = null;
       }
       recognition.onresult = null;
+      recognition.onstart = null;
+      recognition.onaudiostart = null;
       recognition.onerror = null;
       recognition.onend = null;
       try {
@@ -3109,14 +3145,15 @@ export default function InboxPage() {
                     >
                       <span aria-hidden="true">{wakeWordEnabled ? "◉" : "◎"}</span>Wake Word
                     </button>
-                    {wakeWordEnabled && (
+                    {(wakeWordEnabled || wakeWordSupported === false || (wakeWordSupported && Boolean(wakeWordError))) && (
                       <span
-                        className={`triage-wake-word-status ${wakeWordPhase === "command" ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""}`}
+                        className={`triage-wake-word-status ${wakeWordPhase === "command" && wakeWordEnabled ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""} ${wakeWordSupported === false ? "is-unsupported" : ""} ${wakeWordError ? "has-error" : ""}`}
                         role="status"
                         aria-live="polite"
-                        title={wakeWordListenerPaused ? "Wake listener pauses during playback and microphone recording" : "Listening for the wake phrase"}
+                        title={wakeWordSupported === false ? "This browser does not support the microphone recognition API" : wakeWordError || (wakeWordListenerPaused ? "Wake listener pauses during playback and microphone recording" : "Listening for the wake phrase")}
                       >
-                        <i />{wakeWordPhase === "command" ? "Listening..." : "Say 'Hey Mailbox'"}
+                        <i />{wakeWordSupported === false ? "Mic API unsupported" : wakeWordPhase === "command" && wakeWordEnabled ? "Listening..." : "Say 'Hey Mailbox'"}
+                        {wakeWordError && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
                       </span>
                     )}
                     <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
