@@ -118,6 +118,7 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
   start(): void;
   stop(): void;
+  abort(): void;
 }
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
@@ -348,9 +349,12 @@ export default function InboxPage() {
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [browserSpeechBusy, setBrowserSpeechBusy] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [pushToTalkRecording, setPushToTalkRecording] = useState(false);
+  const [pushToTalkBusy, setPushToTalkBusy] = useState(false);
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
   const [wakeWordSupported, setWakeWordSupported] = useState<boolean | null>(null);
   const [wakeWordPhase, setWakeWordPhase] = useState<"wake" | "command" | "paused">("wake");
+  const [wakeWordPausedAfterAborts, setWakeWordPausedAfterAborts] = useState(false);
   const [wakeWordError, setWakeWordError] = useState("");
   const [wakeWordNotice, setWakeWordNotice] = useState("");
   const [error, setError] = useState("");
@@ -374,6 +378,10 @@ export default function InboxPage() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const pushToTalkRecorderRef = useRef<MediaRecorder | null>(null);
+  const pushToTalkStreamRef = useRef<MediaStream | null>(null);
+  const pushToTalkChunksRef = useRef<Blob[]>([]);
+  const pushToTalkTimeoutRef = useRef<number | null>(null);
   const replyRecorderRef = useRef<MediaRecorder | null>(null);
   const replyStreamRef = useRef<MediaStream | null>(null);
   const replyChunksRef = useRef<Blob[]>([]);
@@ -387,9 +395,11 @@ export default function InboxPage() {
   const audioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const audioSourceElementRef = useRef<HTMLAudioElement | null>(null);
   const analyserFrameRef = useRef<number | null>(null);
-  const wakeWordRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const activeRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const isListeningRef = useRef(false);
   const wakeWordCommandPendingRef = useRef(false);
+  const consecutiveAbortedErrorsRef = useRef(0);
+  const wakeWordAbortPausedRef = useRef(false);
   const wakeWordRestartTimeoutRef = useRef<number | null>(null);
   const wakeWordCommandTimeoutRef = useRef<number | null>(null);
   const wakeWordGenerationRef = useRef(0);
@@ -470,21 +480,22 @@ export default function InboxPage() {
         activeLanguageTranslation?.summary ?? activeEmail.summary,
       ].filter(Boolean).join(" ")
     : "";
-  const turnTakingState: "Idle" | "Speaking" | "Listening" | "Thinking" = recording
+  const turnTakingState: "Idle" | "Speaking" | "Listening" | "Thinking" = recording || pushToTalkRecording
     ? "Listening"
-    : voiceBusy || browserSpeechBusy || speechBusy || draftingReply || Object.values(dictatingIds).some(Boolean) || Object.values(translatingIds).some(Boolean)
+    : voiceBusy || browserSpeechBusy || pushToTalkBusy || speechBusy || draftingReply || Object.values(dictatingIds).some(Boolean) || Object.values(translatingIds).some(Boolean)
       ? "Thinking"
       : isPlaying ? "Speaking" : "Idle";
   const wakeWordListenerPaused = isPlaying || speechBusy || recording || voiceBusy
-    || browserSpeechBusy || replyRecordingId !== null || wakeWordPhase === "paused";
+    || browserSpeechBusy || pushToTalkBusy || replyRecordingId !== null || wakeWordPhase === "paused";
   wakeWordEnabledRef.current = wakeWordEnabled;
   wakeWordListenerPausedRef.current = wakeWordListenerPaused;
+  wakeWordAbortPausedRef.current = wakeWordPausedAfterAborts;
   const voiceAuraState = turnTakingState.toLowerCase();
   const courierState = inboxZero
     ? "complete"
-    : recording
+    : recording || pushToTalkRecording
       ? "listening"
-      : voiceBusy || browserSpeechBusy || speechBusy || draftingReply
+      : voiceBusy || browserSpeechBusy || pushToTalkBusy || speechBusy || draftingReply
         ? "thinking"
         : isPlaying || briefingActive
           ? "speaking"
@@ -834,6 +845,30 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
+    const disposeRecognition = (recognition: SpeechRecognitionLike) => {
+      recognition.onresult = null;
+      recognition.onstart = null;
+      recognition.onaudiostart = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.abort();
+      } catch {
+        // The recognition service may already have stopped.
+      }
+    };
+
+    if (wakeWordRestartTimeoutRef.current !== null) {
+      window.clearTimeout(wakeWordRestartTimeoutRef.current);
+      wakeWordRestartTimeoutRef.current = null;
+    }
+    const previousRecognition = activeRecognitionRef.current;
+    if (previousRecognition) {
+      activeRecognitionRef.current = null;
+      isListeningRef.current = false;
+      disposeRecognition(previousRecognition);
+    }
+
     if (!wakeWordEnabled) {
       wakeWordCommandPendingRef.current = false;
       if (wakeWordCommandTimeoutRef.current !== null) {
@@ -851,6 +886,10 @@ export default function InboxPage() {
       setWakeWordNotice("Wake Word is not supported in this browser.");
       return;
     }
+    if (wakeWordPausedAfterAborts) {
+      setWakeWordPhase("paused");
+      return;
+    }
     if (wakeWordListenerPaused) {
       setWakeWordPhase(wakeWordCommandPendingRef.current ? "command" : "paused");
       return;
@@ -861,8 +900,9 @@ export default function InboxPage() {
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = languageMode === "hi-IN" ? "hi-IN" : "en-IN";
-    wakeWordRecognitionRef.current = recognition;
+    activeRecognitionRef.current = recognition;
     setWakeWordPhase(wakeWordCommandPendingRef.current ? "command" : "wake");
+    let lastRecognitionError = "";
 
     const reportStartError = (startError: unknown) => {
       isListeningRef.current = false;
@@ -879,6 +919,7 @@ export default function InboxPage() {
     };
 
     const startRecognition = () => {
+      if (activeRecognitionRef.current !== recognition || wakeWordAbortPausedRef.current) return;
       if (isListeningRef.current) {
         console.info("[Wake Word] SpeechRecognition start skipped; already listening");
         return;
@@ -911,6 +952,7 @@ export default function InboxPage() {
       }
       const normalized = normalizeWakeTranscript(transcript);
       if (!normalized) return;
+      consecutiveAbortedErrorsRef.current = 0;
 
       const wakePhrase = /\b(?:(?:hey|hello|ok)\s+)?mailbox\b|मेलबॉक्स/u.exec(normalized);
       if (!wakeWordCommandPendingRef.current) {
@@ -947,11 +989,34 @@ export default function InboxPage() {
 
     recognition.onerror = (event) => {
       isListeningRef.current = false;
-      console.error("[Wake Word] SpeechRecognition onerror", {
-        error: event.error,
-        message: event.message,
-      });
-      setWakeWordError(event.error);
+      lastRecognitionError = event.error;
+      if (event.error === "no-speech") {
+        consecutiveAbortedErrorsRef.current = 0;
+        console.debug("[Wake Word] SpeechRecognition no-speech; will retry", { message: event.message });
+        setWakeWordError("");
+      } else if (event.error === "aborted") {
+        consecutiveAbortedErrorsRef.current += 1;
+        console.debug("[Wake Word] SpeechRecognition aborted", {
+          consecutive: consecutiveAbortedErrorsRef.current,
+          message: event.message,
+        });
+        if (consecutiveAbortedErrorsRef.current >= 3) {
+          wakeWordAbortPausedRef.current = true;
+          setWakeWordPausedAfterAborts(true);
+          setWakeWordPhase("paused");
+          setWakeWordError("");
+          setWakeWordNotice("");
+        } else {
+          setWakeWordError(event.error);
+        }
+      } else {
+        consecutiveAbortedErrorsRef.current = 0;
+        console.error("[Wake Word] SpeechRecognition onerror", {
+          error: event.error,
+          message: event.message,
+        });
+        setWakeWordError(event.error);
+      }
       if (["not-allowed", "service-not-allowed", "audio-capture"].includes(event.error)) {
         wakeWordCommandPendingRef.current = false;
         setWakeWordEnabled(false);
@@ -967,18 +1032,16 @@ export default function InboxPage() {
     recognition.onend = () => {
       console.info("[Wake Word] SpeechRecognition onend");
       isListeningRef.current = false;
-      if (!wakeWordEnabledRef.current || wakeWordListenerPausedRef.current
+      if (activeRecognitionRef.current !== recognition || wakeWordAbortPausedRef.current
+        || !wakeWordEnabledRef.current || wakeWordListenerPausedRef.current
         || wakeWordGenerationRef.current !== generation) return;
-      if (wakeWordRestartTimeoutRef.current !== null) {
-        window.clearTimeout(wakeWordRestartTimeoutRef.current);
-      }
       wakeWordRestartTimeoutRef.current = window.setTimeout(() => {
         wakeWordRestartTimeoutRef.current = null;
         if (!wakeWordEnabledRef.current || wakeWordListenerPausedRef.current
           || wakeWordGenerationRef.current !== generation
-          || wakeWordRecognitionRef.current !== recognition) return;
+          || activeRecognitionRef.current !== recognition || wakeWordAbortPausedRef.current) return;
         startRecognition();
-      }, 250);
+      }, lastRecognitionError === "no-speech" || lastRecognitionError === "aborted" ? 600 : 250);
     };
 
     wakeWordRestartTimeoutRef.current = window.setTimeout(() => {
@@ -993,19 +1056,10 @@ export default function InboxPage() {
         window.clearTimeout(wakeWordRestartTimeoutRef.current);
         wakeWordRestartTimeoutRef.current = null;
       }
-      recognition.onresult = null;
-      recognition.onstart = null;
-      recognition.onaudiostart = null;
-      recognition.onerror = null;
-      recognition.onend = null;
-      try {
-        recognition.stop();
-      } catch {
-        // The recognition service may already have stopped.
-      }
-      if (wakeWordRecognitionRef.current === recognition) wakeWordRecognitionRef.current = null;
+      disposeRecognition(recognition);
+      if (activeRecognitionRef.current === recognition) activeRecognitionRef.current = null;
     };
-  }, [languageMode, playWakeWordChime, wakeWordEnabled, wakeWordListenerPaused]);
+  }, [languageMode, playWakeWordChime, wakeWordPausedAfterAborts, wakeWordEnabled, wakeWordListenerPaused]);
 
   const activeCourierDropId = courierDropQueue[0] ?? null;
   const visibleCourier = courierWalker ?? {
@@ -1146,7 +1200,13 @@ export default function InboxPage() {
     return () => {
       audioRef.current?.pause();
       streamRef.current?.getTracks().forEach((track) => track.stop());
+      pushToTalkStreamRef.current?.getTracks().forEach((track) => track.stop());
       replyStreamRef.current?.getTracks().forEach((track) => track.stop());
+      if (pushToTalkTimeoutRef.current !== null) window.clearTimeout(pushToTalkTimeoutRef.current);
+      if (pushToTalkRecorderRef.current?.state === "recording") {
+        pushToTalkRecorderRef.current.onstop = null;
+        pushToTalkRecorderRef.current.stop();
+      }
       if (replyRecorderRef.current?.state === "recording") {
         replyRecorderRef.current.onstop = null;
         replyRecorderRef.current.stop();
@@ -1964,8 +2024,20 @@ export default function InboxPage() {
   };
 
   function toggleWakeWord() {
+    if (wakeWordEnabled && wakeWordPausedAfterAborts) {
+      consecutiveAbortedErrorsRef.current = 0;
+      wakeWordAbortPausedRef.current = false;
+      setWakeWordPausedAfterAborts(false);
+      setWakeWordError("");
+      setWakeWordNotice("");
+      setWakeWordPhase("wake");
+      return;
+    }
     if (wakeWordEnabled) {
       wakeWordCommandPendingRef.current = false;
+      consecutiveAbortedErrorsRef.current = 0;
+      wakeWordAbortPausedRef.current = false;
+      setWakeWordPausedAfterAborts(false);
       setWakeWordEnabled(false);
       setWakeWordPhase("wake");
       return;
@@ -1976,6 +2048,10 @@ export default function InboxPage() {
       return;
     }
     wakeWordCommandPendingRef.current = false;
+    consecutiveAbortedErrorsRef.current = 0;
+    wakeWordAbortPausedRef.current = false;
+    setWakeWordPausedAfterAborts(false);
+    setWakeWordError("");
     setWakeWordSupported(true);
     setWakeWordNotice("");
     setWakeWordPhase("wake");
@@ -2116,6 +2192,129 @@ export default function InboxPage() {
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
       setError(recordError instanceof Error ? recordError.message : "Microphone permission was denied.");
+    }
+  }
+
+  async function processPushToTalkCommand(blob: Blob) {
+    if (!sessionId) {
+      setWakeWordNotice("Your private inbox session is not ready yet.");
+      setPushToTalkBusy(false);
+      return;
+    }
+
+    try {
+      const file = new File([blob], `voice-command.${audioExtension(blob.type)}`, {
+        type: blob.type || "audio/webm",
+      });
+      const form = new FormData();
+      form.append("audio", file);
+      form.append("language_code", languageMode === "hi-IN" || languageMode === "hinglish" ? "hi-IN" : "en-IN");
+      form.append("mode", "codemix");
+      form.append("session_id", sessionId);
+      const transcriptionResponse = await fetch(`${API_BASE}/voice/dictate`, { method: "POST", body: form });
+      if (!transcriptionResponse.ok) throw new Error(await responseError(transcriptionResponse));
+      const transcription = (await transcriptionResponse.json()) as DictateResponse;
+      const transcript = transcription.text.trim();
+      if (!transcript) throw new Error("No speech was recognized. Tap the mic and try again.");
+      await handleWakeWordInstruction(transcript);
+    } catch (commandError) {
+      setWakeWordNotice(commandError instanceof Error
+        ? commandError.message
+        : "Could not transcribe that voice command.");
+    } finally {
+      setPushToTalkBusy(false);
+    }
+  }
+
+  function abortActiveWakeWordRecognition() {
+    if (wakeWordRestartTimeoutRef.current !== null) {
+      window.clearTimeout(wakeWordRestartTimeoutRef.current);
+      wakeWordRestartTimeoutRef.current = null;
+    }
+    const recognition = activeRecognitionRef.current;
+    if (!recognition) return;
+    activeRecognitionRef.current = null;
+    isListeningRef.current = false;
+    recognition.onresult = null;
+    recognition.onstart = null;
+    recognition.onaudiostart = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    try {
+      recognition.abort();
+    } catch {
+      // Recognition may already have stopped while the recorder was starting.
+    }
+  }
+
+  async function togglePushToTalk() {
+    const activeRecorder = pushToTalkRecorderRef.current;
+    if (activeRecorder?.state === "recording") {
+      if (pushToTalkTimeoutRef.current !== null) {
+        window.clearTimeout(pushToTalkTimeoutRef.current);
+        pushToTalkTimeoutRef.current = null;
+      }
+      activeRecorder.stop();
+      return;
+    }
+    if (pushToTalkBusy || voiceBusy) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setWakeWordNotice("Push-to-Talk recording is not supported in this browser.");
+      return;
+    }
+    if (!sessionId) {
+      setWakeWordNotice("Your private inbox session is not ready yet.");
+      return;
+    }
+
+    setWakeWordNotice("");
+    setPushToTalkBusy(true);
+    setPushToTalkRecording(false);
+    wakeWordListenerPausedRef.current = true;
+    abortActiveWakeWordRecognition();
+    audioRef.current?.pause();
+    window.speechSynthesis?.cancel();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      pushToTalkStreamRef.current = stream;
+      pushToTalkChunksRef.current = [];
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]
+        .find((candidate) => MediaRecorder.isTypeSupported(candidate));
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      pushToTalkRecorderRef.current = recorder;
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data.size > 0) pushToTalkChunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => {
+        if (pushToTalkTimeoutRef.current !== null) {
+          window.clearTimeout(pushToTalkTimeoutRef.current);
+          pushToTalkTimeoutRef.current = null;
+        }
+        stream.getTracks().forEach((track) => track.stop());
+        pushToTalkStreamRef.current = null;
+        setPushToTalkRecording(false);
+        const recordingBlob = new Blob(pushToTalkChunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        if (recordingBlob.size > 0) void processPushToTalkCommand(recordingBlob);
+        else {
+          setPushToTalkBusy(false);
+          setWakeWordNotice("No audio was recorded. Tap the mic and try again.");
+        }
+      };
+      recorder.start();
+      setPushToTalkRecording(true);
+      pushToTalkTimeoutRef.current = window.setTimeout(() => {
+        pushToTalkTimeoutRef.current = null;
+        if (recorder.state === "recording") recorder.stop();
+      }, 6000);
+    } catch (recordError) {
+      pushToTalkStreamRef.current?.getTracks().forEach((track) => track.stop());
+      pushToTalkStreamRef.current = null;
+      setPushToTalkBusy(false);
+      setWakeWordNotice(recordError instanceof Error
+        ? recordError.message
+        : "Microphone permission was denied.");
     }
   }
 
@@ -3274,26 +3473,47 @@ export default function InboxPage() {
                     >
                       <span aria-hidden="true">{wakeWordEnabled ? "◉" : "◎"}</span>Wake Word
                     </button>
-                    {(wakeWordEnabled || wakeWordSupported === false || (wakeWordSupported && Boolean(wakeWordError))) && (
-                      <span
-                        className={`triage-wake-word-status ${wakeWordPhase === "command" && wakeWordEnabled ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""} ${wakeWordSupported === false ? "is-unsupported" : ""} ${wakeWordError ? "has-error" : ""}`}
+                    <button
+                      aria-label={pushToTalkRecording ? "Stop recording and send voice command" : "Start Push-to-Talk voice command"}
+                      aria-pressed={pushToTalkRecording}
+                      className={`triage-push-to-talk ${pushToTalkRecording ? "is-recording" : ""}`}
+                      disabled={!sessionId || voiceBusy || (pushToTalkBusy && !pushToTalkRecording)}
+                      onClick={() => void togglePushToTalk()}
+                      title={pushToTalkRecording ? "Tap to send your command" : "Record a command; tap again to send, or wait up to six seconds"}
+                      type="button"
+                    >
+                      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="12" rx="3" stroke="currentColor" strokeWidth="1.8" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-4 0h8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
+                      {pushToTalkRecording ? "Tap to send" : pushToTalkBusy ? "Transcribing…" : "Hold / Tap to Command"}
+                    </button>
+                    {(wakeWordEnabled || wakeWordSupported === false || (wakeWordSupported && Boolean(wakeWordError)) || wakeWordPausedAfterAborts) && (
+                      <button
+                        className={`triage-wake-word-status ${wakeWordPhase === "command" && wakeWordEnabled ? "is-listening" : ""} ${wakeWordListenerPaused ? "is-paused" : ""} ${wakeWordPausedAfterAborts ? "is-error-paused" : ""} ${wakeWordSupported === false ? "is-unsupported" : ""} ${wakeWordError ? "has-error" : ""}`}
                         role="status"
+                        disabled={!wakeWordPausedAfterAborts}
+                        onClick={toggleWakeWord}
                         aria-live="polite"
-                        title={wakeWordSupported === false ? "This browser does not support the microphone recognition API" : wakeWordError || (wakeWordListenerPaused ? "Wake listener pauses during playback and microphone recording" : "Listening for the wake phrase")}
+                        title={wakeWordPausedAfterAborts ? "Click to restart Wake Word listening" : wakeWordSupported === false ? "This browser does not support the microphone recognition API" : wakeWordError || (wakeWordListenerPaused ? "Wake listener pauses during playback and microphone recording" : "Listening for the wake phrase")}
+                        type="button"
                       >
                         <i />{wakeWordSupported === false
                           ? "Mic API unsupported"
+                          : wakeWordPausedAfterAborts
+                            ? "Paused — click to retry"
                           : wakeWordPhase === "command" && wakeWordEnabled
                             ? "Listening..."
                             : browserSpeechBusy
                               ? "Speaking..."
+                              : pushToTalkRecording
+                                ? "Push-to-Talk recording"
+                                : pushToTalkBusy
+                                  ? "Transcribing command"
                               : voiceBusy
                                 ? "Thinking..."
                                 : wakeWordListenerPaused
                                   ? "Paused during playback"
                                   : "Say 'Hey Mailbox'"}
-                        {wakeWordError && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
-                      </span>
+                        {wakeWordError && !wakeWordPausedAfterAborts && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
+                      </button>
                     )}
                     <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
                   </div>
@@ -3417,12 +3637,12 @@ export default function InboxPage() {
           <aside className="triage-assistant" aria-label="Hands-free voice assistant">
             <div className="triage-assistant-heading"><div><p className="triage-eyebrow">MAILBOX VOICE</p><h2>Hands-free assistant</h2></div><span className={`triage-turn-state state-${turnTakingState.toLowerCase()}`}><i />{turnTakingState}</span></div>
             <div className="triage-aura-wrap">
-              <div ref={voiceOrbRef} className={`voice-orb triage-aura ${recording ? "is-listening" : isPlaying ? "is-playing" : ""} ${inboxZero ? "is-inbox-zero" : ""}`} data-state={inboxZero ? "complete" : voiceAuraState} role="img" aria-label={recording ? "Listening for a voice command" : isPlaying ? "Reading an email aloud" : "Voice assistant ready"}>
+              <div ref={voiceOrbRef} className={`voice-orb triage-aura ${recording || pushToTalkRecording ? "is-listening" : isPlaying ? "is-playing" : ""} ${inboxZero ? "is-inbox-zero" : ""}`} data-state={inboxZero ? "complete" : voiceAuraState} role="img" aria-label={recording || pushToTalkRecording ? "Listening for a voice command" : isPlaying ? "Reading an email aloud" : "Voice assistant ready"}>
                 <svg className="voice-aura-svg" viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="triage-aura-line" x1="0" x2="1" y1="0" y2="1"><stop offset="0%" stopColor="#b7a8ff" /><stop offset="100%" stopColor="#6f68d8" /></linearGradient><radialGradient id="triage-aura-core"><stop offset="0%" stopColor="#fff" stopOpacity=".9" /><stop offset="70%" stopColor="#aaa0fa" stopOpacity=".35" /><stop offset="100%" stopColor="#aaa0fa" stopOpacity="0" /></radialGradient></defs><circle className="aura-core-fill" cx="50" cy="50" r="34" fill="url(#triage-aura-core)" /><ellipse className="aura-orbit aura-orbit-one" cx="50" cy="50" rx="41" ry="25" /><ellipse className="aura-orbit aura-orbit-two" cx="50" cy="50" rx="42" ry="25" /><path className="aura-current" d="M50 8 C66 22 75 29 92 50 C75 68 66 78 50 92 C34 77 25 68 8 50 C25 32 35 21 50 8Z" /></svg>
                 <div className="voice-orb-core"><div className="orb-bars">{Array.from({ length: 7 }, (_, index) => <span key={index} />)}</div></div>
               </div>
             </div>
-            <p className="triage-assistant-status">{inboxZero ? "All clear. Quiet again." : recording ? "Listening for your command…" : voiceBusy ? "Understanding your request…" : isPlaying ? "Reading your email summary" : "Ready when you are"}</p>
+            <p className="triage-assistant-status">{inboxZero ? "All clear. Quiet again." : recording || pushToTalkRecording ? "Listening for your command…" : pushToTalkBusy ? "Transcribing your command…" : voiceBusy ? "Understanding your request…" : browserSpeechBusy ? "Speaking your response…" : isPlaying ? "Reading your email summary" : "Ready when you are"}</p>
             <div className="triage-active-email"><span>ACTIVE EMAIL</span><strong>{activeEmail?.subject ?? "Select an email to begin"}</strong><p>{activeEmail?.sender ?? "Your voice queue is ready"}</p>{activeEmail && <button onClick={togglePlayback} type="button">{isPlaying ? "Ⅱ Pause summary" : "▶ Listen to summary"}</button>}</div>
             <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div>{voiceResult && <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p></>}{activeEmail ? <p className="triage-transcript-reply">Spoken briefing · {currentCaption}</p> : !voiceResult ? <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p> : null}</div>
             <div className="triage-command-chips" aria-label="Voice command shortcuts">

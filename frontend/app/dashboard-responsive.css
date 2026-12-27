@@ -538,7 +538,30 @@
 .triage-wake-word-toggle.is-active > span { color: #4f46e5; }
 .triage-wake-word-toggle:disabled { cursor: not-allowed; opacity: .48; }
 
+.triage-push-to-talk {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  transition: color .18s ease, border-color .18s ease, background-color .18s ease;
+}
+
+.triage-push-to-talk svg { width: 17px; height: 17px; flex: 0 0 auto; }
+.triage-push-to-talk:hover:not(:disabled) { border-color: #a5b4fc; color: #4338ca; }
+.triage-push-to-talk.is-recording { border-color: #fda4af; color: #b42338; background: #fff1f2; }
+.triage-push-to-talk:disabled { cursor: not-allowed; opacity: .52; }
+
 .triage-wake-word-status {
+  appearance: none;
   display: inline-flex;
   min-height: 34px;
   align-items: center;
@@ -550,6 +573,7 @@
   background: #f1faf5;
   font-size: 12px;
   font-weight: 650;
+  font-family: inherit;
   white-space: nowrap;
 }
 
@@ -562,6 +586,8 @@
 .triage-wake-word-status.is-unsupported i,
 .triage-wake-word-status.has-error i { background: #d97706; box-shadow: 0 0 0 3px rgb(217 119 6 / 12%); }
 .triage-wake-word-error { color: #9a4f18; }
+.triage-wake-word-status:disabled { cursor: default; }
+.triage-wake-word-status.is-error-paused { cursor: pointer; border-color: #f1d4b8; color: #9a4f18; background: #fff8f0; opacity: 1; }
 
 :root[data-theme="dark"] .triage-wake-word-toggle {
   border-color: var(--border-subtle);
@@ -585,6 +611,24 @@
   border-color: rgb(165 158 255 / 28%);
   color: #d7d4ff;
   background: rgb(99 102 241 / 16%);
+}
+
+:root[data-theme="dark"] .triage-push-to-talk {
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+
+:root[data-theme="dark"] .triage-push-to-talk.is-recording {
+  border-color: rgb(251 113 133 / 35%);
+  color: #fecdd3;
+  background: rgb(244 63 94 / 13%);
+}
+
+:root[data-theme="dark"] .triage-wake-word-status.is-error-paused {
+  border-color: rgb(251 191 36 / 28%);
+  color: #fcd9a8;
+  background: rgb(217 119 6 / 13%);
 }
 
 :root[data-theme="dark"] .triage-wake-word-status.is-unsupported,
