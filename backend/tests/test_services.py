@@ -24,9 +24,13 @@ from backend.app.services.sarvam_client import (
     add_briefing_transition,
     normalize_full_email_text,
     normalize_spoken_text,
+    normalize_vibe_spoken_text,
+    normalize_voice_vibe,
     noise_summary_result,
+    _summary_messages,
     _split_full_email_for_bulbul,
     _split_text_into_bulbul_sentences,
+    _voice_agent_system_prompt,
 )
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
@@ -72,6 +76,41 @@ def test_assign_bucket_uses_confidence_gate_and_thresholds(
 
 def test_bucket_priority_rank() -> None:
     assert [bucket_priority_rank(bucket) for bucket in TriageBucket] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(
+    ("voice_vibe", "expected"),
+    [
+        ("executive", "executive"),
+        (" warm ", "warm"),
+        ("BIDU", "bidu"),
+        ("hinglish", "hinglish"),
+        ("unsupported-local-tone", "executive"),
+        ("", "executive"),
+    ],
+)
+def test_voice_vibe_normalization_has_safe_default(voice_vibe: str, expected: str) -> None:
+    assert normalize_voice_vibe(voice_vibe) == expected
+
+
+def test_voice_vibe_profiles_shape_summary_and_voice_agent_prompts() -> None:
+    executive = _summary_messages("Recruiter", "Interview", "Confirm by 2 PM", "en-IN", "URGENT", "executive")
+    bidu = _summary_messages("Recruiter", "Interview", "Confirm by 2 PM", "en-IN", "URGENT", "bidu")
+    hinglish = _summary_messages("Recruiter", "Interview", "Confirm by 2 PM", "en-IN", "URGENT", "hinglish")
+
+    assert "crisp, neutral, and direct" in executive[1][0]["content"]
+    assert "casual buddy energy" in bidu[1][0]["content"]
+    assert "standard spelling" in bidu[1][0]["content"]
+    assert "natural English-Hindi mix" in hinglish[1][0]["content"]
+    assert "casual buddy energy" in _voice_agent_system_prompt("bidu")
+    assert "crisp, neutral" in _voice_agent_system_prompt("not-supported")
+
+
+def test_vibe_tts_normalization_cleans_shorthand_without_erasing_buddy_tone() -> None:
+    assert normalize_vibe_spoken_text("Plz send it tmrw, thx yaaar!", "bidu") == (
+        "Please send it tomorrow, thanks yaar!"
+    )
+    assert normalize_vibe_spoken_text("Plz send it tmrw", "executive") == "Plz send it tmrw"
 
 
 def test_email_new_since_uses_received_at_then_created_at() -> None:
@@ -1648,7 +1687,7 @@ def test_localized_briefing_skips_translation_and_105b_for_noise(
         "action_item": None,
         "deadline": None,
     }
-    assert document["spoken_summaries"]["v10_language_grounded:hi-IN"] == result["spoken_summary"]
+    assert document["spoken_summaries"]["v11_voice_vibe:hi-IN:executive"] == result["spoken_summary"]
     assert len(updates) == 1
 
 
@@ -1739,9 +1778,9 @@ def test_localized_briefing_translates_full_email_before_summary_and_caches_by_v
         "Prism-extracted attachment text:\nDeadline details are in the attachment.",
     )
     assert [operation[0] for operation in operations].count("translate") == 2
-    assert document["spoken_summaries"]["v10_language_grounded:mr-IN"] == marathi["spoken_summary"]
-    assert document["spoken_summaries"]["v10_language_grounded:hi-IN"] == hindi["spoken_summary"]
-    assert document["summary_version"] == "v10_language_grounded"
+    assert document["spoken_summaries"]["v11_voice_vibe:mr-IN:executive"] == marathi["spoken_summary"]
+    assert document["spoken_summaries"]["v11_voice_vibe:hi-IN:executive"] == hindi["spoken_summary"]
+    assert document["summary_version"] == "v11_voice_vibe"
     assert document["spoken_summary"] == english["spoken_summary"]
 
 
@@ -1954,3 +1993,55 @@ def test_async_saaras_and_dictate_use_pooled_multipart_requests() -> None:
 
     assert asyncio.run(exercise_shared_pool()) == ("next", "Please send the file.")
     assert paths == ["/speech-to-text", "/v2/dictate"]
+
+
+def test_spoken_summary_cache_separates_voice_vibe_presets(monkeypatch: pytest.MonkeyPatch) -> None:
+    stored_updates: list[dict[str, Any]] = []
+    summary_vibes: list[str] = []
+
+    class FakeCollection:
+        async def update_one(self, _query: dict[str, Any], update: dict[str, Any]) -> None:
+            stored_updates.append(update)
+
+    class FakeSarvam:
+        @staticmethod
+        def translate_full_content(text: str, language: str) -> str:
+            return text
+
+        @staticmethod
+        def summarize_email_105b(
+            _sender: str,
+            _subject: str,
+            _body: str,
+            _language: str,
+            _priority: str,
+            *,
+            voice_vibe: str = "executive",
+            **_kwargs: Any,
+        ) -> dict[str, str | None]:
+            summary_vibes.append(voice_vibe)
+            return {"spoken_summary": f"{voice_vibe} summary.", "action_item": None, "deadline": None}
+
+    monkeypatch.setattr(db, "get_emails_collection", lambda: FakeCollection())
+    document = {
+        "id": "vibe-cache-email",
+        "session_id": "vibe-cache-session",
+        "sender": "Recruiter",
+        "subject": "Interview time",
+        "body_clean": "Please confirm by 2 PM today.",
+        "bucket": "URGENT",
+        "summary_version": "v10_language_grounded",
+    }
+
+    warm = asyncio.run(generate_spoken_briefing(document, "en-IN", FakeSarvam(), voice_vibe="warm"))
+    bidu = asyncio.run(generate_spoken_briefing(document, "en-IN", FakeSarvam(), voice_vibe="bidu"))
+    repeated_warm = asyncio.run(generate_spoken_briefing(document, "en-IN", FakeSarvam(), voice_vibe="warm"))
+
+    assert warm["spoken_summary"] == "warm summary."
+    assert bidu["spoken_summary"] == "bidu summary."
+    assert repeated_warm == warm
+    assert summary_vibes == ["warm", "bidu"]
+    assert document["spoken_summaries"]["v11_voice_vibe:en-IN:warm"] == "warm summary."
+    assert document["spoken_summaries"]["v11_voice_vibe:en-IN:bidu"] == "bidu summary."
+    assert document["summary_version"] == "v10_language_grounded"
+    assert len(stored_updates) == 2

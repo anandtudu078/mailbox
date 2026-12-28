@@ -9,6 +9,13 @@ type QueueFilter = (typeof QUEUE_FILTERS)[number];
 const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop"] as const;
 type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 type BriefingPosition = "first" | "middle" | "last";
+const VOICE_VIBE_PRESETS = [
+  { id: "executive", label: "Executive", pace: 1, description: "Crisp, neutral, and direct" },
+  { id: "warm", label: "Warm", pace: 0.96, description: "Friendly, calm, and conversational" },
+  { id: "bidu", label: "Bidu", pace: 1.03, description: "Casual buddy energy with light Mumbai flavor" },
+  { id: "hinglish", label: "Hinglish", pace: 0.99, description: "Natural English-Hindi mix" },
+] as const;
+type VoiceVibe = (typeof VOICE_VIBE_PRESETS)[number]["id"];
 type BulbulCueId = "acknowledgement" | "full-mail-prompt" | "next-mail-prompt" | "paused" | "skip-noise";
 type QuickAction = { kind: "otp" | "amount" | "deadline"; label: string; value?: string };
 type ForwardingGuide = "gmail" | "outlook";
@@ -74,6 +81,7 @@ interface TranslationResult {
   summary: string;
   action_item: string | null;
   deadline?: string | null;
+  voice_vibe?: VoiceVibe;
 }
 
 interface DictateResponse {
@@ -148,6 +156,43 @@ const PLAYBACK_LANGUAGES = [
 ] as const;
 type PlaybackLanguage = (typeof PLAYBACK_LANGUAGES)[number]["code"];
 
+function isVoiceVibe(value: string): value is VoiceVibe {
+  return VOICE_VIBE_PRESETS.some((preset) => preset.id === value);
+}
+
+function getVoiceVibePreset(voiceVibe: VoiceVibe) {
+  return VOICE_VIBE_PRESETS.find((preset) => preset.id === voiceVibe) ?? VOICE_VIBE_PRESETS[0];
+}
+
+function getVoiceOutputLanguage(language: PlaybackLanguage, voiceVibe: VoiceVibe): PlaybackLanguage {
+  return voiceVibe === "hinglish" ? "hinglish" : language;
+}
+
+function getPriorityPace(bucket?: Bucket): number {
+  if (bucket === "URGENT") return 1.05;
+  if (bucket === "UNCERTAIN") return 0.97;
+  if (bucket === "NOISE") return 1.06;
+  return 1;
+}
+
+function getEffectivePlaybackRate(speed: number, voiceVibe: VoiceVibe, bucket?: Bucket): number {
+  return Math.min(2, Math.max(0.85, speed * getVoiceVibePreset(voiceVibe).pace * getPriorityPace(bucket)));
+}
+
+function getMatchingTranslation(
+  translations: Record<string, TranslationResult>,
+  emailId: string | null | undefined,
+  language: PlaybackLanguage,
+  voiceVibe: VoiceVibe,
+): TranslationResult | undefined {
+  if (!emailId) return undefined;
+  const translation = translations[emailId];
+  if (translation?.target_language_code !== language) return undefined;
+  return translation.voice_vibe === voiceVibe || (voiceVibe === "executive" && !translation.voice_vibe)
+    ? translation
+    : undefined;
+}
+
 function localizedSpeechFallback(english: string, hindi: string, language: PlaybackLanguage): string {
   if (language === "en-IN") return english;
   if (language === "hi-IN" || language === "hinglish") return hindi;
@@ -159,6 +204,7 @@ const SESSION_STORAGE_KEY = "mailbox_session_id";
 const AUTH_TOKEN_STORAGE_KEY = "mailbox_guest_token";
 const THEME_STORAGE_KEY = "mailbox_theme";
 const PLAYBACK_SPEED_STORAGE_KEY = "mailbox_playback_speed";
+const VOICE_VIBE_STORAGE_KEY = "mailbox_voice_vibe";
 const SENSITIVE_PREVIEW_STORAGE_KEY = "mailbox_auto_blur_sensitive_previews";
 const DEFAULT_INBOUND_EMAIL_DOMAIN = process.env.NEXT_PUBLIC_INBOUND_EMAIL_DOMAIN || "yiacaliesi.resend.app";
 const PLAYBACK_SPEEDS = [1, 1.25, 1.5, 2] as const;
@@ -185,8 +231,13 @@ function getBriefingPosition(index: number, total: number): BriefingPosition {
   return "middle";
 }
 
-function getBriefingAudioKey(emailId: string, language: PlaybackLanguage, position: BriefingPosition): string {
-  return `${emailId}:${language}:${position}`;
+function getBriefingAudioKey(
+  emailId: string,
+  language: PlaybackLanguage,
+  position: BriefingPosition,
+  voiceVibe: VoiceVibe,
+): string {
+  return `${emailId}:${language}:${voiceVibe}:${position}`;
 }
 
 function normalizeWakeTranscript(transcript: string): string {
@@ -425,6 +476,8 @@ export default function InboxPage() {
   const [queueMode, setQueueMode] = useState<"priority" | "unread">("priority");
   const [skipNoise, setSkipNoise] = useState(true);
   const [languageMode, setLanguageMode] = useState<PlaybackLanguage>("en-IN");
+  const [voiceVibe, setVoiceVibe] = useState<VoiceVibe>("executive");
+  const [voiceVibeReady, setVoiceVibeReady] = useState(false);
   const [doneEmailIds, setDoneEmailIds] = useState<string[]>([]);
   const [archivedEmailIds, setArchivedEmailIds] = useState<string[]>([]);
   const [focusMode, setFocusMode] = useState(false);
@@ -523,6 +576,9 @@ export default function InboxPage() {
   const wakeVADSetupRef = useRef(false);
   const wakeVADAudioContextRef = useRef<AudioContext | null>(null);
   const languageModeRef = useRef(languageMode);
+  const voiceVibeRef = useRef(voiceVibe);
+  const previousVoiceVibeRef = useRef<VoiceVibe>("executive");
+  const activePlaybackKindRef = useRef<"summary" | "full">("summary");
   const sessionIdRef = useRef(sessionId);
   const wakeWordInstructionRef = useRef<(transcript: string, turnId: number) => Promise<void>>(async () => undefined);
   const wakeWordGreetingRef = useRef<() => void>(() => undefined);
@@ -654,7 +710,10 @@ export default function InboxPage() {
 
   const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
+  const spokenLanguage = getVoiceOutputLanguage(languageMode, voiceVibe);
+  const activePlaybackRate = getEffectivePlaybackRate(playbackSpeed, voiceVibe, activeEmail?.bucket);
   const focusEmail = activeEmail ?? emails[0] ?? null;
+  const focusTranslation = getMatchingTranslation(translations, focusEmail?.id, spokenLanguage, voiceVibe);
   const replyModalEmail = emails.find((email) => email.id === replyModalEmailId) ?? null;
   const filteredEmails = useMemo(
     () => activeFilter === "ALL" ? emails : emails.filter((email) => email.bucket === activeFilter),
@@ -697,10 +756,7 @@ export default function InboxPage() {
       && email.id !== currentEmailId
       && !briefingClearedIds.includes(email.id)) ?? null
     : null;
-  const activeTranslation = activeEmail ? translations[activeEmail.id] : undefined;
-  const activeLanguageTranslation = activeTranslation?.target_language_code === languageMode
-    ? activeTranslation
-    : undefined;
+  const activeLanguageTranslation = getMatchingTranslation(translations, activeEmail?.id, spokenLanguage, voiceVibe);
   const currentCaption = activeEmail
     ? [
         activeLanguageTranslation?.summary ?? activeEmail.summary,
@@ -740,6 +796,7 @@ export default function InboxPage() {
   wakeVADRecordingRef.current = wakeVADRecording;
   wakeVADBusyRef.current = wakeVADBusy;
   languageModeRef.current = languageMode;
+  voiceVibeRef.current = voiceVibe;
   sessionIdRef.current = sessionId;
   const voiceAuraState = turnTakingState.toLowerCase();
   const courierState = inboxZero
@@ -1091,6 +1148,12 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
+    const savedVoiceVibe = window.localStorage.getItem(VOICE_VIBE_STORAGE_KEY);
+    if (savedVoiceVibe && isVoiceVibe(savedVoiceVibe)) setVoiceVibe(savedVoiceVibe);
+    setVoiceVibeReady(true);
+  }, []);
+
+  useEffect(() => {
     setAutoBlurSensitive(window.localStorage.getItem(SENSITIVE_PREVIEW_STORAGE_KEY) === "true");
     setTtlNow(Date.now());
     const interval = window.setInterval(() => setTtlNow(Date.now()), 60_000);
@@ -1100,6 +1163,10 @@ export default function InboxPage() {
   useEffect(() => {
     if (playbackSpeedReady) window.localStorage.setItem(PLAYBACK_SPEED_STORAGE_KEY, String(playbackSpeed));
   }, [playbackSpeed, playbackSpeedReady]);
+
+  useEffect(() => {
+    if (voiceVibeReady) window.localStorage.setItem(VOICE_VIBE_STORAGE_KEY, voiceVibe);
+  }, [voiceVibe, voiceVibeReady]);
 
   useEffect(() => {
     if (!themeReady) return;
@@ -1884,8 +1951,20 @@ export default function InboxPage() {
   }, [currentEmailId]);
 
   useEffect(() => {
-    if (audioRef.current) audioRef.current.playbackRate = playbackSpeed;
-  }, [playbackSpeed]);
+    if (audioRef.current) audioRef.current.playbackRate = activePlaybackRate;
+    if (cueAudioRef.current) cueAudioRef.current.playbackRate = activePlaybackRate;
+  }, [activePlaybackRate]);
+
+  useEffect(() => {
+    if (!voiceVibeReady) {
+      previousVoiceVibeRef.current = voiceVibe;
+      return;
+    }
+    if (previousVoiceVibeRef.current === voiceVibe) return;
+    previousVoiceVibeRef.current = voiceVibe;
+    if (!activeEmail || (activePlaybackKindRef.current === "full" && (isPlaying || speechBusy))) return;
+    void localizeEmail(activeEmail, languageMode);
+  }, [activeEmail, isPlaying, languageMode, speechBusy, voiceVibe, voiceVibeReady]);
 
   useEffect(() => {
     const orb = voiceOrbRef.current;
@@ -2193,6 +2272,7 @@ export default function InboxPage() {
     const query = new URLSearchParams({
       session_id: sessionId ?? "",
       language,
+      voice_vibe: voiceVibeRef.current,
     });
     return withRequestTimeout(
       VOICE_REQUEST_TIMEOUT_MS,
@@ -2202,7 +2282,7 @@ export default function InboxPage() {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ language }),
+            body: JSON.stringify({ language, voice_vibe: voiceVibeRef.current }),
             signal,
           },
         );
@@ -2241,7 +2321,12 @@ export default function InboxPage() {
     language: PlaybackLanguage,
     position?: BriefingPosition,
   ): string {
-    const query = new URLSearchParams({ lang: language, session_id: sessionId ?? "", stream: "true" });
+    const query = new URLSearchParams({
+      lang: language,
+      session_id: sessionId ?? "",
+      stream: "true",
+      voice_vibe: voiceVibeRef.current,
+    });
     if (position) query.set("position", position);
     if (email.bucket === "NOISE") query.set("inspect_noise", "true");
     return `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`;
@@ -2253,6 +2338,7 @@ export default function InboxPage() {
       session_id: sessionId ?? "",
       full: "true",
       stream: "true",
+      voice_vibe: voiceVibeRef.current,
     });
     return `${API_BASE}/dictate/${encodeURIComponent(email.id)}?${query.toString()}`;
   }
@@ -2262,7 +2348,7 @@ export default function InboxPage() {
     language: PlaybackLanguage,
     position: BriefingPosition,
   ): Promise<Blob> {
-    const key = getBriefingAudioKey(email.id, language, position);
+    const key = getBriefingAudioKey(email.id, language, position, voiceVibe);
     const existing = briefingAudioPromisesRef.current.get(key);
     if (existing) return existing;
 
@@ -2282,7 +2368,7 @@ export default function InboxPage() {
     position: BriefingPosition,
     externalSignal?: AbortSignal,
   ): Promise<Blob> {
-    const key = getBriefingAudioKey(email.id, language, position);
+    const key = getBriefingAudioKey(email.id, language, position, voiceVibe);
     const prefetched = briefingAudioPromisesRef.current.get(key);
     if (!prefetched) return fetchBriefingAudio(email, language, position, externalSignal);
     try {
@@ -2320,18 +2406,19 @@ export default function InboxPage() {
     setTranslatingIds((current) => ({ ...current, [email.id]: true }));
     setError("");
     try {
-      if (language === "en-IN") {
+      const requestedLanguage = getVoiceOutputLanguage(language, voiceVibe);
+      if (requestedLanguage === "en-IN" && voiceVibe === "executive") {
         setTranslations((current) => {
           const next = { ...current };
           delete next[email.id];
           return next;
         });
-        if (shouldResumePlayback) void playEmail(email, undefined, language, queuePosition);
+        if (shouldResumePlayback) void playEmail(email, undefined, requestedLanguage, queuePosition);
         return;
       }
-      const localized = await requestLocalizedBriefing(email, language);
+      const localized = await requestLocalizedBriefing(email, requestedLanguage);
       setTranslations((current) => ({ ...current, [email.id]: localized }));
-      if (shouldResumePlayback) void playEmail(email, localized, language, queuePosition);
+      if (shouldResumePlayback) void playEmail(email, localized, requestedLanguage, queuePosition);
     } catch (localizationError) {
       setError(localizationError instanceof Error
         ? localizationError.message
@@ -2367,7 +2454,8 @@ export default function InboxPage() {
       briefingAudioPromisesRef.current.clear();
     }
     const requestId = ++audioRequestIdRef.current;
-    const requestedLanguage = languageOverride ?? languageMode;
+    const requestedLanguage = getVoiceOutputLanguage(languageOverride ?? languageMode, voiceVibe);
+    activePlaybackKindRef.current = playbackKind;
     setError("");
     const playbackTurnId = setCurrentEmailId(email.id, "thinking");
     setPlaybackProgress(0);
@@ -2378,11 +2466,15 @@ export default function InboxPage() {
     if (queuePosition !== undefined) prefetchNextBriefingAudio(email.id, requestedLanguage);
     try {
       await prepareAudioContextForPlayback();
-      let translation = localizedOverride
-        ?? (translations[email.id]?.target_language_code === requestedLanguage
+      let translation = localizedOverride?.target_language_code === requestedLanguage
+        && (localizedOverride.voice_vibe === voiceVibe || (voiceVibe === "executive" && !localizedOverride.voice_vibe))
+        ? localizedOverride
+        : (translations[email.id]?.target_language_code === requestedLanguage
+          && (translations[email.id]?.voice_vibe === voiceVibe
+            || (voiceVibe === "executive" && !translations[email.id]?.voice_vibe))
           ? translations[email.id]
           : undefined);
-      if (playbackKind !== "full" && !translation && requestedLanguage !== "en-IN") {
+      if (playbackKind !== "full" && !translation && (requestedLanguage !== "en-IN" || voiceVibe !== "executive")) {
         setTranslatingIds((current) => ({ ...current, [email.id]: true }));
         try {
           translation = await requestLocalizedBriefing(email, requestedLanguage, requestController.signal);
@@ -2421,7 +2513,7 @@ export default function InboxPage() {
       player.crossOrigin = "anonymous";
       player.preload = "auto";
       player.src = audioUrl;
-      player.playbackRate = playbackSpeed;
+      player.playbackRate = getEffectivePlaybackRate(playbackSpeed, voiceVibe, email.bucket);
       audioRef.current = player;
       audioEmailIdRef.current = email.id;
       player.onplay = () => {
@@ -2722,9 +2814,11 @@ export default function InboxPage() {
       target = await toggleEmailFlag(target);
       spokenReply = `${target.flagged ? "Flagged" : "Removed the flag from"}: ${target.subject}.`;
     } else if (command === "repeat") {
-      spokenReply = `Repeating: ${target.subject}. ${activeTranslation?.summary ?? target.summary}`;
+      const localizedTarget = getMatchingTranslation(translations, target.id, spokenLanguage, voiceVibe);
+      spokenReply = `Repeating: ${target.subject}. ${localizedTarget?.summary ?? target.summary}`;
     } else if (command === "summarize") {
-      spokenReply = activeTranslation?.summary ?? target.summary;
+      const localizedTarget = getMatchingTranslation(translations, target.id, spokenLanguage, voiceVibe);
+      spokenReply = localizedTarget?.summary ?? target.summary;
     } else {
       spokenReply = "Playback stopped. Your place in the queue is saved.";
     }
@@ -2761,7 +2855,7 @@ export default function InboxPage() {
     const url = URL.createObjectURL(blob);
     const player = new Audio(url);
     player.preload = "auto";
-    player.playbackRate = playbackSpeed;
+    player.playbackRate = activePlaybackRate;
     cueAudioRef.current = player;
     cueAudioUrlRef.current = url;
     const cueTurnId = activePlaybackTurnRef.current.sequence;
@@ -2805,13 +2899,14 @@ export default function InboxPage() {
 
   function speakBrowserText(
     text: string,
-    requestedLanguage: string = languageMode,
+    requestedLanguage: string = spokenLanguage,
     usePreparedAcknowledgement = false,
     usePreparedBriefingFollowUp = false,
     usePreparedPaused = false,
     usePreparedNextPrompt = false,
   ): Promise<void> {
     if (typeof window === "undefined" || !text.trim()) return Promise.resolve();
+    const outputLanguage = voiceVibe === "hinglish" ? "hinglish" : requestedLanguage;
     const cueId: BulbulCueId | null = usePreparedAcknowledgement
       ? "acknowledgement"
       : usePreparedBriefingFollowUp
@@ -2822,20 +2917,20 @@ export default function InboxPage() {
             ? "paused"
             : null;
     if (cueId) {
-      const cueLanguage = isPlaybackLanguage(requestedLanguage) ? requestedLanguage : languageModeRef.current;
+      const cueLanguage = isPlaybackLanguage(outputLanguage) ? outputLanguage : spokenLanguage;
       return playBulbulCue(cueId, cueLanguage).catch((cueError: unknown) => {
         console.warn("Bulbul cue playback failed; using browser speech fallback", cueError);
         const fallbackText = cueLanguage === "hi-IN" || cueLanguage === "hinglish"
           ? cueId === "acknowledgement" ? "जी, बताइए।" : cueId === "paused" ? "रोक दिया।" : text
           : cueLanguage === "en-IN" ? text : "";
-        return speakBrowserText(fallbackText, requestedLanguage);
+        return speakBrowserText(fallbackText, outputLanguage);
       });
     }
     if (!window.speechSynthesis) return Promise.resolve();
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text.trim());
-    utterance.lang = requestedLanguage === "hinglish" ? "hi-IN" : requestedLanguage;
-    utterance.rate = 0.96;
+    utterance.lang = outputLanguage === "hinglish" ? "hi-IN" : outputLanguage;
+    utterance.rate = activePlaybackRate;
     setBrowserSpeechBusy(true);
     const browserSpeechTurnId = activePlaybackTurnRef.current.sequence;
     setPlaybackPhase(browserSpeechTurnId, "speaking");
@@ -2944,7 +3039,8 @@ export default function InboxPage() {
                 body: JSON.stringify({
                   session_id: sessionId,
                   transcript,
-                  language: languageMode,
+                  language: spokenLanguage,
+                  voice_vibe: voiceVibeRef.current,
                   active_email_id: activeEmailId,
                   pending_draft: pendingDraft,
                 }),
@@ -4325,7 +4421,7 @@ export default function InboxPage() {
                   <p className="truncate text-sm text-[#a1a1aa]">{focusEmail.sender}</p>
                   <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">{focusEmail.subject}</h2>
                   <p className="focus-summary mt-6" aria-live="polite">
-                    {translations[focusEmail.id]?.summary ?? focusEmail.summary}
+                    {focusTranslation?.summary ?? focusEmail.summary}
                   </p>
                   {pendingDraft?.email_id === focusEmail.id && (
                     <section className="triage-pending-draft" aria-live="polite" aria-label="Voice reply draft">
@@ -4335,14 +4431,14 @@ export default function InboxPage() {
                       <small className="draft-confirmation-trust-note">Review before sending — Mailbox never sends without your OK. Voice confirmation saves a draft only.</small>
                     </section>
                   )}
-                  {translations[focusEmail.id] && (
+                  {focusTranslation && (
                     <p className="mt-3 text-xs font-medium text-emerald-300">
-                      Translated · {TRANSLATION_LANGUAGES.find((language) => language.code === translations[focusEmail.id].target_language_code)?.label ?? translations[focusEmail.id].target_language_code}
+                      Translated · {TRANSLATION_LANGUAGES.find((language) => language.code === focusTranslation.target_language_code)?.label ?? focusTranslation.target_language_code}
                     </p>
                   )}
-                  {(translations[focusEmail.id]?.action_item ?? focusEmail.action_item) && (
+                  {(focusTranslation?.action_item ?? focusEmail.action_item) && (
                     <p className="mt-4 text-sm leading-6 text-[#a1a1aa]">
-                      <span className="font-semibold text-zinc-200">Action:</span> {translations[focusEmail.id]?.action_item ?? focusEmail.action_item}
+                      <span className="font-semibold text-zinc-200">Action:</span> {focusTranslation?.action_item ?? focusEmail.action_item}
                     </p>
                   )}
                   <div className="focus-player-controls mt-8">
@@ -4505,6 +4601,22 @@ export default function InboxPage() {
               <select onChange={(event) => handleLanguageChange(event.target.value as PlaybackLanguage)} value={languageMode}>
                 {PLAYBACK_LANGUAGES.map((language) => (
                   <option key={language.code} value={language.code}>{language.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="triage-vibe-select">
+              <span className="sr-only">Voice vibe / local tone</span>
+              <select
+                aria-label="Voice vibe / local tone"
+                onChange={(event) => {
+                  const selectedVibe = event.target.value;
+                  setVoiceVibe(isVoiceVibe(selectedVibe) ? selectedVibe : "executive");
+                }}
+                title={getVoiceVibePreset(voiceVibe).description}
+                value={voiceVibe}
+              >
+                {VOICE_VIBE_PRESETS.map((preset) => (
+                  <option key={preset.id} title={preset.description} value={preset.id}>{preset.label}</option>
                 ))}
               </select>
             </label>
@@ -4702,9 +4814,7 @@ export default function InboxPage() {
                   : filteredDashboardEmails.length ? (
                     <div className="triage-email-list">
                       {filteredDashboardEmails.map((email, index) => {
-                        const translated = translations[email.id]?.target_language_code === languageMode
-                          ? translations[email.id]
-                          : undefined;
+                        const translated = getMatchingTranslation(translations, email.id, spokenLanguage, voiceVibe);
                         const quickActions = getQuickActions(email);
                         const deadlineAction = quickActions.find((action) => action.kind === "deadline");
                         const sensitive = isSensitiveEmail(email);

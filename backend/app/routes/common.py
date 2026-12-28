@@ -16,6 +16,7 @@ from ..services.sarvam_client import (
     fallback_spoken_summary,
     noise_summary_result,
     normalize_summary_language,
+    normalize_voice_vibe,
     prepare_spoken_summary,
     should_skip_105b_summary,
 )
@@ -207,10 +208,12 @@ async def generate_spoken_briefing(
     http_client: httpx.AsyncClient | None = None,
     *,
     inspect_noise: bool = False,
+    voice_vibe: str = "executive",
 ) -> dict[str, str | None]:
-    """Translate the complete email first, then cache its 105B summary by version and locale."""
+    """Translate the email and cache its 105B summary by version, locale, and tone."""
     normalized_language = normalize_summary_language(language)
-    cache_key = f"{SPOKEN_SUMMARY_VERSION}:{normalized_language}"
+    normalized_vibe = normalize_voice_vibe(voice_vibe)
+    cache_key = f"{SPOKEN_SUMMARY_VERSION}:{normalized_language}:{normalized_vibe}"
     if inspect_noise:
         cache_key = f"{cache_key}:inspect_noise"
     summaries_value = document.get("spoken_summaries")
@@ -220,10 +223,11 @@ async def generate_spoken_briefing(
 
     if (
         not inspect_noise
+        and normalized_vibe == "executive"
         and normalized_language == "en-IN"
         and document.get("summary_version") == SPOKEN_SUMMARY_VERSION
     ):
-        canonical_summary = prepare_spoken_summary(str(document.get("spoken_summary") or ""))
+        canonical_summary = prepare_spoken_summary(str(document.get("spoken_summary") or ""), normalized_vibe)
         if canonical_summary:
             details = {
                 "action_item": document.get("action_item"),
@@ -234,7 +238,7 @@ async def generate_spoken_briefing(
                 **details,
             }
 
-    cached_summary = prepare_spoken_summary(str(spoken_summaries.get(cache_key) or ""))
+    cached_summary = prepare_spoken_summary(str(spoken_summaries.get(cache_key) or ""), normalized_vibe)
     if cached_summary:
         details = localized_briefings.get(cache_key)
         details = details if isinstance(details, dict) else {}
@@ -286,7 +290,11 @@ async def generate_spoken_briefing(
         summary_sender = sender if normalized_language == "en-IN" else ""
         summary_subject = subject if normalized_language == "en-IN" else ""
         summary_priority = "FYI" if inspect_noise and priority == "NOISE" else priority
-        summary_options = {"inspect_noise": True} if inspect_noise else {}
+        summary_options: dict[str, Any] = {}
+        if inspect_noise:
+            summary_options["inspect_noise"] = True
+        if normalized_vibe != "executive":
+            summary_options["voice_vibe"] = normalized_vibe
         try:
             if http_client is None:
                 generated = await run_in_threadpool(
@@ -323,7 +331,10 @@ async def generate_spoken_briefing(
                 _provider_response_body(exc),
             )
             raise
-    spoken_summary = prepare_spoken_summary(str(generated.get("spoken_summary") or ""))
+    spoken_summary = prepare_spoken_summary(
+        str(generated.get("spoken_summary") or ""),
+        normalized_vibe,
+    )
     if not spoken_summary:
         if normalized_language == "en-IN":
             spoken_summary = fallback_spoken_summary(sender, subject)
@@ -351,7 +362,7 @@ async def generate_spoken_briefing(
         "spoken_summaries": spoken_summaries,
         "localized_briefings": localized_briefings,
     }
-    if normalized_language == "en-IN":
+    if normalized_language == "en-IN" and normalized_vibe == "executive":
         document.update(
             {
                 "spoken_summary": spoken_summary,

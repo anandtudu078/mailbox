@@ -32,6 +32,7 @@ from ..services.sarvam_client import (
     normalize_full_email_text,
     normalize_spoken_text,
     normalize_summary_language,
+    normalize_voice_vibe,
     prepare_spoken_summary,
     _split_text_into_bulbul_sentences,
 )
@@ -113,6 +114,7 @@ class VoiceAgentCommandRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
     transcript: str = Field(min_length=1, max_length=2000)
     language: str = Field(default="en-IN", min_length=2, max_length=12)
+    voice_vibe: str = Field(default="executive", max_length=32)
     active_email_id: str | None = Field(default=None, max_length=512)
     pending_draft: PendingVoiceDraft | None = None
     briefing_followup: bool = False
@@ -410,6 +412,8 @@ async def _route_voice_agent_command(
             raise HTTPException(status_code=404, detail="Active email not found")
     active_context = _voice_agent_active_email_context(active_document) if active_document else None
     shared_http_client = getattr(request.app.state, "sarvam_http_client", None)
+    normalized_vibe = normalize_voice_vibe(payload.voice_vibe)
+    vibe_options = {"voice_vibe": normalized_vibe} if normalized_vibe != "executive" else {}
     if fast_action:
         routed = {
             "action": fast_action,
@@ -432,6 +436,7 @@ async def _route_voice_agent_command(
                 pending_draft,
                 delta_emails=len(delta_documents),
                 last_briefed_at=session.last_briefed_at,
+                **vibe_options,
             )
         else:
             routed = await sarvam_client.route_voice_command_async(
@@ -445,6 +450,7 @@ async def _route_voice_agent_command(
                 pending_draft,
                 delta_emails=len(delta_documents),
                 last_briefed_at=session.last_briefed_at,
+                **vibe_options,
             )
         logger.info(
             "voice timing user_id=%s llm_ms=%d provider=105b",
@@ -681,6 +687,7 @@ async def dictate_email(
     email_id: str,
     request: Request,
     lang: str = Query(default="en", min_length=2),
+    voice_vibe: str = Query(default="executive", max_length=32),
     session_id: str | None = Query(default=None, min_length=1),
     position: Literal["first", "middle", "last"] | None = Query(default=None),
     full: bool = Query(default=False),
@@ -727,6 +734,7 @@ async def dictate_email(
                 sarvam_client,
                 getattr(request.app.state, "sarvam_http_client", None),
                 inspect_noise=inspect_noise and str(document.get("bucket") or "").upper() == "NOISE",
+                voice_vibe=normalize_voice_vibe(voice_vibe),
             )
             speech_text = normalize_spoken_text(
                 prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))

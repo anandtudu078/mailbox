@@ -33,6 +33,19 @@
   color-scheme: light;
   font-size: 14px;
 }
+.triage-vibe-select select {
+  width: 126px;
+  max-width: 126px;
+  min-height: 44px;
+  padding: 0 25px 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  outline: none;
+  color: var(--text-primary);
+  background-color: var(--bg-surface);
+  color-scheme: inherit;
+  font-size: 14px;
+}
 .triage-mic-pill { min-height: 44px; padding: 0 13px; font-size: 14px !important; }
 .triage-icon-button { width: 44px; height: 44px; }
 .triage-icon-button svg { width: 20px; height: 20px; }
@@ -222,6 +235,7 @@
   .triage-search { grid-column: 1 / -1; grid-row: 2; min-width: 0; max-width: none; }
   .triage-topbar-actions { grid-column: 2; grid-row: 1; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 3px; }
   .triage-language-select select { width: 92px; max-width: 92px; min-height: 44px; padding: 0 17px 0 7px; font-size: 12px; }
+  .triage-vibe-select select { width: 98px; max-width: 98px; min-height: 44px; padding: 0 15px 0 7px; font-size: 12px; }
   .triage-mic-pill { width: 44px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0; }
   .triage-mic-dot,
   .triage-mic-label { display: none; }
@@ -291,6 +305,7 @@
 
 @media (max-width: 390px) {
   .triage-language-select select { width: 78px; max-width: 78px; }
+  .triage-vibe-select select { width: 84px; max-width: 84px; }
   .triage-player-title { width: clamp(72px, 24vw, 90px); flex-basis: clamp(72px, 24vw, 90px); }
 }
 
@@ -299,13 +314,15 @@
   .triage-player * { scroll-behavior: auto !important; }
 }
 
-.mailbox-shell .triage-language-select select {
+.mailbox-shell .triage-language-select select,
+.mailbox-shell .triage-vibe-select select {
   border-color: var(--border-subtle);
   color: var(--text-primary) !important;
   background-color: var(--bg-surface) !important;
 }
 
-:root[data-theme="dark"] .mailbox-shell .triage-language-select select {
+:root[data-theme="dark"] .mailbox-shell .triage-language-select select,
+:root[data-theme="dark"] .mailbox-shell .triage-vibe-select select {
   color-scheme: dark;
 }
 

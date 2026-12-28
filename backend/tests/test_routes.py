@@ -895,7 +895,7 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     assert emails.documents[0]["status"] == "ready"
     assert emails.documents[0]["body_clean"] == "Read this update"
     assert emails.documents[0]["spoken_summaries"][
-        "v10_language_grounded:en-IN"
+        "v11_voice_vibe:en-IN:executive"
     ] == emails.documents[0]["spoken_summary"]
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
@@ -1288,13 +1288,14 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
     monkeypatch.setattr(inbox.sarvam_client, "translate_full_content", translate_full_content)
     monkeypatch.setattr(inbox.sarvam_client, "summarize_email_105b", summarize)
     response = client.post(
-        f"/inbox/{stored['id']}/briefing?session_id=briefing-session&language=hinglish",
-        json={"language": "hinglish"},
+        f"/inbox/{stored['id']}/briefing?session_id=briefing-session&language=hinglish&voice_vibe=warm",
+        json={"language": "hinglish", "voice_vibe": "warm"},
     )
 
     assert response.status_code == 200
     assert response.json()["summary"] == "hinglish: a friendly heads-up."
     assert response.json()["target_language_code"] == "hinglish"
+    assert response.json()["voice_vibe"] == "warm"
     assert calls[0][0] == "translate"
     assert "Sender: " + stored["sender"] in calls[0][1]
     assert "Subject: " + stored["subject"] in calls[0][1]
@@ -1308,7 +1309,7 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         "hinglish",
         "URGENT",
     )
-    assert emails.documents[0]["spoken_summaries"]["v10_language_grounded:hinglish"] == response.json()["summary"]
+    assert emails.documents[0]["spoken_summaries"]["v11_voice_vibe:hinglish:warm"] == response.json()["summary"]
     assert client.post(
         f"/inbox/{stored['id']}/briefing?session_id=another-session",
         json={"language": "hi-IN"},
@@ -1693,7 +1694,7 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     ]
     assert calls == [("A short localized summary.", "hi-IN")]
     assert "RAW BODY MUST NOT BE SPOKEN" not in calls[0][0]
-    assert emails.documents[0]["spoken_summaries"]["v10_language_grounded:hi-IN"] == "A short localized summary."
+    assert emails.documents[0]["spoken_summaries"]["v11_voice_vibe:hi-IN:executive"] == "A short localized summary."
 
 
 def test_queue_position_cue_is_opt_in_for_briefing_audio(
@@ -1830,7 +1831,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v10_language_grounded_bulbul_v4_flash_")
+        key.startswith("v11_voice_vibe_bulbul_v4_flash_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )
@@ -1918,6 +1919,7 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
         *,
         delta_emails=0,
         last_briefed_at=None,
+        voice_vibe="executive",
     ):
         captured.update(
             transcript=transcript,
@@ -1929,6 +1931,7 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
             pending_draft=pending_draft,
             delta_emails=delta_emails,
             last_briefed_at=last_briefed_at,
+            voice_vibe=voice_vibe,
             new_ids=[email["id"] for email in metadata if email.get("is_new")],
         )
         return {
@@ -1946,6 +1949,7 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
             "session_id": "agent-session",
             "transcript": "anything about an invoice?",
             "language": "en-IN",
+            "voice_vibe": "bidu",
             "active_email_id": stored["id"],
         },
     )
@@ -1956,6 +1960,7 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
     assert result["transcript"] == "anything about an invoice?"
     assert result["email_ids"] == [captured["metadata"][0]["id"]]
     assert captured["language"] == "en-IN"
+    assert captured["voice_vibe"] == "bidu"
     assert len(captured["metadata"]) == 1
     assert captured["metadata"][0]["subject"] == "Urgent invoice"
     assert "body" not in captured["metadata"][0]

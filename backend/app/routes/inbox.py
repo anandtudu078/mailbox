@@ -29,6 +29,7 @@ from ..services.sarvam_client import (
     SarvamConfigurationError,
     SPOKEN_SUMMARY_VERSION,
     fallback_spoken_summary,
+    normalize_voice_vibe,
     prepare_spoken_summary,
 )
 from ..services.triage import assign_bucket
@@ -93,9 +94,10 @@ class EmailTranslationRequest(BaseModel):
 
 
 class BriefingLanguageRequest(BaseModel):
-    """Requested language for a naturally adapted spoken email briefing."""
+    """Requested language and tone for a naturally adapted spoken briefing."""
 
     language: str = Field(default="en", min_length=2, max_length=12)
+    voice_vibe: str = Field(default="executive", max_length=32)
 
 
 class DraftReplyRequest(BaseModel):
@@ -1032,6 +1034,7 @@ async def localize_email_briefing(
     request: Request,
     session_id: str | None = Query(default=None, min_length=1),
     language: str | None = Query(default=None, min_length=2, max_length=12),
+    voice_vibe: str | None = Query(default=None, max_length=32),
 ) -> dict[str, str | None]:
     """Translate the complete email, then create its short localized 105B briefing."""
     session_id = session_id or session_id_from_request(request)
@@ -1057,6 +1060,7 @@ async def localize_email_briefing(
             language or payload.language,
             sarvam_client,
             getattr(request.app.state, "sarvam_http_client", None),
+            voice_vibe=voice_vibe or payload.voice_vibe,
         )
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
@@ -1083,6 +1087,7 @@ async def localize_email_briefing(
         "summary": spoken_summary,
         "action_item": summary.get("action_item"),
         "deadline": summary.get("deadline"),
+        "voice_vibe": normalize_voice_vibe(voice_vibe or payload.voice_vibe),
     }
 
 
@@ -1092,6 +1097,7 @@ async def get_inbox_briefing(
     session_id: str | None = Query(default=None, min_length=1),
     language: str = Query(default="en-IN", min_length=2, max_length=12),
     lang: str | None = Query(default=None, min_length=2, max_length=12),
+    voice_vibe: str = Query(default="executive", max_length=32),
 ) -> dict[str, str | int]:
     """Return a session's briefing in the requested language, including an empty fallback."""
     session_id = session_id or session_id_from_request(request)
@@ -1118,6 +1124,7 @@ async def get_inbox_briefing(
                     requested_language,
                     sarvam_client,
                     getattr(request.app.state, "sarvam_http_client", None),
+                    voice_vibe=voice_vibe,
                 )
                 for document in ready_documents[:5]
             ]
