@@ -4197,7 +4197,7 @@ export default function InboxPage() {
                     </p>
                   )}
                   <div className="focus-player-controls mt-8">
-                    <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button">‹</button>
+                    <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button"><span aria-hidden="true">‹</span></button>
                     <button
                       className="focus-play-button"
                       disabled={focusEmail.status === "processing" || focusEmail.status === "failed"}
@@ -4207,9 +4207,9 @@ export default function InboxPage() {
                       }}
                       type="button"
                     >
-                      {focusEmail.id === currentEmailId && isPlaying ? "Ⅱ Pause" : "▶ Play summary"}
+                      {focusEmail.id === currentEmailId && isPlaying ? <><span aria-hidden="true">Ⅱ</span> Pause</> : <><span aria-hidden="true">▶</span> Play summary</>}
                     </button>
-                    <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button">›</button>
+                    <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button"><span aria-hidden="true">›</span></button>
                     <button className="focus-flag-button" onClick={() => void toggleEmailFlag(focusEmail).catch((flagError: unknown) => setError(flagError instanceof Error ? flagError.message : "Could not update this email's flag."))} type="button">
                       {focusEmail.flagged ? "Unflag" : "Flag email"}
                     </button>
@@ -4397,7 +4397,7 @@ export default function InboxPage() {
           <aside className="triage-sidebar" aria-label="Inbox navigation">
             <div className="triage-sidebar-section">
               <p className="triage-section-label">MAILBOX</p>
-              <button className={`triage-nav-item ${dashboardView === "inbox" && activeFilter === "ALL" ? "is-active" : ""}`} onClick={() => chooseDashboardView("inbox")} type="button"><span className="triage-nav-icon">▤</span><span>All Inbox</span><b>{emails.length}</b></button>
+              <button className={`triage-nav-item ${dashboardView === "inbox" && activeFilter === "ALL" ? "is-active" : ""}`} onClick={() => chooseDashboardView("inbox")} type="button"><span aria-hidden="true" className="triage-nav-icon">▤</span><span>All Inbox</span><b>{emails.length}</b></button>
               <p className="triage-section-label triage-category-label">TRIAGE CATEGORIES</p>
               {([
                 ["URGENT", "Urgent", "urgent"],
@@ -4406,22 +4406,22 @@ export default function InboxPage() {
                 ["NOISE", "Noise", "noise"],
               ] as const).map(([bucket, label, tone]) => (
                 <button className={`triage-nav-item triage-category ${activeFilter === bucket && dashboardView === "inbox" ? "is-active" : ""}`} key={bucket} onClick={() => chooseDashboardView("inbox", bucket)} type="button">
-                  <span className={`triage-category-dot tone-${tone}`} /><span>{label}</span><b>{counts[bucket]}</b>
+                  <span aria-hidden="true" className={`triage-category-dot tone-${tone}`} /><span>{label}</span><b>{counts[bucket]}</b>
                 </button>
               ))}
               <p className="triage-section-label triage-category-label">YOUR WORKSPACE</p>
-              <button className={`triage-nav-item ${dashboardView === "briefings" ? "is-active" : ""}`} onClick={() => chooseDashboardView("briefings")} type="button"><span className="triage-nav-icon">◖</span><span>Voice Briefings</span></button>
-              <button className={`triage-nav-item ${dashboardView === "drafts" ? "is-active" : ""}`} onClick={() => chooseDashboardView("drafts")} type="button"><span className="triage-nav-icon">✎</span><span>AI Drafts</span><b>{draftedEmails.length}</b></button>
+              <button className={`triage-nav-item ${dashboardView === "briefings" ? "is-active" : ""}`} onClick={() => chooseDashboardView("briefings")} type="button"><span aria-hidden="true" className="triage-nav-icon">◖</span><span>Voice Briefings</span></button>
+              <button className={`triage-nav-item ${dashboardView === "drafts" ? "is-active" : ""}`} onClick={() => chooseDashboardView("drafts")} type="button"><span aria-hidden="true" className="triage-nav-icon">✎</span><span>AI Drafts</span><b>{draftedEmails.length}</b></button>
             </div>
             <div className="triage-private-card">
-              <div className="triage-private-heading"><span className="triage-private-icon">↗</span><span>PRIVATE INBOUND</span></div>
+              <div className="triage-private-heading"><span aria-hidden="true" className="triage-private-icon">↗</span><span>PRIVATE INBOUND</span></div>
               <p className="triage-private-address break-all">{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</p>
               <div className="triage-private-actions flex w-full flex-col gap-2">
                 <button className="triage-private-copy w-full justify-center whitespace-nowrap" disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy address"}</button>
                 <button className="triage-private-setup w-full justify-center whitespace-nowrap" onClick={() => { setTestEmailError(""); setSetupModalOpen(true); }} type="button">How to forward</button>
               </div>
             </div>
-            <div className="triage-live-note"><span className="triage-live-dot" />Live sync <small>Refreshes every 15 seconds</small></div>
+            <div className="triage-live-note"><span aria-hidden="true" className="triage-live-dot" />Live sync <small>Refreshes every 15 seconds</small></div>
           </aside>
 
           <section className="triage-center" aria-label="Email triage queue">
@@ -4430,13 +4430,13 @@ export default function InboxPage() {
                 <p className="triage-eyebrow">{dashboardView === "briefings" ? "LISTEN & CATCH UP" : dashboardView === "drafts" ? "READY TO SEND" : "YOUR PRIORITY QUEUE"}</p>
                 <h1>{dashboardView === "briefings" ? "Voice Briefings" : dashboardView === "drafts" ? "AI Drafts" : activeFilter === "ALL" ? "Inbox" : activeFilter === "UNCERTAIN" ? "Check Manually" : activeFilter === "URGENT" ? "Urgent" : activeFilter}</h1>
               </div>
-              <button className="triage-refresh-button" disabled={queueLoading || !sessionId} onClick={() => void refreshQueue().catch((refreshError: unknown) => setError(String(refreshError)))} type="button">{queueLoading ? "Refreshing…" : "↻ Refresh"}</button>
+              <button className="triage-refresh-button" disabled={queueLoading || !sessionId} onClick={() => void refreshQueue().catch((refreshError: unknown) => setError(String(refreshError)))} type="button">{queueLoading ? "Refreshing…" : <><span aria-hidden="true" className="triage-refresh-icon">↻</span> Refresh</>}</button>
             </div>
             {error && <div className="triage-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")} type="button">×</button></div>}
 
             {dashboardView === "briefings" ? (
               <div className="triage-briefing-panel">
-                <div className="triage-briefing-copy"><span className="triage-briefing-icon">▶</span><div><strong>Your morning briefing</strong><p>{readyBriefingEmails.length} ready emails · about {formatDuration(briefingDurationSeconds)}</p></div></div>
+                <div className="triage-briefing-copy"><span aria-hidden="true" className="triage-briefing-icon">▶</span><div><strong>Your morning briefing</strong><p>{readyBriefingEmails.length} ready emails · about {formatDuration(briefingDurationSeconds)}</p></div></div>
                 <button className="triage-primary-button" disabled={briefingCtaDisabled} onClick={handleBriefingAction} type="button">{briefingCtaLabel}</button>
                 {briefingNextEmail && <p className="triage-up-next">Up next · {briefingNextEmail.subject}</p>}
               </div>
@@ -4494,7 +4494,7 @@ export default function InboxPage() {
                         {wakeWordError && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
                       </span>
                     )}
-                    <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span>▶</span>Play All Voice Summaries</button>
+                    <button className="triage-primary-button triage-play-all" disabled={!readyBriefingEmails.length} onClick={handleBriefingAction} type="button"><span aria-hidden="true">▶</span>Play All Voice Summaries</button>
                   </div>
                 </div>
                 <div className={`triage-live-voice-strip ${wakeVoiceAnimation}`} role="status" aria-live="polite">
@@ -4942,14 +4942,14 @@ export default function InboxPage() {
         <div className="triage-player-track">
           <div className="triage-player-title"><span>{isPlaying ? "NOW PLAYING" : "VOICE QUEUE"}</span><strong>{activeEmail?.subject ?? "Select an email to start listening"}</strong></div>
           <div className="triage-player-controls">
-            <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button">‹</button>
-            <button aria-label={isPlaying ? "Pause playback" : "Play playback"} className="triage-player-play" disabled={!activeEmail || activeEmail.status === "processing" || activeEmail.status === "failed"} onClick={togglePlayback} type="button">{isPlaying ? "Ⅱ" : "▶"}</button>
-            <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) < 0 || emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button">›</button>
+            <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button"><span aria-hidden="true">‹</span></button>
+            <button aria-label={isPlaying ? "Pause playback" : "Play playback"} className="triage-player-play" disabled={!activeEmail || activeEmail.status === "processing" || activeEmail.status === "failed"} onClick={togglePlayback} type="button"><span aria-hidden="true">{isPlaying ? "Ⅱ" : "▶"}</span></button>
+            <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) < 0 || emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button"><span aria-hidden="true">›</span></button>
           </div>
-          <div className={`triage-player-waveform ${isPlaying ? "is-playing" : ""}`} aria-label={isPlaying ? "Audio playing" : "Audio paused"}>{Array.from({ length: 11 }, (_, index) => <span key={index} />)}</div>
-          <button aria-label={recording ? "Stop microphone" : "Start microphone"} className={`triage-player-mic ${recording ? "is-listening" : ""}`} disabled={voiceBusy} onClick={() => void recordOrUploadCommand()} type="button">{recording ? "■" : "●"}<span className="sr-only">{recording ? "Stop microphone" : "Voice command"}</span></button>
+          <div className={`triage-player-waveform ${isPlaying ? "is-playing" : ""}`} aria-label={isPlaying ? "Audio playing" : "Audio paused"}>{Array.from({ length: 11 }, (_, index) => <span aria-hidden="true" key={index} />)}</div>
+          <button aria-label={recording ? "Stop microphone" : "Start microphone"} className={`triage-player-mic ${recording ? "is-listening" : ""}`} disabled={voiceBusy} onClick={() => void recordOrUploadCommand()} type="button"><span aria-hidden="true">{recording ? "■" : "●"}</span><span className="sr-only">{recording ? "Stop microphone" : "Voice command"}</span></button>
           <button aria-label={`Playback speed ${playbackSpeed} times. Click to change.`} className="triage-player-speed" onClick={cyclePlaybackSpeed} type="button">{playbackSpeed}×</button>
-          <div className="triage-engine-status"><span className="triage-engine-dot" />Sarvam AI Engine: Saaras · 105B · Prism · Bulbul</div>
+          <div className="triage-engine-status"><span aria-hidden="true" className="triage-engine-dot" />Sarvam AI Engine: Saaras · 105B · Prism · Bulbul</div>
         </div>
       </div>
     </main>

@@ -3,12 +3,15 @@
 @layer base {
   :root,
   :root[data-theme="light"] {
-    color-scheme: light;
-    --bg-shell: #f4f6fa;
-    --bg-surface: #ffffff;
-    --text-primary: #0f172a;
-    --text-muted: #64748b;
-    --border-subtle: #e2e8f0;
+    color-scheme: dark;
+    --bg-shell: #0f0f11;
+    --bg-surface: #16161a;
+    --text-primary: #f4f4f5;
+    --text-muted: #a1a1aa;
+    --border-subtle: rgb(255 255 255 / 10%);
+    --accent-primary: #f5c518;
+    --accent-hover: #e5a00d;
+    --accent-soft: rgb(245 197 24 / 14%);
     --ink: var(--text-primary);
     --muted: var(--text-muted);
     --paper: var(--bg-shell);
@@ -18,11 +21,14 @@
 
   :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg-shell: #0b0f1a;
-    --bg-surface: #111827;
-    --text-primary: #f8fafc;
-    --text-muted: #94a3b8;
-    --border-subtle: rgb(255 255 255 / 12%);
+    --bg-shell: #0f0f11;
+    --bg-surface: #16161a;
+    --text-primary: #f4f4f5;
+    --text-muted: #a1a1aa;
+    --border-subtle: rgb(255 255 255 / 10%);
+    --accent-primary: #f5c518;
+    --accent-hover: #e5a00d;
+    --accent-soft: rgb(245 197 24 / 14%);
     --ink: var(--text-primary);
     --muted: var(--text-muted);
     --paper: var(--bg-shell);
@@ -3270,4 +3276,440 @@ body:has(.mailbox-shell[data-theme="obsidian"]) {
 :root[data-theme="dark"] .triage-player-controls .triage-player-play {
   color: #fff;
   background: #625cc8;
+}
+
+/* Mailbox matte black and golden-yellow visual system. */
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-shell: #0f0f11;
+  --bg-surface: #16161a;
+  --text-primary: #f4f4f5;
+  --text-muted: #a1a1aa;
+  --border-subtle: rgb(255 255 255 / 10%);
+  --accent-primary: #f5c518;
+  --accent-hover: #e5a00d;
+  --accent-soft: rgb(245 197 24 / 14%);
+  --ink: var(--text-primary);
+  --muted: var(--text-muted);
+  --paper: var(--bg-shell);
+  --line: var(--border-subtle);
+  --green: #67e8c1;
+}
+
+html,
+body {
+  color-scheme: dark !important;
+  color: #f4f4f5;
+  background: #0f0f11 !important;
+}
+
+.mailbox-shell,
+.mailbox-shell[data-theme="holiday"],
+.mailbox-shell[data-theme="obsidian"] {
+  --bg-shell: #0f0f11;
+  --bg-surface: #16161a;
+  --text-primary: #f4f4f5;
+  --text-muted: #a1a1aa;
+  --border-subtle: rgb(255 255 255 / 10%);
+  --ink: #f4f4f5;
+  --muted: #a1a1aa;
+  --line: rgb(255 255 255 / 10%);
+  --paper: #0f0f11;
+  --shell-bg: #0f0f11;
+  --surface: #16161a;
+  --surface-subtle: rgb(245 197 24 / 14%);
+  color: #f4f4f5 !important;
+  background: #0f0f11 !important;
+}
+
+.triage-dashboard { color: #f4f4f5; }
+.triage-topbar,
+.triage-center,
+.triage-player {
+  border-color: rgb(255 255 255 / 10%);
+  color: #f4f4f5;
+  background: #0f0f11;
+}
+.triage-brand,
+.triage-center-heading h1,
+.triage-assistant-heading h2,
+.triage-email-heading,
+.triage-draft-card > strong,
+.triage-active-email strong,
+.triage-transcript > div strong,
+.triage-empty-state strong,
+.triage-briefing-copy strong,
+.daily-briefing-copy h2,
+.triage-player-title strong,
+.focus-card h2,
+.focus-summary { color: #f4f4f5 !important; }
+.triage-brand-mark,
+.triage-briefing-icon {
+  color: #0f0f11;
+  background: linear-gradient(145deg, #f5c518, #e5a00d);
+  box-shadow: 0 0 18px rgb(245 197 24 / 22%);
+}
+.triage-search,
+.triage-language-select select,
+.triage-icon-button,
+.triage-mic-pill,
+.triage-sidebar,
+.triage-assistant,
+.triage-email-card,
+.triage-draft-card,
+.triage-view-toggle,
+.triage-refresh-button,
+.triage-private-card,
+.triage-active-email,
+.triage-transcript,
+.triage-empty-state,
+.triage-briefing-panel,
+.daily-briefing-snapshot,
+.triage-clear-confirm,
+.triage-toast,
+.triage-notice,
+.triage-forwarding-alert,
+.triage-command-chips button,
+.triage-card-actions button,
+.triage-player-controls button,
+.triage-player-mic,
+.triage-player-speed,
+.focus-card,
+.focus-player-controls button,
+.setup-modal,
+.reply-composer {
+  border-color: rgb(255 255 255 / 10%);
+  color: #f4f4f5;
+  background-color: #16161a;
+}
+.triage-email-card,
+.triage-draft-card,
+.triage-sidebar,
+.triage-assistant,
+.triage-private-card,
+.triage-active-email,
+.triage-transcript,
+.triage-empty-state,
+.triage-briefing-panel,
+.daily-briefing-snapshot,
+.focus-card,
+.setup-modal,
+.reply-composer {
+  box-shadow: 0 8px 26px rgb(0 0 0 / 22%);
+}
+.triage-private-card,
+.triage-pending-draft,
+.triage-turn-state.state-thinking,
+.triage-live-voice-strip.is-processing,
+.triage-skip-noise.is-active,
+.triage-wake-word-toggle.is-active,
+.triage-deadline,
+.triage-quick-action.is-deadline,
+.triage-flagged,
+.undo-draft-toast {
+  border-color: rgb(245 197 24 / 25%);
+  color: #f5d96a;
+  background: rgb(245 197 24 / 14%);
+}
+.triage-search input,
+.triage-language-select select,
+.reply-intent-field,
+.reply-select,
+.setup-modal input,
+.setup-modal textarea {
+  color: #f4f4f5 !important;
+  background-color: #16161a;
+  color-scheme: dark;
+}
+.triage-search input::placeholder,
+.triage-email-sender,
+.triage-email-summary,
+.triage-card-footer,
+.triage-draft-card p,
+.triage-draft-card div,
+.triage-active-email p,
+.triage-transcript p,
+.triage-empty-state p,
+.triage-briefing-copy p,
+.triage-up-next,
+.daily-briefing-copy p,
+.triage-queue-meta,
+.triage-card-topline time,
+.triage-eyebrow,
+.triage-section-label,
+.triage-assistant-status,
+.triage-active-email > span,
+.triage-player-title span,
+.triage-engine-status,
+.focus-card > p,
+.reply-field-label,
+.setup-modal p { color: #a1a1aa; }
+.triage-private-heading,
+.triage-private-address,
+.triage-live-note,
+.triage-live-note small,
+.triage-nav-item,
+.triage-view-toggle button,
+.triage-card-actions button,
+.triage-command-chips button,
+.triage-refresh-button,
+.triage-icon-button,
+.triage-mic-pill,
+.triage-player-controls button,
+.triage-player-mic,
+.triage-player-speed,
+.focus-player-controls button,
+.setup-modal button,
+.reply-composer button { color: #d4d4d8 !important; }
+.triage-nav-item b { color: #a1a1aa; }
+.triage-nav-icon,
+.triage-private-icon,
+.triage-briefing-icon,
+.triage-refresh-icon {
+  color: #f5c518;
+  filter: drop-shadow(0 0 5px rgb(245 197 24 / 60%));
+}
+.triage-nav-item:hover,
+.triage-card-actions button:hover:not(:disabled),
+.triage-command-chips button:hover:not(:disabled),
+.triage-player-controls button:hover:not(:disabled),
+.triage-icon-button:hover,
+.triage-refresh-button:hover,
+.focus-player-controls button:hover:not(:disabled) {
+  border-color: rgb(245 197 24 / 45%);
+  color: #fff4bf !important;
+  background: rgb(245 197 24 / 10%);
+}
+.triage-nav-item.is-active,
+.triage-view-toggle button.is-active,
+.daily-briefing-metric.is-selected,
+.daily-briefing-metric:hover {
+  border-color: #f5c518;
+  color: #0f0f11 !important;
+  background: #f5c518;
+  box-shadow: 0 0 18px rgb(245 197 24 / 15%);
+}
+.triage-nav-item.is-active .triage-nav-icon,
+.triage-view-toggle button.is-active span,
+.daily-briefing-metric.is-selected b { color: #0f0f11; }
+.triage-category-dot {
+  border: 1px solid rgb(255 255 255 / 20%);
+  box-shadow: 0 0 8px currentColor;
+}
+.triage-category-dot.tone-urgent,
+.triage-bucket-pill.tone-urgent {
+  --tone: #f59e0b;
+  border-color: rgb(245 158 11 / 40%);
+  color: #ffd58a;
+  background: rgb(245 158 11 / 15%);
+  box-shadow: 0 0 10px rgb(245 158 11 / 15%);
+}
+.triage-category-dot.tone-urgent { background: #f59e0b; }
+.triage-category-dot.tone-uncertain,
+.triage-category-dot.tone-fyi,
+.triage-bucket-pill.tone-uncertain,
+.triage-bucket-pill.tone-fyi {
+  --tone: #e4e4e7;
+  border-color: rgb(244 244 245 / 28%);
+  color: #f4f4f5;
+  background: rgb(244 244 245 / 10%);
+  box-shadow: 0 0 9px rgb(244 244 245 / 12%);
+}
+.triage-category-dot.tone-uncertain,
+.triage-category-dot.tone-fyi { background: #e4e4e7; }
+.triage-category-dot.tone-noise,
+.triage-bucket-pill.tone-noise {
+  --tone: #94a3b8;
+  border-color: rgb(148 163 184 / 25%);
+  color: #cbd5e1;
+  background: rgb(148 163 184 / 10%);
+  box-shadow: 0 0 7px rgb(148 163 184 / 12%);
+}
+.triage-category-dot.tone-noise { background: #94a3b8; }
+.triage-bucket-pill { border: 1px solid rgb(255 255 255 / 12%); }
+.triage-prism-badge,
+.triage-ttl-badge,
+.triage-status-processing,
+.triage-status-failed,
+.triage-new-badge,
+.triage-turn-state,
+.triage-wake-word-status,
+.triage-player-mic.is-listening,
+.triage-quick-action {
+  border-color: rgb(245 197 24 / 22%);
+  color: #f4f4f5;
+  background: rgb(245 197 24 / 10%);
+}
+.triage-prism-badge b,
+.triage-card-topline time { color: #d4d4d8; }
+.triage-status-failed,
+.triage-error { border-color: rgb(251 113 133 / 30%); color: #fecdd3; background: rgb(190 24 93 / 14%); }
+.triage-email-card:hover { border-color: rgb(245 197 24 / 30%); }
+.triage-email-card.is-active,
+.focus-card.is-active { border-color: #f5c518; box-shadow: 0 0 0 2px rgb(245 197 24 / 20%), 0 10px 28px rgb(0 0 0 / 25%); }
+.triage-email-card.is-done { opacity: .58; }
+.triage-primary-button,
+.triage-private-actions .triage-private-copy,
+.triage-card-actions .triage-listen-button,
+.triage-active-email button,
+.daily-briefing-play,
+.triage-player-controls .triage-player-play,
+.focus-play-button,
+.setup-test-action > button,
+.reply-primary-button,
+.reply-generate-button {
+  border-color: #e5a00d;
+  color: #0f0f11 !important;
+  background: #f5c518;
+  box-shadow: 0 0 18px rgb(245 197 24 / 16%);
+}
+.triage-primary-button:hover:not(:disabled),
+.daily-briefing-play:hover:not(:disabled),
+.triage-player-controls .triage-player-play:hover,
+.focus-play-button:hover:not(:disabled),
+.reply-primary-button:hover:not(:disabled),
+.reply-generate-button:hover:not(:disabled) {
+  border-color: #f5c518;
+  color: #0f0f11 !important;
+  background: #e5a00d;
+}
+.triage-player { background: rgb(15 15 17 / 96%); box-shadow: 0 -8px 28px rgb(0 0 0 / 32%); }
+.triage-player-progress span { background: linear-gradient(90deg, #e5a00d, #f5c518); box-shadow: 0 0 9px rgb(245 197 24 / 55%); }
+.triage-player-controls button,
+.triage-player-speed { border-color: rgb(255 255 255 / 12%); background: #16161a; }
+.triage-player-controls .triage-player-play { background: #f5c518; }
+.triage-player-waveform span { background: linear-gradient(180deg, #67e8f9, #f5c518); box-shadow: 0 0 8px rgb(103 232 249 / 28%); }
+.triage-live-dot,
+.triage-engine-dot {
+  background: #67e8f9;
+  box-shadow: 0 0 0 3px rgb(103 232 249 / 12%), 0 0 9px rgb(103 232 249 / 42%);
+  animation: mailbox-live-glow 2.2s ease-in-out infinite;
+}
+.triage-turn-state.state-speaking { border-color: rgb(103 232 193 / 25%); color: #a7f3d0; background: rgb(16 185 129 / 12%); }
+.triage-turn-state.state-speaking i { background: #67e8c1; }
+.triage-turn-state.state-listening,
+.triage-live-voice-strip.is-recording .triage-live-voice-state,
+.triage-wake-word-status.is-recording { border-color: rgb(103 232 249 / 30%); color: #a5f3fc; background: rgb(8 145 178 / 12%); }
+.triage-turn-state.state-thinking,
+.triage-live-voice-strip.is-processing .triage-live-voice-state { color: #ffe98a; background: rgb(245 197 24 / 14%); }
+.triage-aura-wrap { background: radial-gradient(ellipse at center, rgb(245 197 24 / 12%), #16161a 58%, #0f0f11 100%); }
+.voice-orb.triage-aura {
+  border-color: rgb(245 197 24 / 38%);
+  background: radial-gradient(circle at 42% 34%, #514515 0%, #27220f 52%, #16161a 100%);
+  box-shadow: 0 0 34px rgb(245 197 24 / 18%), inset 0 2px 12px rgb(255 255 255 / 7%);
+}
+.triage-aura .voice-aura-svg defs linearGradient stop:first-child { stop-color: #f5c518; }
+.triage-aura .voice-aura-svg defs linearGradient stop:last-child { stop-color: #e5a00d; }
+.triage-aura .voice-aura-svg defs radialGradient stop:nth-child(2) { stop-color: #fff0a1; }
+.triage-aura .aura-orbit { stroke: #f5c518; stroke-opacity: .55; }
+.triage-aura .aura-current { stroke: #fff0a1; stroke-opacity: .85; }
+.triage-aura .orb-bars span { background: linear-gradient(#67e8f9, #f5c518); box-shadow: 0 0 8px rgb(245 197 24 / 38%); }
+.triage-aura.is-listening { box-shadow: 0 0 0 8px rgb(103 232 249 / 10%), 0 0 36px rgb(103 232 249 / 22%); }
+.triage-live-voice-strip { border-color: rgb(255 255 255 / 10%); color: #d4d4d8; background: #16161a; }
+.triage-live-voice-state { color: #f4f4f5; }
+.triage-live-voice-state i { background: #67e8f9; }
+.triage-live-draft-hint { color: #f5d96a; }
+.triage-live-mic-warning,
+.triage-wake-word-error { color: #fdba74; }
+.triage-clear-confirm,
+.triage-toast,
+.triage-notice,
+.triage-forwarding-alert,
+.setup-modal,
+.reply-composer { border-color: rgb(255 255 255 / 12%); color: #f4f4f5; background: #16161a; }
+.triage-clear-confirm p,
+.triage-forwarding-alert span,
+.triage-forwarding-alert strong { color: #d4d4d8; }
+.triage-clear-confirm button:last-child,
+.triage-forwarding-actions a,
+.triage-forwarding-actions button,
+.setup-guide-tabs button.is-active {
+  border-color: #e5a00d;
+  color: #0f0f11 !important;
+  background: #f5c518;
+}
+.reply-result,
+.setup-guide-content,
+.setup-test-action,
+.reply-result-body { border-color: rgb(255 255 255 / 10%); color: #f4f4f5; background: #16161a; }
+.reply-result-subject,
+.setup-modal h2,
+.setup-modal h3,
+.reply-composer h2 { color: #f4f4f5; }
+.focus-shortcuts kbd,
+.shortcut-hint kbd,
+.triage-search kbd {
+  border: 1px solid rgb(245 197 24 / 40%);
+  border-radius: 6px;
+  color: #ffe98a;
+  background: rgb(245 197 24 / 10%);
+  box-shadow: 0 0 9px rgb(245 197 24 / 10%);
+}
+.triage-search kbd { border-color: rgb(255 255 255 / 15%); color: #d4d4d8; background: #16161a; }
+.triage-icon-button svg,
+.triage-search svg { color: #f5c518; filter: drop-shadow(0 0 4px rgb(245 197 24 / 42%)); }
+.triage-player-mic.is-listening { border-color: rgb(103 232 249 / 36%); color: #a5f3fc !important; background: rgb(8 145 178 / 14%); }
+
+:root[data-theme="dark"] .triage-view-toggle button.is-active,
+.mailbox-shell[data-theme="obsidian"] .triage-view-toggle button.is-active {
+  border-color: #f5c518;
+  color: #0f0f11 !important;
+  background: #f5c518;
+}
+.mailbox-shell[data-theme="obsidian"] .triage-nav-item.is-active {
+  border-color: #f5c518;
+  color: #0f0f11 !important;
+  background: #f5c518;
+  box-shadow: 0 0 18px rgb(245 197 24 / 15%);
+}
+.mailbox-shell[data-theme="obsidian"] .triage-nav-item.is-active .triage-nav-icon { color: #0f0f11; }
+.mailbox-shell[data-theme="obsidian"] .triage-card-actions .triage-listen-button,
+.mailbox-shell[data-theme="obsidian"] .triage-active-email button,
+.mailbox-shell[data-theme="obsidian"] .triage-private-actions .triage-private-copy {
+  border-color: #e5a00d;
+  color: #0f0f11 !important;
+  background: #f5c518;
+}
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-urgent,
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-uncertain,
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-fyi,
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-noise {
+  border-color: rgb(255 255 255 / 18%);
+  background-color: rgb(245 197 24 / 10%);
+}
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-urgent { color: #ffd58a; background: rgb(245 158 11 / 15%); }
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-uncertain,
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-fyi { color: #f4f4f5; background: rgb(244 244 245 / 10%); }
+.mailbox-shell[data-theme="obsidian"] .triage-bucket-pill.tone-noise { color: #cbd5e1; background: rgb(148 163 184 / 10%); }
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-controls .triage-player-play,
+:root[data-theme="dark"] .triage-player-controls .triage-player-play {
+  border-color: #e5a00d;
+  color: #0f0f11 !important;
+  background: #f5c518;
+}
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player {
+  border-color: rgb(255 255 255 / 10%);
+  color: #f4f4f5;
+  background: rgb(15 15 17 / 96%);
+}
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-title strong { color: #f4f4f5; }
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-controls button,
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-mic,
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-speed {
+  border-color: rgb(255 255 255 / 12%);
+  color: #d4d4d8 !important;
+  background: #16161a;
+}
+:root:has(.mailbox-shell[data-theme="obsidian"]) .triage-player-controls .triage-player-play { color: #0f0f11 !important; background: #f5c518; }
+
+@keyframes mailbox-live-glow {
+  0%, 100% { opacity: .78; box-shadow: 0 0 0 3px rgb(103 232 249 / 10%), 0 0 6px rgb(103 232 249 / 28%); }
+  50% { opacity: 1; box-shadow: 0 0 0 5px rgb(245 197 24 / 13%), 0 0 11px rgb(245 197 24 / 38%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .triage-live-dot,
+  .triage-engine-dot { animation: none; }
 }

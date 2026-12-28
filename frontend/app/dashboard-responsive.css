@@ -909,3 +909,48 @@ button.triage-quick-action:hover { transform: translateY(-1px); box-shadow: 0 3p
   .triage-live-voice-strip.is-recording .triage-live-voice-state i,
   .triage-live-voice-strip.is-processing { animation: none; }
 }
+
+/* Keep responsive-only states aligned with the matte black and gold palette. */
+.triage-language-select select { color-scheme: dark; }
+.daily-briefing-snapshot {
+  border-color: rgb(255 255 255 / 10%);
+  background: #16161a;
+  box-shadow: 0 8px 26px rgb(0 0 0 / 22%);
+}
+.daily-briefing-metric { border-color: rgb(255 255 255 / 12%); color: #d4d4d8; background: #16161a; }
+.daily-briefing-metric b { color: #f4f4f5; }
+.daily-briefing-metric.is-selected,
+.daily-briefing-metric:hover { border-color: #f5c518; color: #0f0f11; background: #f5c518; }
+.daily-briefing-metric.is-selected b,
+.daily-briefing-metric:hover b { color: #0f0f11; }
+.triage-calendar-action,
+.triage-quick-action.is-otp,
+.triage-quick-action.is-amount,
+.triage-quick-action.is-copied {
+  border-color: rgb(245 197 24 / 25%);
+  color: #f5d96a;
+  background: rgb(245 197 24 / 12%);
+}
+.triage-calendar-action:hover { border-color: #f5c518; color: #fff0a1; background: rgb(245 197 24 / 18%); }
+.triage-wake-word-status.is-recording,
+.triage-live-voice-strip.is-recording .triage-live-voice-state {
+  border-color: rgb(103 232 249 / 30%);
+  color: #a5f3fc;
+  background: rgb(8 145 178 / 12%);
+}
+.triage-wake-word-status.is-recording i,
+.triage-live-voice-strip.is-recording .triage-live-voice-state i { background: #67e8f9; }
+.triage-live-voice-strip.is-processing .triage-live-voice-state { color: #ffe98a; }
+.triage-live-draft-hint { color: #f5d96a; }
+.triage-live-mic-warning,
+.triage-wake-word-error { color: #fdba74; }
+.triage-live-voice-strip.is-processing {
+  border-color: rgb(245 197 24 / 22%);
+  color: #f4f4f5;
+  background-color: #16161a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .triage-live-dot,
+  .triage-engine-dot { animation: none; }
+}
