@@ -2,7 +2,7 @@
 
 @layer base {
   :root,
-  :root[data-theme="light"] {
+  :root[data-theme="dark"] {
     color-scheme: dark;
     --bg-shell: #0f0f11;
     --bg-surface: #16161a;
@@ -12,6 +12,23 @@
     --accent-primary: #f5c518;
     --accent-hover: #e5a00d;
     --accent-soft: rgb(245 197 24 / 14%);
+    --ink: var(--text-primary);
+    --muted: var(--text-muted);
+    --paper: var(--bg-shell);
+    --line: var(--border-subtle);
+    --green: #16835d;
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg-shell: #f8f9fc;
+    --bg-surface: #ffffff;
+    --text-primary: #18181b;
+    --text-muted: #64748b;
+    --border-subtle: #e5e7eb;
+    --accent-primary: #5b5bd6;
+    --accent-hover: #4c4cc4;
+    --accent-soft: #eef2ff;
     --ink: var(--text-primary);
     --muted: var(--text-muted);
     --paper: var(--bg-shell);
@@ -3280,7 +3297,6 @@ body:has(.mailbox-shell[data-theme="obsidian"]) {
 
 /* Mailbox matte black and golden-yellow visual system. */
 :root,
-:root[data-theme="light"],
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg-shell: #0f0f11;
@@ -3712,4 +3728,331 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .triage-live-dot,
   .triage-engine-dot { animation: none; }
+}
+
+/* White / indigo theme overrides for the dashboard's dark-first surfaces. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-shell: #f8f9fc;
+  --bg-surface: #ffffff;
+  --text-primary: #18181b;
+  --text-muted: #64748b;
+  --border-subtle: #e5e7eb;
+  --accent-primary: #5b5bd6;
+  --accent-hover: #4c4cc4;
+  --accent-soft: #eef2ff;
+  --ink: #18181b;
+  --muted: #64748b;
+  --paper: #f8f9fc;
+  --line: #e5e7eb;
+}
+
+html[data-theme="light"],
+html[data-theme="light"] body {
+  color-scheme: light !important;
+  color: #18181b;
+  background: #f8f9fc !important;
+}
+
+:root[data-theme="light"] .mailbox-shell {
+  --bg-shell: #f8f9fc;
+  --bg-surface: #ffffff;
+  --text-primary: #18181b;
+  --text-muted: #64748b;
+  --border-subtle: #e5e7eb;
+  --ink: #18181b;
+  --muted: #64748b;
+  --line: #e5e7eb;
+  --paper: #f8f9fc;
+  --shell-bg: #f8f9fc;
+  --surface: #ffffff;
+  --surface-subtle: #eef2ff;
+  color: #18181b !important;
+  background: #f8f9fc !important;
+}
+
+:root[data-theme="light"] .triage-dashboard,
+:root[data-theme="light"] .triage-center {
+  color: #18181b;
+  background: #f8f9fc;
+}
+
+:root[data-theme="light"] .triage-topbar,
+:root[data-theme="light"] .triage-player {
+  border-color: #e5e7eb;
+  color: #18181b;
+  background: #ffffff;
+  box-shadow: 0 8px 26px rgb(24 24 27 / 5%);
+}
+
+:root[data-theme="light"] .triage-sidebar,
+:root[data-theme="light"] .triage-assistant,
+:root[data-theme="light"] .triage-email-card,
+:root[data-theme="light"] .triage-draft-card,
+:root[data-theme="light"] .triage-private-card,
+:root[data-theme="light"] .triage-active-email,
+:root[data-theme="light"] .triage-transcript,
+:root[data-theme="light"] .triage-empty-state,
+:root[data-theme="light"] .triage-briefing-panel,
+:root[data-theme="light"] .daily-briefing-snapshot,
+:root[data-theme="light"] .triage-clear-confirm,
+:root[data-theme="light"] .triage-toast,
+:root[data-theme="light"] .triage-notice,
+:root[data-theme="light"] .triage-forwarding-alert,
+:root[data-theme="light"] .triage-live-voice-strip,
+:root[data-theme="light"] .triage-view-toggle,
+:root[data-theme="light"] .triage-search,
+:root[data-theme="light"] .triage-language-select select,
+:root[data-theme="light"] .triage-icon-button,
+:root[data-theme="light"] .triage-mic-pill,
+:root[data-theme="light"] .triage-refresh-button,
+:root[data-theme="light"] .triage-command-chips button,
+:root[data-theme="light"] .triage-card-actions button,
+:root[data-theme="light"] .triage-player-controls button,
+:root[data-theme="light"] .triage-player-mic,
+:root[data-theme="light"] .triage-player-speed,
+:root[data-theme="light"] .focus-card,
+:root[data-theme="light"] .focus-player-controls button,
+:root[data-theme="light"] .setup-modal,
+:root[data-theme="light"] .reply-composer,
+:root[data-theme="light"] .reply-result,
+:root[data-theme="light"] .setup-guide-content,
+:root[data-theme="light"] .setup-test-action,
+:root[data-theme="light"] .reply-result-body {
+  border-color: #e5e7eb;
+  color: #18181b;
+  background-color: #ffffff;
+  box-shadow: 0 8px 26px rgb(24 24 27 / 4%);
+}
+
+:root[data-theme="light"] .triage-brand,
+:root[data-theme="light"] .triage-center-heading h1,
+:root[data-theme="light"] .triage-assistant-heading h2,
+:root[data-theme="light"] .triage-email-heading,
+:root[data-theme="light"] .triage-draft-card > strong,
+:root[data-theme="light"] .triage-active-email strong,
+:root[data-theme="light"] .triage-transcript > div strong,
+:root[data-theme="light"] .triage-empty-state strong,
+:root[data-theme="light"] .triage-briefing-copy strong,
+:root[data-theme="light"] .daily-briefing-copy h2,
+:root[data-theme="light"] .triage-player-title strong,
+:root[data-theme="light"] .focus-card h2,
+:root[data-theme="light"] .focus-summary,
+:root[data-theme="light"] .reply-result-subject,
+:root[data-theme="light"] .setup-modal h2,
+:root[data-theme="light"] .setup-modal h3,
+:root[data-theme="light"] .reply-composer h2 {
+  color: #18181b !important;
+}
+
+:root[data-theme="light"] .triage-search input,
+:root[data-theme="light"] .triage-language-select select,
+:root[data-theme="light"] .reply-intent-field,
+:root[data-theme="light"] .reply-select,
+:root[data-theme="light"] .setup-modal input,
+:root[data-theme="light"] .setup-modal textarea {
+  color: #18181b !important;
+  background-color: #ffffff;
+  color-scheme: light;
+}
+
+:root[data-theme="light"] .triage-search input::placeholder,
+:root[data-theme="light"] .triage-email-sender,
+:root[data-theme="light"] .triage-email-summary,
+:root[data-theme="light"] .triage-card-footer,
+:root[data-theme="light"] .triage-draft-card p,
+:root[data-theme="light"] .triage-draft-card div,
+:root[data-theme="light"] .triage-active-email p,
+:root[data-theme="light"] .triage-transcript p,
+:root[data-theme="light"] .triage-empty-state p,
+:root[data-theme="light"] .triage-briefing-copy p,
+:root[data-theme="light"] .triage-up-next,
+:root[data-theme="light"] .daily-briefing-copy p,
+:root[data-theme="light"] .triage-queue-meta,
+:root[data-theme="light"] .triage-card-topline time,
+:root[data-theme="light"] .triage-eyebrow,
+:root[data-theme="light"] .triage-section-label,
+:root[data-theme="light"] .triage-assistant-status,
+:root[data-theme="light"] .triage-active-email > span,
+:root[data-theme="light"] .triage-player-title span,
+:root[data-theme="light"] .triage-engine-status,
+:root[data-theme="light"] .focus-card > p,
+:root[data-theme="light"] .reply-field-label,
+:root[data-theme="light"] .setup-modal p,
+:root[data-theme="light"] .triage-private-heading,
+:root[data-theme="light"] .triage-private-address,
+:root[data-theme="light"] .triage-live-note,
+:root[data-theme="light"] .triage-live-note small,
+:root[data-theme="light"] .triage-nav-item,
+:root[data-theme="light"] .triage-view-toggle button,
+:root[data-theme="light"] .triage-card-actions button,
+:root[data-theme="light"] .triage-command-chips button,
+:root[data-theme="light"] .triage-refresh-button,
+:root[data-theme="light"] .triage-icon-button,
+:root[data-theme="light"] .triage-mic-pill,
+:root[data-theme="light"] .triage-player-controls button,
+:root[data-theme="light"] .triage-player-mic,
+:root[data-theme="light"] .triage-player-speed,
+:root[data-theme="light"] .focus-player-controls button,
+:root[data-theme="light"] .setup-modal button,
+:root[data-theme="light"] .reply-composer button,
+:root[data-theme="light"] .triage-clear-confirm p,
+:root[data-theme="light"] .triage-forwarding-alert span,
+:root[data-theme="light"] .triage-forwarding-alert strong {
+  color: #64748b !important;
+}
+
+:root[data-theme="light"] .triage-nav-item b { color: #64748b; }
+:root[data-theme="light"] .triage-nav-icon,
+:root[data-theme="light"] .triage-private-icon,
+:root[data-theme="light"] .triage-briefing-icon,
+:root[data-theme="light"] .triage-refresh-icon,
+:root[data-theme="light"] .triage-icon-button svg,
+:root[data-theme="light"] .triage-search svg {
+  color: #5b5bd6;
+  filter: drop-shadow(0 0 4px rgb(91 91 214 / 18%));
+}
+
+:root[data-theme="light"] .triage-brand-mark,
+:root[data-theme="light"] .triage-briefing-icon {
+  color: #ffffff;
+  background: linear-gradient(145deg, #7777e8, #5b5bd6);
+  box-shadow: 0 0 18px rgb(91 91 214 / 16%);
+}
+
+:root[data-theme="light"] .triage-nav-item:hover,
+:root[data-theme="light"] .triage-card-actions button:hover:not(:disabled),
+:root[data-theme="light"] .triage-command-chips button:hover:not(:disabled),
+:root[data-theme="light"] .triage-player-controls button:hover:not(:disabled),
+:root[data-theme="light"] .triage-icon-button:hover,
+:root[data-theme="light"] .triage-refresh-button:hover,
+:root[data-theme="light"] .focus-player-controls button:hover:not(:disabled) {
+  border-color: rgb(91 91 214 / 30%);
+  color: #4c4cc4 !important;
+  background: #f4f4ff;
+}
+
+:root[data-theme="light"] .triage-nav-item.is-active,
+:root[data-theme="light"] .triage-view-toggle button.is-active,
+:root[data-theme="light"] .daily-briefing-metric.is-selected,
+:root[data-theme="light"] .daily-briefing-metric:hover {
+  border-color: #5b5bd6;
+  color: #ffffff !important;
+  background: #5b5bd6;
+  box-shadow: 0 0 18px rgb(91 91 214 / 14%);
+}
+
+:root[data-theme="light"] .triage-nav-item.is-active .triage-nav-icon,
+:root[data-theme="light"] .triage-view-toggle button.is-active span,
+:root[data-theme="light"] .daily-briefing-metric.is-selected b,
+:root[data-theme="light"] .triage-nav-item.is-active b {
+  color: #ffffff !important;
+}
+
+:root[data-theme="light"] .triage-pending-draft,
+:root[data-theme="light"] .triage-turn-state.state-thinking,
+:root[data-theme="light"] .triage-live-voice-strip.is-processing,
+:root[data-theme="light"] .triage-skip-noise.is-active,
+:root[data-theme="light"] .triage-wake-word-toggle.is-active,
+:root[data-theme="light"] .triage-deadline,
+:root[data-theme="light"] .triage-quick-action.is-deadline,
+:root[data-theme="light"] .triage-flagged,
+:root[data-theme="light"] .undo-draft-toast {
+  border-color: rgb(91 91 214 / 22%);
+  color: #4c4cc4;
+  background: #eef2ff;
+}
+
+:root[data-theme="light"] .triage-prism-badge,
+:root[data-theme="light"] .triage-ttl-badge,
+:root[data-theme="light"] .triage-status-processing,
+:root[data-theme="light"] .triage-status-failed,
+:root[data-theme="light"] .triage-new-badge,
+:root[data-theme="light"] .triage-turn-state,
+:root[data-theme="light"] .triage-wake-word-status,
+:root[data-theme="light"] .triage-player-mic.is-listening,
+:root[data-theme="light"] .triage-quick-action {
+  border-color: #e0e7ff;
+  color: #4c4cc4;
+  background: #f5f6ff;
+}
+
+:root[data-theme="light"] .triage-primary-button,
+:root[data-theme="light"] .triage-private-actions .triage-private-copy,
+:root[data-theme="light"] .triage-card-actions .triage-listen-button,
+:root[data-theme="light"] .triage-active-email button,
+:root[data-theme="light"] .daily-briefing-play,
+:root[data-theme="light"] .triage-player-controls .triage-player-play,
+:root[data-theme="light"] .focus-play-button,
+:root[data-theme="light"] .setup-test-action > button,
+:root[data-theme="light"] .reply-primary-button,
+:root[data-theme="light"] .reply-generate-button,
+:root[data-theme="light"] .triage-clear-confirm button:last-child,
+:root[data-theme="light"] .triage-forwarding-actions a,
+:root[data-theme="light"] .triage-forwarding-actions button,
+:root[data-theme="light"] .setup-guide-tabs button.is-active {
+  border-color: #5b5bd6;
+  color: #ffffff !important;
+  background: #5b5bd6;
+  box-shadow: 0 4px 12px rgb(91 91 214 / 16%);
+}
+
+:root[data-theme="light"] .triage-primary-button:hover:not(:disabled),
+:root[data-theme="light"] .daily-briefing-play:hover:not(:disabled),
+:root[data-theme="light"] .triage-player-controls .triage-player-play:hover,
+:root[data-theme="light"] .focus-play-button:hover:not(:disabled),
+:root[data-theme="light"] .reply-primary-button:hover:not(:disabled),
+:root[data-theme="light"] .reply-generate-button:hover:not(:disabled) {
+  border-color: #4c4cc4;
+  color: #ffffff !important;
+  background: #4c4cc4;
+}
+
+:root[data-theme="light"] .triage-email-card:hover { border-color: #c7c9f5; }
+:root[data-theme="light"] .triage-email-card.is-active,
+:root[data-theme="light"] .focus-card.is-active {
+  border-color: #5b5bd6;
+  box-shadow: 0 0 0 2px rgb(91 91 214 / 12%), 0 10px 28px rgb(24 24 27 / 7%);
+}
+
+:root[data-theme="light"] .triage-player-progress span {
+  background: linear-gradient(90deg, #7777e8, #5b5bd6);
+  box-shadow: 0 0 8px rgb(91 91 214 / 28%);
+}
+:root[data-theme="light"] .triage-player-waveform span { background: linear-gradient(180deg, #7777e8, #5b5bd6); }
+:root[data-theme="light"] .triage-live-dot,
+:root[data-theme="light"] .triage-engine-dot { background: #22a879; box-shadow: 0 0 0 3px rgb(34 168 121 / 10%); }
+:root[data-theme="light"] .triage-aura-wrap { background: radial-gradient(ellipse at center, rgb(91 91 214 / 12%), #ffffff 58%, #f8f9fc 100%); }
+:root[data-theme="light"] .voice-orb.triage-aura {
+  border-color: rgb(91 91 214 / 32%);
+  background: radial-gradient(circle at 42% 34%, #eef2ff 0%, #dedfff 52%, #ffffff 100%);
+  box-shadow: 0 0 34px rgb(91 91 214 / 18%), inset 0 2px 12px rgb(255 255 255 / 90%);
+}
+:root[data-theme="light"] .triage-aura .voice-aura-svg defs linearGradient stop:first-child { stop-color: #7777e8; }
+:root[data-theme="light"] .triage-aura .voice-aura-svg defs linearGradient stop:last-child { stop-color: #5b5bd6; }
+:root[data-theme="light"] .triage-aura .voice-aura-svg defs radialGradient stop:nth-child(2) { stop-color: #ffffff; }
+:root[data-theme="light"] .triage-aura .aura-orbit { stroke: #7777e8; stroke-opacity: .55; }
+:root[data-theme="light"] .triage-aura .aura-current { stroke: #5b5bd6; stroke-opacity: .8; }
+:root[data-theme="light"] .triage-aura .orb-bars span { background: linear-gradient(#9b9cf2, #5b5bd6); box-shadow: 0 0 8px rgb(91 91 214 / 25%); }
+:root[data-theme="light"] .triage-live-voice-state { color: #18181b; }
+:root[data-theme="light"] .triage-live-draft-hint { color: #4c4cc4; }
+:root[data-theme="light"] .triage-live-voice-state i { background: #5b5bd6; }
+:root[data-theme="light"] .triage-turn-state.state-speaking { border-color: #b7ead5; color: #17684d; background: #eaf8f1; }
+:root[data-theme="light"] .triage-turn-state.state-listening,
+:root[data-theme="light"] .triage-live-voice-strip.is-recording .triage-live-voice-state { border-color: #b9e8ef; color: #176879; background: #effbfc; }
+:root[data-theme="light"] .triage-turn-state.state-thinking,
+:root[data-theme="light"] .triage-live-voice-strip.is-processing .triage-live-voice-state { border-color: #d7d8f6; color: #4c4cc4; background: #f4f4ff; }
+:root[data-theme="light"] .focus-shortcuts kbd,
+:root[data-theme="light"] .shortcut-hint kbd,
+:root[data-theme="light"] .triage-search kbd {
+  border-color: #d7d8f6;
+  color: #4c4cc4;
+  background: #f4f4ff;
+  box-shadow: none;
+}
+:root[data-theme="light"] .triage-error { border-color: #fecdd3; color: #9f1239; background: #fff1f2; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme="light"] .triage-live-dot,
+  :root[data-theme="light"] .triage-engine-dot { animation: none; }
 }

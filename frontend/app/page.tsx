@@ -353,7 +353,7 @@ function getForwardingConfirmation(emails: EmailRecord[]) {
 }
 
 export default function InboxPage() {
-  const [theme, setTheme] = useState<"holiday" | "obsidian">("holiday");
+  const [theme, setTheme] = useState<"holiday" | "obsidian">("obsidian");
   const [themeReady, setThemeReady] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [guestSessionReady, setGuestSessionReady] = useState(false);
@@ -1003,7 +1003,8 @@ export default function InboxPage() {
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (savedTheme === "holiday" || savedTheme === "obsidian") setTheme(savedTheme);
+    if (savedTheme === "light" || savedTheme === "holiday") setTheme("holiday");
+    else if (savedTheme === "dark" || savedTheme === "obsidian") setTheme("obsidian");
     setThemeReady(true);
   }, []);
 
@@ -1027,12 +1028,13 @@ export default function InboxPage() {
   }, [playbackSpeed, playbackSpeedReady]);
 
   useEffect(() => {
+    if (!themeReady) return;
     document.documentElement.dataset.theme = theme === "obsidian" ? "dark" : "light";
-  }, [theme]);
+  }, [theme, themeReady]);
 
   useEffect(() => {
     if (!themeReady) return;
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme === "obsidian" ? "dark" : "light");
   }, [theme, themeReady]);
 
   useEffect(() => {
@@ -4361,7 +4363,17 @@ export default function InboxPage() {
             <button aria-label="Clear data" className="triage-icon-button" onClick={() => setClearConfirmationOpen((open) => !open)} type="button" title="Clear data">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
-            <button aria-label={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`} className="triage-icon-button triage-theme-button" onClick={() => setTheme(theme === "holiday" ? "obsidian" : "holiday")} type="button" title={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`}>
+            <button
+              aria-label={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`}
+              className="triage-icon-button triage-theme-button"
+              onClick={() => {
+                const nextTheme = theme === "holiday" ? "obsidian" : "holiday";
+                document.documentElement.dataset.theme = nextTheme === "obsidian" ? "dark" : "light";
+                setTheme(nextTheme);
+              }}
+              type="button"
+              title={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`}
+            >
               <span aria-hidden="true">{theme === "holiday" ? "☾" : "☀"}</span>
             </button>
           </div>

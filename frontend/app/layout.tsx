@@ -13,7 +13,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" data-theme="light">
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try { const saved = localStorage.getItem("mailbox_theme"); document.documentElement.dataset.theme = saved === "light" || saved === "holiday" ? "light" : "dark"; } catch { document.documentElement.dataset.theme = "dark"; }`,
+          }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );
