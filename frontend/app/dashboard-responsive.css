@@ -404,12 +404,12 @@
   align-items: center;
   justify-content: center;
   padding: 9px 13px;
-  border: 1px solid #5b55bf;
+  border: 1px solid var(--accent-hover);
   border-radius: 10px;
   color: #fff;
-  background: #625cc8;
+  background: var(--accent-primary);
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   transition: background-color .18s ease, transform .18s ease;
 }
 
@@ -420,7 +420,7 @@
 }
 
 .setup-address-row button:hover:not(:disabled),
-.setup-test-action > button:hover:not(:disabled) { transform: translateY(-1px); background: #514bb1; }
+.setup-test-action > button:hover:not(:disabled) { transform: translateY(-1px); background: var(--accent-hover); }
 .setup-address-row button:hover:not(:disabled) { background: var(--accent-hover); }
 .setup-address-row button:disabled,
 .setup-test-action > button:disabled { cursor: not-allowed; opacity: .55; }
@@ -489,8 +489,23 @@
 
 :root[data-theme="dark"] .setup-modal .reply-eyebrow { color: #a5a0ff; }
 :root[data-theme="dark"] .setup-address-row button { color: #0f0f11 !important; font-weight: 600; }
+:root[data-theme="dark"] .setup-test-action > button {
+  border-color: var(--accent-hover);
+  color: #0f0f11 !important;
+  background: var(--accent-primary);
+  font-weight: 600;
+}
+:root[data-theme="dark"] .setup-test-action > button:hover:not(:disabled) { background: var(--accent-hover); }
 :root[data-theme="dark"] .setup-guide-tabs button.is-active { color: #0f0f11; background: var(--accent-primary); font-weight: 700; }
 :root[data-theme="dark"] .setup-test-error { color: #fda4af; }
+
+:root[data-theme="light"] .setup-test-action > button {
+  border-color: var(--accent-primary);
+  color: #fff !important;
+  background: var(--accent-primary);
+  font-weight: 600;
+}
+:root[data-theme="light"] .setup-test-action > button:hover:not(:disabled) { background: var(--accent-hover); }
 
 .triage-skip-noise {
   display: inline-flex;
