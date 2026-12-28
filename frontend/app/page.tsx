@@ -401,6 +401,7 @@ export default function InboxPage() {
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
   const [addressCopied, setAddressCopied] = useState(false);
   const [setupModalOpen, setSetupModalOpen] = useState(false);
+  const [privacyFlowOpen, setPrivacyFlowOpen] = useState(false);
   const [autoBlurSensitive, setAutoBlurSensitive] = useState(false);
   const [revealedSensitiveEmailIds, setRevealedSensitiveEmailIds] = useState<string[]>([]);
   const [ttlNow, setTtlNow] = useState<number | null>(null);
@@ -1977,6 +1978,10 @@ export default function InboxPage() {
         return;
       }
       if (event.key === "Escape") {
+        if (privacyFlowOpen) {
+          setPrivacyFlowOpen(false);
+          return;
+        }
         if (setupModalOpen) {
           setSetupModalOpen(false);
           return;
@@ -2014,7 +2019,7 @@ export default function InboxPage() {
 
     window.addEventListener("keydown", handlePlaybackShortcut);
     return () => window.removeEventListener("keydown", handlePlaybackShortcut);
-  }, [activeEmail, currentEmailId, emails, focusMode, isPlaying, replyModalEmailId, setupModalOpen]);
+  }, [activeEmail, currentEmailId, emails, focusMode, isPlaying, privacyFlowOpen, replyModalEmailId, setupModalOpen]);
 
   async function copyForwardingAddress() {
     if (!sessionId) return;
@@ -4178,6 +4183,7 @@ export default function InboxPage() {
                   </div>
                   <p>{pendingDraft.body}</p>
                   <small>Say “send it” to save, ask for another edit, or say “discard.” Nothing is sent.</small>
+                  <small className="draft-confirmation-trust-note">Review before sending — Mailbox never sends without your OK. Voice confirmation saves a draft only.</small>
                 </section>
               )}
               <div className="now-playing-footer">
@@ -4326,6 +4332,7 @@ export default function InboxPage() {
                       <div><strong>Voice reply draft</strong><span>Awaiting confirmation</span></div>
                       <p>{pendingDraft.body}</p>
                       <small>Say “Send”, “Edit”, or “Discard”</small>
+                      <small className="draft-confirmation-trust-note">Review before sending — Mailbox never sends without your OK. Voice confirmation saves a draft only.</small>
                     </section>
                   )}
                   {translations[focusEmail.id] && (
@@ -4569,12 +4576,14 @@ export default function InboxPage() {
             <div className="triage-private-card">
               <div className="triage-private-heading"><DashboardIcon className="triage-private-icon" name="copy" /><span>PRIVATE INBOUND</span></div>
               <p className="triage-private-address break-all">{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</p>
+              <p className="triage-private-helper">Private to your queue. Rotate or pause anytime.</p>
               <div className="triage-private-actions flex w-full flex-col gap-2">
                 <button className="triage-private-copy w-full justify-center whitespace-nowrap" disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button"><DashboardIcon className="triage-inline-icon" name={addressCopied ? "check" : "copy"} />{addressCopied ? "Copied" : "Copy address"}</button>
                 <button className="triage-private-setup w-full justify-center whitespace-nowrap" onClick={() => { setTestEmailError(""); setSetupModalOpen(true); }} type="button">How to forward</button>
               </div>
             </div>
             <div className="triage-live-note"><span aria-hidden="true" className="triage-live-dot" />Live sync <small>Refreshes every 15 seconds</small></div>
+            <button className="privacy-flow-trigger" onClick={() => setPrivacyFlowOpen(true)} type="button">Privacy &amp; Data Flow <span aria-hidden="true">→</span></button>
           </aside>
 
           <section className="triage-center" aria-label="Email triage queue">
@@ -4585,6 +4594,9 @@ export default function InboxPage() {
               </div>
               <button className="triage-refresh-button" disabled={queueLoading || !sessionId} onClick={() => void refreshQueue().catch((refreshError: unknown) => setError(String(refreshError)))} type="button">{queueLoading ? "Refreshing…" : <><DashboardIcon className="triage-refresh-icon" name="refresh" /> Refresh</>}</button>
             </div>
+            {dashboardView === "inbox" && activeFilter === "NOISE" && (
+              <p className="triage-noise-note">Filtered automatically. Temporary raw content is purged on schedule.</p>
+            )}
             {error && <div className="triage-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")} type="button">×</button></div>}
 
             {dashboardView === "briefings" ? (
@@ -4727,6 +4739,7 @@ export default function InboxPage() {
                                   <div><strong>Voice reply draft</strong><span>Awaiting confirmation</span></div>
                                   <p>{pendingDraft.body}</p>
                                   <small>Say “Send”, “Edit”, or “Discard”</small>
+                                  <small className="draft-confirmation-trust-note">Review before sending — Mailbox never sends without your OK. Voice confirmation saves a draft only.</small>
                                 </section>
                               )}
                               {quickActions.length > 0 && (
@@ -4792,7 +4805,7 @@ export default function InboxPage() {
             </div>
             <p className="triage-assistant-status">{inboxZero ? "All clear. Quiet again." : recording || wakeVADRecording ? "Listening for your command…" : wakeVADBusy ? "Transcribing your command…" : voiceBusy ? "Understanding your request…" : browserSpeechBusy ? "Speaking your response…" : isPlaying ? "Reading your email summary" : wakeWordEnabled ? "Listening for ‘Hey Mailbox’…" : "Ready when you are"}</p>
             <div className="triage-active-email"><span>ACTIVE EMAIL</span><strong>{activeEmail?.subject ?? "Select an email to begin"}</strong><p>{activeEmail?.sender ?? "Your voice queue is ready"}</p>{activeEmail && <button onClick={togglePlayback} type="button"><DashboardIcon className="triage-inline-icon" name={isPlaying ? "pause" : "play"} />{isPlaying ? "Pause summary" : "Listen to summary"}</button>}</div>
-            <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div>{voiceResult && <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p></>}{activeEmail ? <p className="triage-transcript-reply">Spoken briefing · {currentCaption}</p> : !voiceResult ? <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p> : null}</div>
+            <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div><button className="triage-session-privacy-link" onClick={() => setPrivacyFlowOpen(true)} type="button">Isolated per session</button>{voiceResult && <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p></>}{activeEmail ? <p className="triage-transcript-reply">Spoken briefing · {currentCaption}</p> : !voiceResult ? <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p> : null}</div>
             <div className="triage-command-chips" aria-label="Voice command shortcuts">
               <button disabled={!emails.some((email) => email.bucket === "URGENT")} onClick={() => runAssistantChip("urgent")} type="button"><DashboardIcon className="triage-inline-icon" name="flame" />Summarize Urgent</button>
               <button disabled={!activeEmail} onClick={() => runAssistantChip("draft")} type="button"><DashboardIcon className="triage-inline-icon" name="pencilSparkle" />Draft Reply</button>
@@ -4802,6 +4815,37 @@ export default function InboxPage() {
           </aside>
         </div>
       </div>
+      {privacyFlowOpen && (
+        <div
+          className="privacy-flow-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPrivacyFlowOpen(false);
+          }}
+        >
+          <section
+            aria-describedby="privacy-flow-intro"
+            aria-labelledby="privacy-flow-title"
+            aria-modal="true"
+            className="privacy-flow-dialog"
+            role="dialog"
+          >
+            <div className="privacy-flow-heading">
+              <div>
+                <p className="privacy-flow-eyebrow">YOUR DATA, YOUR CONTROL</p>
+                <h2 id="privacy-flow-title">Privacy &amp; Data Flow</h2>
+                <p id="privacy-flow-intro">A quick look at how Mailbox handles your inbox.</p>
+              </div>
+              <button autoFocus className="privacy-flow-close" onClick={() => setPrivacyFlowOpen(false)} type="button">Close</button>
+            </div>
+            <ol className="privacy-flow-steps">
+              <li><span aria-hidden="true">01</span><div><h3>Inbound Alias</h3><p>Forward only the emails you select. No main inbox password is required.</p></div></li>
+              <li><span aria-hidden="true">02</span><div><h3>Per-User Isolation</h3><p>Messages and drafts are scoped strictly to your queue.</p></div></li>
+              <li><span aria-hidden="true">03</span><div><h3>Voice &amp; AI Processing</h3><p>Email text and audio are processed solely to support triage, briefings, and drafts.</p></div></li>
+              <li><span aria-hidden="true">04</span><div><h3>Auto-Purge &amp; Control</h3><p>Noise is filtered automatically; temporary raw email content is purged on schedule. Clear your session anytime. Saved drafts can be undone for 10 seconds; Mailbox never sends email.</p></div></li>
+            </ol>
+          </section>
+        </div>
+      )}
       {setupModalOpen && (
         <div
           className="reply-modal-backdrop setup-modal-backdrop"
