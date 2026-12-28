@@ -1851,6 +1851,22 @@ def _split_full_email_for_bulbul(text: str, max_chars: int = 250) -> list[str]:
     return chunks
 
 
+def _split_text_into_bulbul_sentences(text: str, max_chars: int = 250) -> list[str]:
+    """Return sentence-sized Bulbul requests, splitting only overlong sentences."""
+    normalized_text = normalize_full_email_text(text)
+    sentences = [sentence.strip() for sentence in re.split(r"(?<=[.!?।॥])\s+", normalized_text)]
+    requests: list[str] = []
+    for sentence in sentences:
+        if not sentence:
+            continue
+        if len(sentence) <= max_chars:
+            requests.append(sentence)
+        else:
+            # Bulbul's request limit requires rare overlong sentences to be word-chunked.
+            requests.extend(_split_full_email_for_bulbul(sentence, max_chars))
+    return requests
+
+
 def _join_wav_segments(segments: list[bytes]) -> bytes:
     """Join Bulbul WAV chunks while preserving their shared PCM format."""
     if not segments:

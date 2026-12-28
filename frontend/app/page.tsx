@@ -35,6 +35,16 @@ function createBriefingFollowUpUtterance(): SpeechSynthesisUtterance | null {
   return utterance;
 }
 
+function createPausedUtterance(): SpeechSynthesisUtterance | null {
+  if (typeof window === "undefined" || !window.speechSynthesis) return null;
+  const utterance = new SpeechSynthesisUtterance("Paused");
+  utterance.lang = "en-IN";
+  utterance.rate = 0.96;
+  const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase() === "en-in");
+  if (voice) utterance.voice = voice;
+  return utterance;
+}
+
 interface EmailRecord {
   id: string;
   sender: string;
@@ -199,9 +209,10 @@ function getInstantVoiceAction(
   const command = normalizeWakeTranscript(transcript);
   if (["stop", "pause", "hold on"].includes(command)) return "stop";
   if (["next", "skip", "next mail", "next email"].includes(command)) return "next_email";
-  if (hasPendingDraft || !hasActiveEmail) return null;
+  if (hasPendingDraft) return null;
   if (["repeat", "say that again"].includes(command)) return "repeat";
-  if (hasBriefingFollowUp && ["read it", "yes", "okay", "full mail", "read full"].includes(command)) {
+  if (hasBriefingFollowUp && hasActiveEmail
+    && ["read it", "yes", "okay", "full mail", "read full"].includes(command)) {
     return "read_full";
   }
   return null;
@@ -420,6 +431,7 @@ export default function InboxPage() {
   const wakeWordCommandTimeoutRef = useRef<number | null>(null);
   const wakeAcknowledgementRef = useRef<SpeechSynthesisUtterance | null>(null);
   const briefingFollowUpUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const pausedUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const wakeCommandRetryUsedRef = useRef(false);
   const wakeVADChimeUntilRef = useRef(0);
   const wakeWordEnabledRef = useRef(false);
@@ -925,6 +937,7 @@ export default function InboxPage() {
     const prepareAcknowledgement = () => {
       wakeAcknowledgementRef.current = createWakeAcknowledgementUtterance();
       briefingFollowUpUtteranceRef.current = createBriefingFollowUpUtterance();
+      pausedUtteranceRef.current = createPausedUtterance();
     };
     prepareAcknowledgement();
     window.speechSynthesis?.addEventListener("voiceschanged", prepareAcknowledgement);
@@ -932,6 +945,7 @@ export default function InboxPage() {
       window.speechSynthesis?.removeEventListener("voiceschanged", prepareAcknowledgement);
       wakeAcknowledgementRef.current = null;
       briefingFollowUpUtteranceRef.current = null;
+      pausedUtteranceRef.current = null;
     };
   }, []);
 
@@ -1060,6 +1074,7 @@ export default function InboxPage() {
           if (isBargeInStopTranscript(transcript)) {
             console.log("[wake-vad] barge-in stop detected");
             stopBriefingPlaybackRef.current();
+            void speakBrowserText("Paused", "en-IN", false, false, true);
           } else {
             console.debug("[wake-vad] barge-in transcript ignored", transcript);
             setWakeWordStatus("speaking");
@@ -1285,7 +1300,7 @@ export default function InboxPage() {
       }
 
       if (recorder?.state === "recording") {
-        const silenceLimit = recordingMode === "wake" ? 750 : recordingMode === "barge" ? 450 : 950;
+        const silenceLimit = recordingMode === "wake" ? 700 : recordingMode === "barge" ? 450 : 850;
         const maxDuration = recordingMode === "wake" ? 3500 : recordingMode === "barge" ? 2500 : 8000;
         const minimumSpeechElapsed = now - recordingStartedAt >= (recordingMode === "barge" ? 350 : 400);
         if ((minimumSpeechElapsed && now - lastVoiceAt >= silenceLimit) || now - recordingStartedAt >= maxDuration) {
@@ -2038,6 +2053,7 @@ export default function InboxPage() {
       audioUrlRef.current = audioUrl;
       const player = new Audio();
       player.crossOrigin = "anonymous";
+      player.preload = "auto";
       player.src = audioUrl;
       player.playbackRate = playbackSpeed;
       audioRef.current = player;
@@ -2336,6 +2352,7 @@ export default function InboxPage() {
     requestedLanguage: string = languageMode,
     usePreparedAcknowledgement = false,
     usePreparedBriefingFollowUp = false,
+    usePreparedPaused = false,
   ): Promise<void> {
     if (typeof window === "undefined" || !window.speechSynthesis || !text.trim()) {
       return Promise.resolve();
@@ -2345,10 +2362,13 @@ export default function InboxPage() {
       ? wakeAcknowledgementRef.current ?? createWakeAcknowledgementUtterance()
       : usePreparedBriefingFollowUp
         ? briefingFollowUpUtteranceRef.current ?? createBriefingFollowUpUtterance()
-        : new SpeechSynthesisUtterance(text.trim());
+        : usePreparedPaused
+          ? pausedUtteranceRef.current ?? createPausedUtterance()
+          : new SpeechSynthesisUtterance(text.trim());
     if (!utterance) return Promise.resolve();
     if (usePreparedAcknowledgement) wakeAcknowledgementRef.current = null;
     if (usePreparedBriefingFollowUp) briefingFollowUpUtteranceRef.current = null;
+    if (usePreparedPaused) pausedUtteranceRef.current = null;
     utterance.lang = requestedLanguage === "hinglish" ? "hi-IN" : requestedLanguage;
     utterance.rate = 0.96;
     setBrowserSpeechBusy(true);
@@ -2374,6 +2394,7 @@ export default function InboxPage() {
         if (usePreparedBriefingFollowUp) {
           briefingFollowUpUtteranceRef.current = createBriefingFollowUpUtterance();
         }
+        if (usePreparedPaused) pausedUtteranceRef.current = createPausedUtterance();
         setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
         resolve();
       }
@@ -2581,6 +2602,7 @@ export default function InboxPage() {
 
       if (result.action === "stop") {
         stopBriefingPlayback();
+        await speakBrowserText("Paused", "en-IN", false, false, true);
         console.log("[wake-vad] action executed", result.action);
         return;
       }

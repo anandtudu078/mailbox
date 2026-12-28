@@ -626,6 +626,48 @@ def test_streamed_bulbul_route_returns_mp3_chunks_and_caches_audio(
     assert any(value == base64.b64encode(response.content).decode("ascii") for value in saved["audio_cache"].values())
 
 
+def test_streamed_bulbul_synthesizes_each_summary_sentence_separately(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        session_id="sentence-stream-session",
+        message_id="sentence-stream-message",
+        subject="Sentence streaming",
+    )
+    requested: list[str] = []
+
+    async def generate_spoken_briefing(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        return {"spoken_summary": "First sentence. Second sentence!"}
+
+    class FakeAudioStream:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        async def aiter_bytes(self):
+            yield self.text.encode("utf-8")
+
+        async def aclose(self) -> None:
+            return None
+
+    async def open_stream(text: str, _language: str, _http_client: Any) -> FakeAudioStream:
+        requested.append(text)
+        return FakeAudioStream(text)
+
+    monkeypatch.setattr(voice, "generate_spoken_briefing", generate_spoken_briefing)
+    monkeypatch.setattr(voice.sarvam_client, "open_bulbul_stream", open_stream)
+    response = client.get(
+        f"/dictate/{stored['id']}",
+        params={"session_id": "sentence-stream-session", "lang": "en-IN", "stream": "true"},
+    )
+
+    assert response.status_code == 200
+    assert response.content == b"First sentence.Second sentence!"
+    assert requested == ["First sentence.", "Second sentence!"]
+
+
 def test_ingestion_passes_full_body_and_extracted_attachment_text_to_105b(
     api_client,
     monkeypatch: pytest.MonkeyPatch,

@@ -1,5 +1,6 @@
 """Speech playback and voice-command endpoints."""
 
+import asyncio
 import base64
 import binascii
 import hashlib
@@ -27,7 +28,7 @@ from ..services.sarvam_client import (
     normalize_spoken_text,
     normalize_summary_language,
     prepare_spoken_summary,
-    _split_full_email_for_bulbul,
+    _split_text_into_bulbul_sentences,
 )
 from .common import (
     _provider_response_body,
@@ -44,7 +45,7 @@ from .common import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 sarvam_client = SarvamClient()
-_AUDIO_CACHE_VERSION = f"{SPOKEN_SUMMARY_VERSION}_bulbul_v4_flash"
+_AUDIO_CACHE_VERSION = f"{SPOKEN_SUMMARY_VERSION}_bulbul_v4_flash_sentence_stream"
 _MAX_AUDIO_BYTES = 10 * 1024 * 1024
 _AUDIO_FILE_EXTENSIONS = {
     ".aac",
@@ -117,7 +118,7 @@ def _fast_voice_action(payload: VoiceAgentCommandRequest) -> str | None:
         return "next_email"
     if payload.pending_draft is not None:
         return None
-    if payload.active_email_id and normalized in {"repeat", "say that again"}:
+    if normalized in {"repeat", "say that again"}:
         return "repeat"
     if (
         payload.briefing_followup
@@ -644,11 +645,7 @@ async def dictate_email(
     logger.info("audio_cache_miss")
     http_client = getattr(request.app.state, "sarvam_http_client", None)
     if stream:
-        stream_chunks = (
-            _split_full_email_for_bulbul(speech_text, max_chars=250)
-            if full
-            else [speech_text]
-        )
+        stream_chunks = _split_text_into_bulbul_sentences(speech_text, max_chars=250)
         if not stream_chunks:
             raise HTTPException(status_code=422, detail="Email has no text to synthesize")
         try:
@@ -670,18 +667,44 @@ async def dictate_email(
 
         async def audio_stream():
             audio_buffer = bytearray()
-            upstream = first_response
+            prefetched_audio: asyncio.Task[bytes] | None = None
+
+            async def collect_sentence_audio(sentence: str) -> bytes:
+                response = await sarvam_client.open_bulbul_stream(
+                    sentence, normalized_language, http_client
+                )
+                try:
+                    return b"".join([chunk async for chunk in response.aiter_bytes() if chunk])
+                finally:
+                    await response.aclose()
+
             try:
-                for index, chunk_text in enumerate(stream_chunks):
-                    if index:
-                        upstream = await sarvam_client.open_bulbul_stream(
-                            chunk_text, normalized_language, http_client
+                for index, sentence in enumerate(stream_chunks):
+                    if index == 0:
+                        if len(stream_chunks) > 1:
+                            prefetched_audio = asyncio.create_task(
+                                collect_sentence_audio(stream_chunks[index + 1])
+                            )
+                        async for audio_chunk in first_response.aiter_bytes():
+                            if audio_chunk:
+                                audio_buffer.extend(audio_chunk)
+                                yield audio_chunk
+                        await first_response.aclose()
+                        continue
+
+                    if prefetched_audio is None:
+                        raise RuntimeError("Bulbul sentence prefetch was not started")
+                    sentence_audio = await prefetched_audio
+                    prefetched_audio = None
+                    if index + 1 < len(stream_chunks):
+                        prefetched_audio = asyncio.create_task(
+                            collect_sentence_audio(stream_chunks[index + 1])
                         )
-                    async for audio_chunk in upstream.aiter_bytes():
-                        if audio_chunk:
-                            audio_buffer.extend(audio_chunk)
-                            yield audio_chunk
-                    await upstream.aclose()
+                    for offset in range(0, len(sentence_audio), 16_384):
+                        audio_chunk = sentence_audio[offset:offset + 16_384]
+                        audio_buffer.extend(audio_chunk)
+                        yield audio_chunk
+
                 if audio_buffer:
                     try:
                         await db.get_emails_collection().update_one(
@@ -694,7 +717,11 @@ async def dictate_email(
                 logger.exception("Bulbul audio stream interrupted email_id=%s", email_id)
                 raise
             finally:
-                await upstream.aclose()
+                await first_response.aclose()
+                if prefetched_audio is not None:
+                    if not prefetched_audio.done():
+                        prefetched_audio.cancel()
+                    await asyncio.gather(prefetched_audio, return_exceptions=True)
 
         safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", email_id)
         return StreamingResponse(

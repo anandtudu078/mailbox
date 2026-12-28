@@ -24,6 +24,7 @@ from backend.app.services.sarvam_client import (
     add_briefing_transition,
     normalize_full_email_text,
     _split_full_email_for_bulbul,
+    _split_text_into_bulbul_sentences,
 )
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
@@ -106,6 +107,16 @@ def test_briefing_transition_is_localized_and_normalized(
     expected: str,
 ) -> None:
     assert add_briefing_transition('  "Google -- sent an update... today."  ', position, language) == expected
+
+
+def test_streaming_tts_splits_sentences_and_respects_bulbul_limit() -> None:
+    sentences = _split_text_into_bulbul_sentences(
+        "First sentence. " + ("A very long sentence " * 20) + ". Ends here!"
+    )
+
+    assert sentences[0] == "First sentence."
+    assert sentences[-1] == "Ends here!"
+    assert all(len(sentence) <= 250 for sentence in sentences)
 
 
 def test_settings_load_resend_key_and_inbound_domain(monkeypatch: pytest.MonkeyPatch) -> None:
