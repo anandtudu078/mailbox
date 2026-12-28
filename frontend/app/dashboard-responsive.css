@@ -413,8 +413,15 @@
   transition: background-color .18s ease, transform .18s ease;
 }
 
+.setup-address-row button {
+  border-color: var(--accent-primary);
+  color: #fff;
+  background: var(--accent-primary);
+}
+
 .setup-address-row button:hover:not(:disabled),
 .setup-test-action > button:hover:not(:disabled) { transform: translateY(-1px); background: #514bb1; }
+.setup-address-row button:hover:not(:disabled) { background: var(--accent-hover); }
 .setup-address-row button:disabled,
 .setup-test-action > button:disabled { cursor: not-allowed; opacity: .55; }
 
@@ -439,7 +446,7 @@
   font-weight: 650;
 }
 
-.setup-guide-tabs button.is-active { color: #4c46a5; background: var(--bg-surface); box-shadow: 0 2px 8px rgb(15 23 42 / 8%); }
+.setup-guide-tabs button.is-active { color: #18181b; background: var(--bg-surface); box-shadow: 0 2px 8px rgb(15 23 42 / 8%); }
 
 .setup-guide-panel {
   min-height: 160px;
@@ -481,7 +488,8 @@
 .setup-test-error { margin: 12px 0 0; color: #b42338; font-size: 13px; line-height: 1.5; }
 
 :root[data-theme="dark"] .setup-modal .reply-eyebrow { color: #a5a0ff; }
-:root[data-theme="dark"] .setup-guide-tabs button.is-active { color: #e4e2ff; }
+:root[data-theme="dark"] .setup-address-row button { color: #0f0f11; }
+:root[data-theme="dark"] .setup-guide-tabs button.is-active { color: #0f0f11; background: var(--accent-primary); font-weight: 700; }
 :root[data-theme="dark"] .setup-test-error { color: #fda4af; }
 
 .triage-skip-noise {
