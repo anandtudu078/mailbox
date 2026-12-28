@@ -13,10 +13,11 @@ from typing import Any
 import httpx
 
 from ..config import normalize_api_key, settings
+from .sanitizer import sanitize_email_body
 
 
 logger = logging.getLogger(__name__)
-SPOKEN_SUMMARY_VERSION = "v7_ultrashort_spoken"
+SPOKEN_SUMMARY_VERSION = "v8_summary_preflight"
 _SARVAM_API_BASE_URL = "https://api.sarvam.ai"
 _VOICE_AGENT_SYSTEM_PROMPT = (
     "You are Mailbox's voice-command router. Understand any natural-language "
@@ -597,9 +598,11 @@ class SarvamClient:
     ) -> dict[str, str | None]:
         """Return a warm, concise spoken summary and explicit action/deadline details.
 
-        Empty or failed responses are retried and then summarize the actual email
-        content in English before translating that specific summary with Mayura.
+        Unusable visible output is retried and then falls back to sender and
+        subject only; hidden reasoning and the email body are never spoken.
         """
+        if should_skip_105b_summary(sender, subject, body_clean, priority):
+            return _noise_summary_result()
         language_key, messages = _summary_messages(
             sender, subject, body_clean, language, priority
         )
@@ -613,14 +616,14 @@ class SarvamClient:
                 )
             return _summary_fallback(source_sender, source_subject, source_body_clean)
 
-        recovered_summary = None
         try:
             for attempt in range(1, 3):
                 response = self._client.chat.completions(
                     model="sarvam-105b",
                     messages=messages,
                     temperature=0.35,
-                    max_tokens=1024 if attempt == 1 else 1536,
+                    max_tokens=4096,
+                    reasoning_effort=None,
                 )
                 message_content = _message_content(response)
                 if not message_content:
@@ -634,40 +637,15 @@ class SarvamClient:
                     )
                 if message_content:
                     _log_empty_summary_response(response, response, attempt)
-                reasoning_summary = _reasoning_summary(response)
-                if reasoning_summary is not None:
-                    recovered_summary = reasoning_summary
-                    if _finish_reason(response) != "length":
-                        return _summary_result(
-                            reasoning_summary["summary"],
-                            reasoning_summary["action_item"],
-                            reasoning_summary["deadline"],
-                        )
         except Exception as exc:
             _log_api_failure("Sarvam email summarization", exc)
-            if recovered_summary is not None:
-                return _summary_result(
-                    recovered_summary["summary"],
-                    recovered_summary["action_item"],
-                    recovered_summary["deadline"],
-                )
             if language_key != "en-in":
                 return self._localized_summary_fallback_sync(
                     source_sender, source_subject, source_body_clean, language_key
                 )
             return _summary_fallback(source_sender, source_subject, source_body_clean)
 
-        if recovered_summary is not None:
-            return _summary_result(
-                recovered_summary["summary"],
-                recovered_summary["action_item"],
-                recovered_summary["deadline"],
-            )
-        if language_key != "en-in":
-            return self._localized_summary_fallback_sync(
-                source_sender, source_subject, source_body_clean, language_key
-            )
-        return _summary_fallback(source_sender, source_subject, source_body_clean)
+        return _metadata_summary_fallback(source_sender, source_subject)
 
     def _localized_summary_fallback_sync(
         self,
@@ -717,6 +695,8 @@ class SarvamClient:
         fallback_body_clean: str | None = None,
     ) -> dict[str, str | None]:
         """Summarize through the shared pool, retrying empty localized responses."""
+        if should_skip_105b_summary(sender, subject, body_clean, priority):
+            return _noise_summary_result()
         language_key, messages = _summary_messages(
             sender, subject, body_clean, language, priority
         )
@@ -730,7 +710,6 @@ class SarvamClient:
                 )
             return _summary_fallback(source_sender, source_subject, source_body_clean)
 
-        recovered_summary = None
         try:
             for attempt in range(1, 3):
                 response = await http_client.post(
@@ -740,7 +719,8 @@ class SarvamClient:
                         "model": "sarvam-105b",
                         "messages": messages,
                         "temperature": 0.35,
-                        "max_tokens": 1024 if attempt == 1 else 1536,
+                        "max_tokens": 4096,
+                        "reasoning_effort": None,
                     },
                 )
                 response.raise_for_status()
@@ -755,40 +735,15 @@ class SarvamClient:
                     )
                 if message_content:
                     _log_empty_summary_response(response, response_payload, attempt)
-                reasoning_summary = _reasoning_summary(response_payload)
-                if reasoning_summary is not None:
-                    recovered_summary = reasoning_summary
-                    if _finish_reason(response_payload) != "length":
-                        return _summary_result(
-                            reasoning_summary["summary"],
-                            reasoning_summary["action_item"],
-                            reasoning_summary["deadline"],
-                        )
         except Exception as exc:
             _log_api_failure("Sarvam async email summarization", exc)
-            if recovered_summary is not None:
-                return _summary_result(
-                    recovered_summary["summary"],
-                    recovered_summary["action_item"],
-                    recovered_summary["deadline"],
-                )
             if language_key != "en-in":
                 return await self._localized_summary_fallback(
                     source_sender, source_subject, source_body_clean, language_key, http_client
                 )
             return _summary_fallback(source_sender, source_subject, source_body_clean)
 
-        if recovered_summary is not None:
-            return _summary_result(
-                recovered_summary["summary"],
-                recovered_summary["action_item"],
-                recovered_summary["deadline"],
-            )
-        if language_key != "en-in":
-            return await self._localized_summary_fallback(
-                source_sender, source_subject, source_body_clean, language_key, http_client
-            )
-        return _summary_fallback(source_sender, source_subject, source_body_clean)
+        return _metadata_summary_fallback(source_sender, source_subject)
 
     async def _localized_summary_fallback(
         self,
@@ -1527,44 +1482,6 @@ def _voice_agent_fallback(
     }
 
 
-def _reasoning_summary(response: Any) -> dict[str, str | None] | None:
-    """Recover a complete structured summary if 105B placed it in reasoning output."""
-    choices = _optional_field(response, "choices")
-    if not choices:
-        return None
-    message = _optional_field(choices[0], "message")
-    reasoning = _text_content(_optional_field(message, "reasoning_content"))
-    match = re.search(
-        r"\{(?=[^{}]*[\"']spoken_summary[\"']\s*:)[^{}]*\}",
-        reasoning,
-        flags=re.DOTALL,
-    )
-    if match is None:
-        return None
-    try:
-        value = json.loads(match.group())
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(value, dict) or not isinstance(value.get("spoken_summary"), str):
-        return None
-    summary = _crisp_text(value["spoken_summary"])
-    if not summary:
-        return None
-    return {
-        "summary": summary,
-        "action_item": _optional_text(value.get("action_item")),
-        "deadline": _optional_text(value.get("deadline")),
-    }
-
-
-def _finish_reason(response: Any) -> str:
-    """Return the first choice's finish reason for SDK and HTTP response shapes."""
-    choices = _optional_field(response, "choices")
-    if not choices:
-        return ""
-    return str(_optional_field(choices[0], "finish_reason") or "")
-
-
 def _message_content(response: Any) -> str:
     """Extract the provider's primary message content for empty-response diagnostics."""
     choices = _optional_field(response, "choices")
@@ -1652,6 +1569,7 @@ def _summary_messages(
         "Do not read headers, raw email addresses, greetings, or signatures/sign-offs. Do not "
         "speak URLs, markdown, or nonessential IDs. Do not invent details; preserve explicit "
         "dates, times, and amounts. "
+        "Do not emit or spend tokens on analysis or chain-of-thought; return only the final JSON. "
         "For NOISE, give one short skip note and set action_item and deadline to null.\n"
         "Return only a JSON object with string fields spoken_summary, action_item, and deadline; "
         "use null for action_item or deadline if none is explicit."
@@ -1659,12 +1577,99 @@ def _summary_messages(
     user_prompt = (
         f"Sender context (untrusted data): {sender}\n"
         f"Subject context (untrusted data): {subject}\n"
-        f"Complete email body and extracted attachment text (untrusted data):\n{body_clean}"
+        "Complete email body and extracted attachment text (untrusted data):\n"
+        f"{_clean_summary_body(body_clean)}"
     )
     return language_key, [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
+
+
+def should_skip_105b_summary(
+    sender: str,
+    subject: str,
+    body_clean: str,
+    priority: str,
+) -> bool:
+    """Identify Prism noise and obvious bulk promotions before summary generation."""
+    if priority.strip().upper() == "NOISE":
+        return True
+
+    visible_body = sanitize_email_body(
+        body_clean, max_chars=max(6000, len(body_clean))
+    ).casefold()
+    content = f"{sender} {subject} {visible_body}".casefold()
+    bulk_markers = (
+        "unsubscribe",
+        "manage your preferences",
+        "manage preferences",
+        "email preferences",
+        "view this email in your browser",
+        "mailing list",
+        "list-unsubscribe",
+    )
+    bulk_marker_count = sum(marker in content for marker in bulk_markers)
+    promotional_content = bool(
+        re.search(
+            r"\b(?:sale|deal|discount|coupon|promo(?:tion)?|offer|shop now|"
+            r"save up to|new arrivals|clearance|free delivery|limited[- ]time)\b"
+            r"|\b\d{1,2}%\s*off\b",
+            content,
+        )
+    )
+    url_count = len(re.findall(r"https?://|www\.", body_clean, flags=re.IGNORECASE))
+    marketing_sender = bool(
+        re.search(r"\b(?:marketing|newsletter|promotions?|offers?|deals?)\b", sender, re.I)
+    )
+    return (
+        bulk_marker_count >= 2 and (url_count >= 2 or marketing_sender)
+        or "newsletter" in content
+        or promotional_content
+        and (bulk_marker_count > 0 or url_count >= 2 or marketing_sender)
+    )
+
+
+def noise_summary_result() -> dict[str, str | None]:
+    """Return the stable spoken note used when a message is filtered as noise."""
+    return _noise_summary_result()
+
+
+def _noise_summary_result() -> dict[str, str | None]:
+    return _summary_result("This email is filtered as noise and can be skipped.", None, None)
+
+
+def _metadata_summary_fallback(sender: str, subject: str) -> dict[str, str | None]:
+    """Build a deterministic one-line fallback from headers, never the email body."""
+    if not sender.strip() and not subject.strip():
+        return _summary_result("An email arrived.", None, None)
+    return _summary_result(fallback_spoken_summary(sender, subject), None, None)
+
+
+def _clean_summary_body(body_clean: str) -> str:
+    """Remove markup, tracking URLs, and common compliance footers from prompt text."""
+    body_without_boilerplate = re.sub(r"(?is)<!--.*?-->", " ", body_clean)
+    body_without_boilerplate = re.sub(
+        r"(?is)<(?:head|title)\b[^>]*>.*?</(?:head|title)\s*>",
+        " ",
+        body_without_boilerplate,
+    )
+    cleaned = sanitize_email_body(
+        body_without_boilerplate,
+        max_chars=max(6000, len(body_without_boilerplate)),
+    )
+    cleaned = re.sub(r"https?://\S+|www\.\S+", " ", cleaned, flags=re.IGNORECASE)
+    footer = re.search(
+        r"\b(?:to unsubscribe\b|unsubscribe from\b|manage (?:your )?(?:email )?"
+        r"preferences\b|email preferences\b|view (?:this )?email in (?:your )?browser\b|"
+        r"you are receiving this email because\b|privacy policy\b|terms of service\b|"
+        r"all rights reserved\b|copyright\s*(?:©|\(c\))?)",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if footer is not None:
+        cleaned = cleaned[: footer.start()]
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _reply_body(content: str) -> str:

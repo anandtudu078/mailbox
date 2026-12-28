@@ -13,8 +13,10 @@ from ..services.sarvam_client import (
     SPOKEN_SUMMARY_VERSION,
     SarvamClient,
     fallback_spoken_summary,
+    noise_summary_result,
     normalize_summary_language,
     prepare_spoken_summary,
+    should_skip_105b_summary,
 )
 from ..services.triage import bucket_priority_rank
 
@@ -238,68 +240,71 @@ async def generate_spoken_briefing(
         "Complete email body and extracted attachment text:\n"
         f"{body_clean}"
     )
-    if normalized_language == "en-IN":
-        translated_content = full_email_context
+    if should_skip_105b_summary(sender, subject, body_clean, priority):
+        generated = noise_summary_result()
     else:
+        if normalized_language == "en-IN":
+            translated_content = full_email_context
+        else:
+            try:
+                if http_client is None:
+                    translated_content = await run_in_threadpool(
+                        sarvam_client.translate_full_content,
+                        full_email_context,
+                        normalized_language,
+                    )
+                else:
+                    translated_content = await sarvam_client.translate_full_content_async(
+                        full_email_context,
+                        normalized_language,
+                        http_client,
+                    )
+            except Exception as exc:
+                logger.exception(
+                    "Briefing step Mayura full-content translation failed "
+                    "email_id=%s language=%s response_body=%s; passing source email to 105B",
+                    document.get("id"),
+                    normalized_language,
+                    _provider_response_body(exc),
+                )
+                translated_content = full_email_context
+
+        summary_sender = sender if normalized_language == "en-IN" else ""
+        summary_subject = subject if normalized_language == "en-IN" else ""
         try:
             if http_client is None:
-                translated_content = await run_in_threadpool(
-                    sarvam_client.translate_full_content,
-                    full_email_context,
+                generated = await run_in_threadpool(
+                    sarvam_client.summarize_email_105b,
+                    summary_sender,
+                    summary_subject,
+                    translated_content,
                     normalized_language,
+                    priority,
+                    fallback_sender=sender,
+                    fallback_subject=subject,
+                    fallback_body_clean=body_clean,
                 )
             else:
-                translated_content = await sarvam_client.translate_full_content_async(
-                    full_email_context,
+                generated = await sarvam_client.summarize_email_105b_async(
+                    summary_sender,
+                    summary_subject,
+                    translated_content,
                     normalized_language,
+                    priority,
                     http_client,
+                    fallback_sender=sender,
+                    fallback_subject=subject,
+                    fallback_body_clean=body_clean,
                 )
         except Exception as exc:
             logger.exception(
-                "Briefing step Mayura full-content translation failed "
-                "email_id=%s language=%s response_body=%s; passing source email to 105B",
+                "Briefing step Sarvam 105B summarization failed "
+                "email_id=%s language=%s response_body=%s",
                 document.get("id"),
                 normalized_language,
                 _provider_response_body(exc),
             )
-            translated_content = full_email_context
-
-    summary_sender = sender if normalized_language == "en-IN" else ""
-    summary_subject = subject if normalized_language == "en-IN" else ""
-    try:
-        if http_client is None:
-            generated = await run_in_threadpool(
-                sarvam_client.summarize_email_105b,
-                summary_sender,
-                summary_subject,
-                translated_content,
-                normalized_language,
-                priority,
-                fallback_sender=sender,
-                fallback_subject=subject,
-                fallback_body_clean=body_clean,
-            )
-        else:
-            generated = await sarvam_client.summarize_email_105b_async(
-                summary_sender,
-                summary_subject,
-                translated_content,
-                normalized_language,
-                priority,
-                http_client,
-                fallback_sender=sender,
-                fallback_subject=subject,
-                fallback_body_clean=body_clean,
-            )
-    except Exception as exc:
-        logger.exception(
-            "Briefing step Sarvam 105B summarization failed "
-            "email_id=%s language=%s response_body=%s",
-            document.get("id"),
-            normalized_language,
-            _provider_response_body(exc),
-        )
-        raise
+            raise
     spoken_summary = prepare_spoken_summary(str(generated.get("spoken_summary") or ""))
     if not spoken_summary:
         spoken_summary = fallback_spoken_summary(sender, subject, body_clean)

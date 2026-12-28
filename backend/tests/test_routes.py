@@ -734,7 +734,7 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     assert emails.documents[0]["status"] == "ready"
     assert emails.documents[0]["body_clean"] == "Read this update"
     assert emails.documents[0]["spoken_summaries"][
-        "v7_ultrashort_spoken:en-IN"
+        "v8_summary_preflight:en-IN"
     ] == emails.documents[0]["spoken_summary"]
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
@@ -1140,7 +1140,7 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         "hinglish",
         "URGENT",
     )
-    assert emails.documents[0]["spoken_summaries"]["v7_ultrashort_spoken:hinglish"] == response.json()["summary"]
+    assert emails.documents[0]["spoken_summaries"]["v8_summary_preflight:hinglish"] == response.json()["summary"]
     assert client.post(
         f"/inbox/{stored['id']}/briefing?session_id=another-session",
         json={"language": "hi-IN"},
@@ -1521,7 +1521,7 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     ]
     assert calls == [("A short localized summary.", "hi-IN")]
     assert "RAW BODY MUST NOT BE SPOKEN" not in calls[0][0]
-    assert emails.documents[0]["spoken_summaries"]["v7_ultrashort_spoken:hi-IN"] == "A short localized summary."
+    assert emails.documents[0]["spoken_summaries"]["v8_summary_preflight:hi-IN"] == "A short localized summary."
 
 
 def test_queue_position_cue_is_opt_in_for_briefing_audio(
@@ -1652,7 +1652,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v7_ultrashort_spoken_bulbul_v4_flash_")
+        key.startswith("v8_summary_preflight_bulbul_v4_flash_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )
