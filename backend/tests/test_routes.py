@@ -276,6 +276,49 @@ def test_voice_command_is_rate_limited_per_authenticated_user(api_client) -> Non
     assert limited.status_code == 429
 
 
+@pytest.mark.parametrize(
+    ("transcript", "expected_action"),
+    [
+        ("read the full mail", "read_full"),
+        ("yes, read it", "read_full"),
+        ("read the full mail estede", "read_full"),
+        ("next", "next_email"),
+        ("move to the next one", "next_email"),
+        ("skip", "next_email"),
+        ("pause", "stop"),
+        ("stop", "stop"),
+    ],
+)
+def test_voice_command_shortcuts_route_common_transcripts(
+    transcript: str,
+    expected_action: str,
+) -> None:
+    payload = voice.VoiceAgentCommandRequest(
+        session_id="command-session",
+        transcript=transcript,
+        active_email_id="active-email",
+        briefing_followup=True,
+    )
+
+    assert voice._fast_voice_action(payload) == expected_action
+
+
+def test_voice_command_near_miss_normalization_is_limited_to_explicit_full_mail_match() -> None:
+    explicit_full_mail = voice.VoiceAgentCommandRequest(
+        session_id="command-session",
+        transcript="read it estede",
+        active_email_id="active-email",
+    )
+    unrelated_instead = voice.VoiceAgentCommandRequest(
+        session_id="command-session",
+        transcript="show me the alternative instead",
+        active_email_id="active-email",
+    )
+
+    assert voice._fast_voice_action(explicit_full_mail) == "read_full"
+    assert voice._fast_voice_action(unrelated_instead) is None
+
+
 def test_demo_endpoint_is_removed_and_new_inbox_is_empty(api_client) -> None:
     client, emails, _ = api_client
 

@@ -122,19 +122,53 @@ def _fast_voice_action(payload: VoiceAgentCommandRequest) -> str | None:
     normalized = " ".join(
         re.sub(r"[^\w\s]", " ", payload.transcript.casefold()).split()
     )
+    normalized = re.sub(r"\bestede\b", "instead", normalized)
     if normalized in {"stop", "pause", "hold on"}:
         return "stop"
-    if normalized in {"next", "skip", "next mail", "next email"}:
+    if normalized in {
+        "next",
+        "skip",
+        "next mail",
+        "next email",
+        "next one",
+        "move to the next one",
+        "move to next one",
+        "move to the next email",
+        "move to next email",
+        "go to the next one",
+    }:
         return "next_email"
     if payload.pending_draft is not None:
         return None
     if normalized in {"repeat", "say that again"}:
         return "repeat"
-    if (
-        payload.briefing_followup
-        and payload.active_email_id
-        and normalized in {"read it", "yes", "okay", "full mail", "read full"}
-    ):
+    explicit_full_mail_request = normalized in {
+        "read the full mail",
+        "read full mail",
+        "read the full email",
+        "read full email",
+        "read the whole mail",
+        "read whole mail",
+        "read the entire mail",
+        "read entire mail",
+        "read the full mail instead",
+        "read full mail instead",
+        "read it instead",
+        "yes read it instead",
+        "yes read it",
+        "okay read it",
+        "ok read it",
+        "please read it",
+    }
+    followup_confirmation = payload.briefing_followup and normalized in {
+        "read it",
+        "yes",
+        "okay",
+        "ok",
+        "full mail",
+        "read full",
+    }
+    if payload.active_email_id and (explicit_full_mail_request or followup_confirmation):
         return "read_full"
     return None
 
