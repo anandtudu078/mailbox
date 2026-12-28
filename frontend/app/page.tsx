@@ -1027,8 +1027,8 @@ export default function InboxPage() {
   }, [playbackSpeed, playbackSpeedReady]);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = "light";
-  }, []);
+    document.documentElement.dataset.theme = theme === "obsidian" ? "dark" : "light";
+  }, [theme]);
 
   useEffect(() => {
     if (!themeReady) return;
@@ -4360,6 +4360,9 @@ export default function InboxPage() {
             </label>
             <button aria-label="Clear data" className="triage-icon-button" onClick={() => setClearConfirmationOpen((open) => !open)} type="button" title="Clear data">
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
+            <button aria-label={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`} className="triage-icon-button triage-theme-button" onClick={() => setTheme(theme === "holiday" ? "obsidian" : "holiday")} type="button" title={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`}>
+              <span aria-hidden="true">{theme === "holiday" ? "☾" : "☀"}</span>
             </button>
           </div>
         </header>
