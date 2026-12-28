@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 const BUCKETS = ["URGENT", "UNCERTAIN", "FYI", "NOISE"] as const;
 type Bucket = (typeof BUCKETS)[number];
@@ -363,6 +363,36 @@ function getForwardingConfirmation(emails: EmailRecord[]) {
   return { email, confirmationUrl, code: codeMatch?.[1] ?? null };
 }
 
+type DashboardIconName = "inbox" | "flame" | "eye" | "document" | "bellOff" | "waveform" | "pencilSparkle" | "copy" | "refresh" | "play" | "pause" | "reply" | "check" | "archive" | "calendar" | "microphone" | "moon" | "sun" | "arrowLeft" | "arrowRight";
+
+function DashboardIcon({ name, className }: { name: DashboardIconName; className?: string }) {
+  let shape: ReactNode;
+  switch (name) {
+    case "inbox": shape = <><path d="M4 5h16v14H4z" /><path d="M4 13h4l2 3h4l2-3h4" /></>; break;
+    case "flame": shape = <><path d="M12 22c4.2 0 7-2.7 7-6.5 0-3.2-1.8-5.5-4.8-8.5.1 2.1-.7 3.3-2.1 4.2C11.7 8.1 9.7 5.7 7 3c.4 4.1-.2 6.1-2.2 8.8C1.4 16.4 5.2 22 12 22Z" /><path d="M12 18.5c1.8 0 3-1.2 3-2.8 0-1.2-.7-2.2-1.8-3.2-.1 1.1-.6 1.7-1.4 2.2-.3-1.1-1-1.8-1.8-2.6-.8 3.1-.4 6.4 2 6.4Z" /></>; break;
+    case "eye": shape = <><path d="M2.5 12s3.4-6 9.5-6 9.5 6 9.5 6-3.4 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.6" /></>; break;
+    case "document": shape = <><path d="M6 3.5h8l4 4V20H6z" /><path d="M14 3.5V8h4M9 12h6M9 15h6" /><circle cx="10" cy="18" r=".5" fill="currentColor" stroke="none" /></>; break;
+    case "bellOff": shape = <><path d="M18 9a6 6 0 0 0-10.9-3.5M6 9c0 7-3 7-3 9h14M10 21h4" /><path d="m3 3 18 18" /><path d="M18 14c.5 2.2 2 2.6 2 4h-3" /></>; break;
+    case "waveform": shape = <><path d="M3 10v4M7 6v12M11 9v6M15 4v16M19 8v8M23 10v4" /></>; break;
+    case "pencilSparkle": shape = <><path d="m14 6 4 4M4 20l4.4-.9L19 8.5a2.1 2.1 0 0 0-3-3L5.4 16.1 4 20Z" /><path d="m19 14 .7 1.8L21.5 16.5l-1.8.7L19 19l-.7-1.8-1.8-.7 1.8-.7L19 14Z" /></>; break;
+    case "copy": shape = <><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3" /></>; break;
+    case "refresh": shape = <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.5 9A7 7 0 0 1 18 6.5L20 12M4 12l2 5.5A7 7 0 0 0 18.5 15" /></>; break;
+    case "play": shape = <path d="M8 5v14l11-7z" fill="currentColor" stroke="none" />; break;
+    case "pause": shape = <><path d="M8 5v14M16 5v14" strokeWidth="3" /></>; break;
+    case "reply": shape = <><path d="m9 8-5 4 5 4" /><path d="M4 12h9a7 7 0 0 1 7 7v1" /></>; break;
+    case "check": shape = <path d="m5 12 4 4L19 6" />; break;
+    case "archive": shape = <><path d="M4 7h16v13H4zM3 4h18v3H3z" /><path d="M9 11h6" /></>; break;
+    case "calendar": shape = <><rect x="4" y="5" width="16" height="16" rx="2" /><path d="M8 3v4M16 3v4M4 10h16M8 14h2M14 14h2M8 17h2" /></>; break;
+    case "microphone": shape = <><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6" /></>; break;
+    case "moon": shape = <path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5 8.6 8.6 0 1 0 20.5 15.5Z" />; break;
+    case "sun": shape = <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>; break;
+    case "arrowLeft": shape = <><path d="m14 5-7 7 7 7M7 12h13" /></>; break;
+    case "arrowRight": shape = <><path d="m10 5 7 7-7 7M17 12H4" /></>; break;
+  }
+
+  return <svg aria-hidden="true" className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" focusable="false">{shape}</svg>;
+}
+
 export default function InboxPage() {
   const [theme, setTheme] = useState<"holiday" | "obsidian">("obsidian");
   const [themeReady, setThemeReady] = useState(false);
@@ -507,6 +537,7 @@ export default function InboxPage() {
   const briefingAudioPromisesRef = useRef(new Map<string, Promise<Blob>>());
   const briefingAdvanceTimeoutRef = useRef<number | null>(null);
   const briefingRunIdRef = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const emailsRef = useRef<EmailRecord[]>([]);
   const playEmailRef = useRef<(email: EmailRecord, position?: BriefingPosition) => Promise<void>>(
     () => Promise.resolve(),
@@ -1940,6 +1971,11 @@ export default function InboxPage() {
       const isEditable = target instanceof HTMLElement && (
         target.isContentEditable || target.matches("input, textarea, select, [role='textbox']")
       );
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
       if (event.key === "Escape") {
         if (setupModalOpen) {
           setSetupModalOpen(false);
@@ -4303,7 +4339,7 @@ export default function InboxPage() {
                     </p>
                   )}
                   <div className="focus-player-controls mt-8">
-                    <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button"><span aria-hidden="true">‹</span></button>
+                    <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button"><DashboardIcon className="triage-inline-icon" name="arrowLeft" /></button>
                     <button
                       className="focus-play-button"
                       disabled={focusEmail.status === "processing" || focusEmail.status === "failed"}
@@ -4313,9 +4349,9 @@ export default function InboxPage() {
                       }}
                       type="button"
                     >
-                      {focusEmail.id === currentEmailId && isPlaying ? <><span aria-hidden="true">Ⅱ</span> Pause</> : <><span aria-hidden="true">▶</span> Play summary</>}
+                      <DashboardIcon className="triage-inline-icon" name={focusEmail.id === currentEmailId && isPlaying ? "pause" : "play"} />{focusEmail.id === currentEmailId && isPlaying ? "Pause" : "Play summary"}
                     </button>
-                    <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button"><span aria-hidden="true">›</span></button>
+                    <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button"><DashboardIcon className="triage-inline-icon" name="arrowRight" /></button>
                     <button className="focus-flag-button" onClick={() => void toggleEmailFlag(focusEmail).catch((flagError: unknown) => setError(flagError instanceof Error ? flagError.message : "Could not update this email's flag."))} type="button">
                       {focusEmail.flagged ? "Unflag" : "Flag email"}
                     </button>
@@ -4325,7 +4361,7 @@ export default function InboxPage() {
                       onClick={() => openReplyComposer(focusEmail)}
                       type="button"
                     >
-                      Reply
+                      <DashboardIcon className="triage-inline-icon" name="reply" />Reply
                     </button>
                   </div>
                   <div className="focus-shortcuts mt-6" aria-label="Focus mode keyboard shortcuts">
@@ -4430,7 +4466,7 @@ export default function InboxPage() {
                       }}
                       type="button"
                     >
-                      <span aria-hidden="true">{email.id === currentEmailId && isPlaying ? "Ⅱ" : "▶"}</span>
+                      <DashboardIcon className="triage-inline-icon" name={email.id === currentEmailId && isPlaying ? "pause" : "play"} />
                       {email.id === currentEmailId && isPlaying ? "Pause audio" : "Play audio"}
                     </button>
                   </div>
@@ -4453,7 +4489,8 @@ export default function InboxPage() {
           </a>
           <label className="triage-search">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" strokeWidth="1.7" /><path d="m16 16 4.2 4.2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
-            <input aria-label="Search inbox" onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search messages…" value={searchQuery} />
+            <input aria-label="Search inbox" onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search messages…" ref={searchInputRef} value={searchQuery} />
+            <kbd aria-hidden="true"><span>Ctrl</span><span>K</span></kbd>
           </label>
           <div className="triage-topbar-actions">
             <label className="triage-language-select">
@@ -4478,7 +4515,7 @@ export default function InboxPage() {
               type="button"
               title={`Switch to ${theme === "holiday" ? "dark" : "light"} mode`}
             >
-              <span aria-hidden="true">{theme === "holiday" ? "☾" : "☀"}</span>
+              <DashboardIcon className="triage-theme-icon" name={theme === "holiday" ? "moon" : "sun"} />
             </button>
           </div>
         </header>
@@ -4513,27 +4550,27 @@ export default function InboxPage() {
           <aside className="triage-sidebar" aria-label="Inbox navigation">
             <div className="triage-sidebar-section">
               <p className="triage-section-label">MAILBOX</p>
-              <button className={`triage-nav-item ${dashboardView === "inbox" && activeFilter === "ALL" ? "is-active" : ""}`} onClick={() => chooseDashboardView("inbox")} type="button"><span aria-hidden="true" className="triage-nav-icon">▤</span><span>All Inbox</span><b>{emails.length}</b></button>
+              <button className={`triage-nav-item ${dashboardView === "inbox" && activeFilter === "ALL" ? "is-active" : ""}`} onClick={() => chooseDashboardView("inbox")} type="button"><DashboardIcon className="triage-nav-icon icon-tone-inbox" name="inbox" /><span>All Inbox</span><b>{emails.length}</b></button>
               <p className="triage-section-label triage-category-label">TRIAGE CATEGORIES</p>
               {([
-                ["URGENT", "Urgent", "urgent"],
-                ["UNCERTAIN", "Check Manually", "uncertain"],
-                ["FYI", "FYI", "fyi"],
-                ["NOISE", "Noise", "noise"],
-              ] as const).map(([bucket, label, tone]) => (
+                ["URGENT", "Urgent", "urgent", "flame"],
+                ["UNCERTAIN", "Check Manually", "uncertain", "eye"],
+                ["FYI", "FYI", "fyi", "document"],
+                ["NOISE", "Noise", "noise", "bellOff"],
+              ] as const).map(([bucket, label, tone, icon]) => (
                 <button className={`triage-nav-item triage-category ${activeFilter === bucket && dashboardView === "inbox" ? "is-active" : ""}`} key={bucket} onClick={() => chooseDashboardView("inbox", bucket)} type="button">
-                  <span aria-hidden="true" className={`triage-category-dot tone-${tone}`} /><span>{label}</span><b>{counts[bucket]}</b>
+                  <DashboardIcon className={`triage-nav-icon icon-tone-${tone}`} name={icon} /><span>{label}</span><b>{counts[bucket]}</b>
                 </button>
               ))}
               <p className="triage-section-label triage-category-label">YOUR WORKSPACE</p>
-              <button className={`triage-nav-item ${dashboardView === "briefings" ? "is-active" : ""}`} onClick={() => chooseDashboardView("briefings")} type="button"><span aria-hidden="true" className="triage-nav-icon">◖</span><span>Voice Briefings</span></button>
-              <button className={`triage-nav-item ${dashboardView === "drafts" ? "is-active" : ""}`} onClick={() => chooseDashboardView("drafts")} type="button"><span aria-hidden="true" className="triage-nav-icon">✎</span><span>AI Drafts</span><b>{draftedEmails.length}</b></button>
+              <button className={`triage-nav-item ${dashboardView === "briefings" ? "is-active" : ""}`} onClick={() => chooseDashboardView("briefings")} type="button"><DashboardIcon className="triage-nav-icon icon-tone-voice" name="waveform" /><span>Voice Briefings</span></button>
+              <button className={`triage-nav-item ${dashboardView === "drafts" ? "is-active" : ""}`} onClick={() => chooseDashboardView("drafts")} type="button"><DashboardIcon className="triage-nav-icon icon-tone-draft" name="pencilSparkle" /><span>AI Drafts</span><b>{draftedEmails.length}</b></button>
             </div>
             <div className="triage-private-card">
-              <div className="triage-private-heading"><span aria-hidden="true" className="triage-private-icon">↗</span><span>PRIVATE INBOUND</span></div>
+              <div className="triage-private-heading"><DashboardIcon className="triage-private-icon" name="copy" /><span>PRIVATE INBOUND</span></div>
               <p className="triage-private-address break-all">{sessionId ? `inbox-${sessionId}@${inboundEmailDomain}` : "Preparing your address…"}</p>
               <div className="triage-private-actions flex w-full flex-col gap-2">
-                <button className="triage-private-copy w-full justify-center whitespace-nowrap" disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button">{addressCopied ? "✓ Copied" : "Copy address"}</button>
+                <button className="triage-private-copy w-full justify-center whitespace-nowrap" disabled={!sessionId} onClick={() => void copyForwardingAddress()} type="button"><DashboardIcon className="triage-inline-icon" name={addressCopied ? "check" : "copy"} />{addressCopied ? "Copied" : "Copy address"}</button>
                 <button className="triage-private-setup w-full justify-center whitespace-nowrap" onClick={() => { setTestEmailError(""); setSetupModalOpen(true); }} type="button">How to forward</button>
               </div>
             </div>
@@ -4546,14 +4583,14 @@ export default function InboxPage() {
                 <p className="triage-eyebrow">{dashboardView === "briefings" ? "LISTEN & CATCH UP" : dashboardView === "drafts" ? "READY TO SEND" : "YOUR PRIORITY QUEUE"}</p>
                 <h1>{dashboardView === "briefings" ? "Voice Briefings" : dashboardView === "drafts" ? "AI Drafts" : activeFilter === "ALL" ? "Inbox" : activeFilter === "UNCERTAIN" ? "Check Manually" : activeFilter === "URGENT" ? "Urgent" : activeFilter}</h1>
               </div>
-              <button className="triage-refresh-button" disabled={queueLoading || !sessionId} onClick={() => void refreshQueue().catch((refreshError: unknown) => setError(String(refreshError)))} type="button">{queueLoading ? "Refreshing…" : <><span aria-hidden="true" className="triage-refresh-icon">↻</span> Refresh</>}</button>
+              <button className="triage-refresh-button" disabled={queueLoading || !sessionId} onClick={() => void refreshQueue().catch((refreshError: unknown) => setError(String(refreshError)))} type="button">{queueLoading ? "Refreshing…" : <><DashboardIcon className="triage-refresh-icon" name="refresh" /> Refresh</>}</button>
             </div>
             {error && <div className="triage-error" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError("")} type="button">×</button></div>}
 
             {dashboardView === "briefings" ? (
               <div className="triage-briefing-panel">
-                <div className="triage-briefing-copy"><span aria-hidden="true" className="triage-briefing-icon">▶</span><div><strong>Your morning briefing</strong><p>{readyBriefingEmails.length} ready emails · about {formatDuration(briefingDurationSeconds)}</p></div></div>
-                <button className="triage-primary-button" disabled={briefingCtaDisabled} onClick={handleBriefingAction} type="button">{briefingCtaLabel}</button>
+                <div className="triage-briefing-copy"><span className="triage-briefing-icon"><DashboardIcon name="play" /></span><div><strong>Your morning briefing</strong><p>{readyBriefingEmails.length} ready emails · about {formatDuration(briefingDurationSeconds)}</p></div></div>
+                <button className="triage-primary-button" disabled={briefingCtaDisabled} onClick={handleBriefingAction} type="button"><DashboardIcon className="triage-inline-icon" name={briefingActive && isPlaying ? "pause" : "play"} />{briefingCtaLabel}</button>
                 {briefingNextEmail && <p className="triage-up-next">Up next · {briefingNextEmail.subject}</p>}
               </div>
             ) : dashboardView === "drafts" ? (
@@ -4579,7 +4616,7 @@ export default function InboxPage() {
                       title={skipNoise ? "Noise emails are skipped in voice briefings" : "Include Noise emails in voice briefings"}
                       type="button"
                     >
-                      <span aria-hidden="true">{skipNoise ? "✓" : "◌"}</span>Skip Noise
+                      <DashboardIcon className="triage-inline-icon" name="bellOff" />Skip Noise
                     </button>
                     <button
                       aria-pressed={wakeWordEnabled}
@@ -4593,7 +4630,7 @@ export default function InboxPage() {
                           : "Enable Hey Mailbox voice activation"}
                       type="button"
                     >
-                      <span aria-hidden="true">{wakeWordEnabled ? "◉" : "◎"}</span>Wake Word
+                      <DashboardIcon className="triage-inline-icon" name="microphone" />Wake Word
                     </button>
                     {(wakeWordEnabled || wakeWordSupported === false || Boolean(wakeWordError)) && (
                       <span
@@ -4610,7 +4647,7 @@ export default function InboxPage() {
                         {wakeWordError && wakeWordSupported !== false && <span className="triage-wake-word-error">· {wakeWordError}</span>}
                       </span>
                     )}
-                    <button className="triage-primary-button triage-play-all" disabled={!hasBriefingItems} onClick={handleBriefingAction} type="button"><span aria-hidden="true">▶</span>Play All Voice Summaries</button>
+                    <button className="triage-primary-button triage-play-all" disabled={!hasBriefingItems} onClick={handleBriefingAction} type="button"><DashboardIcon className="triage-inline-icon" name={briefingActive && isPlaying ? "pause" : "play"} />Play All Voice Summaries</button>
                   </div>
                 </div>
                 <div className={`triage-live-voice-strip ${wakeVoiceAnimation}`} role="status" aria-live="polite">
@@ -4635,7 +4672,7 @@ export default function InboxPage() {
                         onClick={() => { setDashboardView("inbox"); setActiveFilter(bucket); }}
                         type="button"
                       >
-                        <span>{label}</span><b>{counts[bucket]}</b>
+                        <i aria-hidden="true" className={`daily-briefing-dot tone-${tone}`} /><span>{label}</span><b>{counts[bucket]}</b>
                       </button>
                     ))}
                   </div>
@@ -4645,7 +4682,7 @@ export default function InboxPage() {
                     onClick={handleBriefingAction}
                     type="button"
                   >
-                    <span aria-hidden="true">▶</span>{briefingActive ? isPlaying ? "Pause Briefing" : "Resume Briefing" : inboxZero ? "Replay Briefing" : "Play Briefing"}
+                    <DashboardIcon className="triage-inline-icon" name={briefingActive && isPlaying ? "pause" : "play"} />{briefingActive ? isPlaying ? "Pause Briefing" : "Resume Briefing" : inboxZero ? "Replay Briefing" : "Play Briefing"}
                   </button>
                 </section>
                 <div className="triage-queue-meta"><span>{filteredDashboardEmails.length} {filteredDashboardEmails.length === 1 ? "message" : "messages"}</span><span>Sorted by priority</span></div>
@@ -4672,7 +4709,7 @@ export default function InboxPage() {
                           >
                             <div className="triage-card-main">
                               <div className="triage-card-topline">
-                                <span className={`triage-bucket-pill tone-${email.bucket.toLowerCase()}`}>{email.bucket === "UNCERTAIN" ? "Check manually" : email.bucket}</span>
+                                <span className={`triage-bucket-pill tone-${email.bucket.toLowerCase()}`}><DashboardIcon className="triage-bucket-icon" name={email.bucket === "URGENT" ? "flame" : email.bucket === "UNCERTAIN" ? "eye" : email.bucket === "FYI" ? "document" : "bellOff"} />{email.bucket === "UNCERTAIN" ? "Check manually" : email.bucket}</span>
                                 {email.status === "processing" && <span className="triage-status-processing">Summarizing…</span>}
                                 {email.status === "failed" && <span className="triage-status-failed">Processing failed</span>}
                                 {email.is_new && <span className="triage-new-badge">New</span>}
@@ -4705,7 +4742,7 @@ export default function InboxPage() {
                                         title="Copy verification code"
                                         type="button"
                                       >
-                                        {quickActionCopiedId === copiedId ? "✓ Copied!" : action.label}
+                                        {quickActionCopiedId === copiedId ? <><DashboardIcon className="triage-inline-icon" name="check" />Copied!</> : action.label}
                                       </button>
                                     ) : (
                                       <span className={`triage-quick-action is-${action.kind}`} key={`${action.kind}:${action.label}`}>
@@ -4721,7 +4758,7 @@ export default function InboxPage() {
                                       title="Create a Google Calendar event"
                                       type="button"
                                     >
-                                      <span aria-hidden="true">▦</span>Add to Calendar
+                                      <DashboardIcon className="triage-inline-icon" name="calendar" />Add to Calendar
                                     </button>
                                   )}
                                 </div>
@@ -4730,10 +4767,10 @@ export default function InboxPage() {
                               <div className="triage-card-footer"><span className="triage-prism-badge">PRISM <b>{Math.round(email.confidence * 100)}%</b></span>{email.action_item && <span className="triage-action-preview">Action · {translated?.action_item ?? email.action_item}</span>}{(translated?.deadline ?? email.deadline) && <span className="triage-deadline">Due · {translated?.deadline ?? email.deadline}</span>}</div>
                             </div>
                             <div className="triage-card-actions">
-                              <button className="triage-listen-button" disabled={email.status === "processing" || email.status === "failed"} onClick={() => email.id === currentEmailId ? togglePlayback() : void playEmail(email)} type="button">{email.id === currentEmailId && isPlaying ? "Ⅱ Pause" : "▶ Listen Brief"}</button>
-                              <button onClick={() => openReplyComposer(email)} disabled={email.status === "processing" || email.status === "failed"} type="button">Reply / Draft</button>
-                              <button onClick={() => done ? setDoneEmailIds((current) => current.filter((id) => id !== email.id)) : markEmailDone(email)} type="button">{done ? "Undo done" : "Mark Done"}</button>
-                              <button onClick={() => archiveEmail(email)} type="button">Archive</button>
+                              <button className="triage-listen-button" disabled={email.status === "processing" || email.status === "failed"} onClick={() => email.id === currentEmailId ? togglePlayback() : void playEmail(email)} type="button"><DashboardIcon className="triage-inline-icon" name={email.id === currentEmailId && isPlaying ? "pause" : "play"} />{email.id === currentEmailId && isPlaying ? "Pause" : "Listen Brief"}</button>
+                              <button onClick={() => openReplyComposer(email)} disabled={email.status === "processing" || email.status === "failed"} type="button"><DashboardIcon className="triage-inline-icon" name="reply" />Reply / Draft</button>
+                              <button onClick={() => done ? setDoneEmailIds((current) => current.filter((id) => id !== email.id)) : markEmailDone(email)} type="button"><DashboardIcon className="triage-inline-icon" name={done ? "refresh" : "check"} />{done ? "Undo done" : "Mark Done"}</button>
+                              <button onClick={() => archiveEmail(email)} type="button"><DashboardIcon className="triage-inline-icon" name="archive" />Archive</button>
                               {languageMode !== "en-IN" && <button onClick={() => { setTargetLanguages((current) => ({ ...current, [email.id]: "hi-IN" })); void translateEmail(email); }} type="button">Translate</button>}
                             </div>
                           </article>
@@ -4754,13 +4791,13 @@ export default function InboxPage() {
               </div>
             </div>
             <p className="triage-assistant-status">{inboxZero ? "All clear. Quiet again." : recording || wakeVADRecording ? "Listening for your command…" : wakeVADBusy ? "Transcribing your command…" : voiceBusy ? "Understanding your request…" : browserSpeechBusy ? "Speaking your response…" : isPlaying ? "Reading your email summary" : wakeWordEnabled ? "Listening for ‘Hey Mailbox’…" : "Ready when you are"}</p>
-            <div className="triage-active-email"><span>ACTIVE EMAIL</span><strong>{activeEmail?.subject ?? "Select an email to begin"}</strong><p>{activeEmail?.sender ?? "Your voice queue is ready"}</p>{activeEmail && <button onClick={togglePlayback} type="button">{isPlaying ? "Ⅱ Pause summary" : "▶ Listen to summary"}</button>}</div>
+            <div className="triage-active-email"><span>ACTIVE EMAIL</span><strong>{activeEmail?.subject ?? "Select an email to begin"}</strong><p>{activeEmail?.sender ?? "Your voice queue is ready"}</p>{activeEmail && <button onClick={togglePlayback} type="button"><DashboardIcon className="triage-inline-icon" name={isPlaying ? "pause" : "play"} />{isPlaying ? "Pause summary" : "Listen to summary"}</button>}</div>
             <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div>{voiceResult && <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p></>}{activeEmail ? <p className="triage-transcript-reply">Spoken briefing · {currentCaption}</p> : !voiceResult ? <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p> : null}</div>
             <div className="triage-command-chips" aria-label="Voice command shortcuts">
-              <button disabled={!emails.some((email) => email.bucket === "URGENT")} onClick={() => runAssistantChip("urgent")} type="button">Summarize Urgent</button>
-              <button disabled={!activeEmail} onClick={() => runAssistantChip("draft")} type="button">Draft Reply</button>
-              <button disabled={!emails.length} onClick={() => runAssistantChip("next")} type="button">Next Email</button>
-              <button disabled={!activeEmail} onClick={() => runAssistantChip("archive")} type="button">Archive</button>
+              <button disabled={!emails.some((email) => email.bucket === "URGENT")} onClick={() => runAssistantChip("urgent")} type="button"><DashboardIcon className="triage-inline-icon" name="flame" />Summarize Urgent</button>
+              <button disabled={!activeEmail} onClick={() => runAssistantChip("draft")} type="button"><DashboardIcon className="triage-inline-icon" name="pencilSparkle" />Draft Reply</button>
+              <button disabled={!emails.length} onClick={() => runAssistantChip("next")} type="button"><DashboardIcon className="triage-inline-icon" name="arrowRight" />Next Email</button>
+              <button disabled={!activeEmail} onClick={() => runAssistantChip("archive")} type="button"><DashboardIcon className="triage-inline-icon" name="archive" />Archive</button>
             </div>
           </aside>
         </div>
@@ -5003,7 +5040,7 @@ export default function InboxPage() {
                 onClick={() => playAdjacentEmail(-1)}
                 type="button"
               >
-                <span aria-hidden="true">‹</span><span className="sr-only"> Previous</span>
+                <DashboardIcon className="triage-inline-icon" name="arrowLeft" /><span className="sr-only"> Previous</span>
               </button>
               <button
                 aria-label={isPlaying ? "Pause audio" : "Play audio"}
@@ -5012,7 +5049,7 @@ export default function InboxPage() {
                 onClick={togglePlayback}
                 type="button"
               >
-                <span aria-hidden="true">{isPlaying ? "Ⅱ" : "▶"}</span>
+                <DashboardIcon className="triage-inline-icon" name={isPlaying ? "pause" : "play"} />
               </button>
               <button
                 aria-label="Play next email"
@@ -5021,7 +5058,7 @@ export default function InboxPage() {
                 onClick={() => playAdjacentEmail(1)}
                 type="button"
               >
-                <span aria-hidden="true">›</span><span className="sr-only"> Next</span>
+                <DashboardIcon className="triage-inline-icon" name="arrowRight" /><span className="sr-only"> Next</span>
               </button>
             </div>
             <div className={`waveform flex h-8 flex-1 items-center justify-center gap-1 sm:flex-none ${isPlaying ? "is-playing" : "is-paused"}`} aria-label={isPlaying ? "Audio playing" : "Audio paused"}>
@@ -5058,12 +5095,12 @@ export default function InboxPage() {
         <div className="triage-player-track">
           <div className="triage-player-title"><span>{isPlaying ? "NOW PLAYING" : "VOICE QUEUE"}</span><strong>{activeEmail?.subject ?? "Select an email to start listening"}</strong></div>
           <div className="triage-player-controls">
-            <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button"><span aria-hidden="true">‹</span></button>
-            <button aria-label={isPlaying ? "Pause playback" : "Play playback"} className="triage-player-play" disabled={!activeEmail || activeEmail.status === "processing" || activeEmail.status === "failed"} onClick={togglePlayback} type="button"><span aria-hidden="true">{isPlaying ? "Ⅱ" : "▶"}</span></button>
-            <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) < 0 || emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button"><span aria-hidden="true">›</span></button>
+            <button aria-label="Previous email" disabled={emails.findIndex((email) => email.id === currentEmailId) <= 0} onClick={() => playAdjacentEmail(-1)} type="button"><DashboardIcon className="triage-inline-icon" name="arrowLeft" /></button>
+            <button aria-label={isPlaying ? "Pause playback" : "Play playback"} className="triage-player-play" disabled={!activeEmail || activeEmail.status === "processing" || activeEmail.status === "failed"} onClick={togglePlayback} type="button"><DashboardIcon className="triage-inline-icon" name={isPlaying ? "pause" : "play"} /></button>
+            <button aria-label="Next email" disabled={emails.findIndex((email) => email.id === currentEmailId) < 0 || emails.findIndex((email) => email.id === currentEmailId) >= emails.length - 1} onClick={() => playAdjacentEmail(1)} type="button"><DashboardIcon className="triage-inline-icon" name="arrowRight" /></button>
           </div>
           <div className={`triage-player-waveform ${isPlaying ? "is-playing" : ""}`} aria-label={isPlaying ? "Audio playing" : "Audio paused"}>{Array.from({ length: 11 }, (_, index) => <span aria-hidden="true" key={index} />)}</div>
-          <button aria-label={recording ? "Stop microphone" : "Start microphone"} className={`triage-player-mic ${recording ? "is-listening" : ""}`} disabled={voiceBusy} onClick={() => void recordOrUploadCommand()} type="button"><span aria-hidden="true">{recording ? "■" : "●"}</span><span className="sr-only">{recording ? "Stop microphone" : "Voice command"}</span></button>
+          <button aria-label={recording ? "Stop microphone" : "Start microphone"} className={`triage-player-mic ${recording ? "is-listening" : ""}`} disabled={voiceBusy} onClick={() => void recordOrUploadCommand()} type="button"><DashboardIcon className="triage-inline-icon" name={recording ? "pause" : "microphone"} /><span className="sr-only">{recording ? "Stop microphone" : "Voice command"}</span></button>
           <button aria-label={`Playback speed ${playbackSpeed} times. Click to change.`} className="triage-player-speed" onClick={cyclePlaybackSpeed} type="button">{playbackSpeed}×</button>
           <div className="triage-engine-status"><span aria-hidden="true" className="triage-engine-dot" />Sarvam AI Engine: Saaras · 105B · Prism · Bulbul</div>
         </div>
