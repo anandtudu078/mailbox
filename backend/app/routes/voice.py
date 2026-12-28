@@ -66,6 +66,13 @@ _AUDIO_FILE_EXTENSIONS = {
 }
 _MAX_COMMAND_JSON_BYTES = 64 * 1024
 _INBOX_TIMEZONE = ZoneInfo("Asia/Kolkata")
+_VOICE_CUES = {
+    "acknowledgement": "Yes sir",
+    "full-mail-prompt": "Sir, do you want me to read the full mail?",
+    "next-mail-prompt": "Should I move to the next mail?",
+    "paused": "Paused",
+}
+_VOICE_CUE_AUDIO_CACHE: dict[tuple[str, str, str], bytes] = {}
 
 
 class PendingVoiceDraft(BaseModel):
@@ -836,6 +843,78 @@ async def dictate_email(
     except Exception as exc:
         logger.warning("Could not save audio cache (%s)", type(exc).__name__)
     return _audio_response(email_id, audio)
+
+
+@router.get("/voice/cue/{cue_id}")
+async def stream_voice_cue(
+    cue_id: str,
+    request: Request,
+    lang: str = Query(default="en-IN", min_length=2),
+) -> Response:
+    """Stream a fixed UI cue with the same Bulbul profile and MP3 codec as replies."""
+    cue_text = _VOICE_CUES.get(cue_id)
+    if cue_text is None:
+        raise HTTPException(status_code=404, detail="Voice cue not found")
+    try:
+        normalized_language = normalize_summary_language(lang)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
+
+    cache_key = (SPOKEN_SUMMARY_VERSION, cue_id, normalized_language)
+    cached_audio = _VOICE_CUE_AUDIO_CACHE.get(cache_key)
+    if cached_audio:
+        logger.info("audio_cache_hit cue_id=%s language=%s", cue_id, normalized_language)
+        return Response(
+            content=cached_audio,
+            media_type="audio/mpeg",
+            headers={
+                "Cache-Control": "private, max-age=86400",
+                "Content-Disposition": f'inline; filename="cue-{cue_id}.mp3"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    http_client = getattr(request.app.state, "sarvam_http_client", None)
+    if http_client is None:
+        raise HTTPException(status_code=503, detail="Speech service is not ready")
+    try:
+        provider_response = await sarvam_client.open_bulbul_stream(
+            normalize_spoken_text(cue_text), normalized_language, http_client
+        )
+    except SarvamConfigurationError as exc:
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+    except SarvamAPIError as exc:
+        logger.exception(
+            "Bulbul fixed cue stream failed cue_id=%s language=%s response_body=%s",
+            cue_id,
+            normalized_language,
+            _provider_response_body(exc),
+        )
+        raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
+
+    async def cue_audio_stream():
+        audio_buffer = bytearray()
+        try:
+            async for chunk in provider_response.aiter_bytes():
+                if chunk:
+                    audio_buffer.extend(chunk)
+                    yield chunk
+            if audio_buffer:
+                if len(_VOICE_CUE_AUDIO_CACHE) >= 32:
+                    _VOICE_CUE_AUDIO_CACHE.pop(next(iter(_VOICE_CUE_AUDIO_CACHE)))
+                _VOICE_CUE_AUDIO_CACHE[cache_key] = bytes(audio_buffer)
+        finally:
+            await provider_response.aclose()
+
+    return StreamingResponse(
+        cue_audio_stream(),
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "Content-Disposition": f'inline; filename="cue-{cue_id}.mp3"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/voice/dictate")

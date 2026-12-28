@@ -23,6 +23,7 @@ from backend.app.services.sarvam_client import (
     SarvamConfigurationError,
     add_briefing_transition,
     normalize_full_email_text,
+    normalize_spoken_text,
     _split_full_email_for_bulbul,
     _split_text_into_bulbul_sentences,
 )
@@ -119,6 +120,22 @@ def test_streaming_tts_splits_sentences_and_respects_bulbul_limit() -> None:
     assert all(len(sentence) <= 250 for sentence in sentences)
 
 
+def test_spoken_text_normalizer_removes_headers_urls_emails_ids_and_markdown() -> None:
+    text = (
+        "Subject: **Payment update**. Please approve ₹18500 by 14:00. "
+        "Reference ID: INV-AB123456. "
+        "maya@example.com https://example.test/track/abc123"
+    )
+
+    assert normalize_spoken_text(text) == "Payment update. Please approve ₹18,500 by 2 PM."
+
+
+def test_spoken_text_normalizer_preserves_dates_and_normalizes_indian_times_and_otp() -> None:
+    text = "Meeting on 2026-12-29 at 2:30 p.m.; OTP 482911. Amount: 185000."
+
+    assert normalize_spoken_text(text) == "Meeting on 2026-12-29 at 2:30 PM. Amount: 1,85,000."
+
+
 def test_settings_load_resend_key_and_inbound_domain(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RESEND_API_KEY", "  'resend-test-key'  ")
     monkeypatch.setenv("INBOUND_EMAIL_DOMAIN", "Mail.Example.Test")
@@ -142,8 +159,8 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         "confidence": 0.0,
     }
     assert sarvam.summarize_email_105b("sender", "subject", "First sentence. Second sentence.") == {
-        "summary": "sender sent an email about subject: First sentence.",
-        "spoken_summary": "sender sent an email about subject: First sentence.",
+        "summary": "You've got a note from sender about subject: First sentence.",
+        "spoken_summary": "You've got a note from sender about subject: First sentence.",
         "action_item": None,
         "deadline": None,
     }
@@ -663,8 +680,8 @@ def test_empty_model_summary_falls_back_to_sender_and_subject() -> None:
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
 
     assert sarvam.summarize_email_105b("Alex", "Invoice review", "A very long raw body") == {
-        "summary": "Alex sent an email about Invoice review.",
-        "spoken_summary": "Alex sent an email about Invoice review.",
+        "summary": "You've got a note from Alex about Invoice review.",
+        "spoken_summary": "You've got a note from Alex about Invoice review.",
         "action_item": None,
         "deadline": None,
     }
@@ -773,7 +790,7 @@ def test_sarvam_never_uses_legacy_summary_field_as_tts_source() -> None:
     sarvam = SarvamClient(api_key="test-key", client=SimpleNamespace(chat=FakeChat()))
     result = sarvam.summarize_email_105b("Alex", "Invoice review", "complete raw body")
 
-    assert result["spoken_summary"] == "Alex sent an email about Invoice review."
+    assert result["spoken_summary"] == "You've got a note from Alex about Invoice review."
     assert "complete legacy raw email body" not in result["spoken_summary"]
 
 
@@ -1097,7 +1114,7 @@ def test_async_summary_uses_metadata_fallback_after_reasoning_only_retries() -> 
         )
     )
 
-    assert result["spoken_summary"] == "Recruiter sent an email about Interview confirmation."
+    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview confirmation."
     assert result["action_item"] is None
     assert result["deadline"] is None
     assert [call["max_tokens"] for call in calls] == [4096, 4096]
@@ -1154,7 +1171,7 @@ def test_localized_empty_summary_uses_metadata_fallback_without_mayura() -> None
         )
     )
 
-    assert result["spoken_summary"] == "Recruiter sent an email about Interview confirmation."
+    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview confirmation."
     assert "Please confirm the interview time" not in result["spoken_summary"]
     assert calls.count("https://api.sarvam.ai/translate") == 0
     assert len([url for url in calls if url.endswith("/completions")]) == 2
@@ -1275,7 +1292,7 @@ def test_async_summary_returns_metadata_fallback_after_two_empty_responses() -> 
         )
     )
 
-    assert result["spoken_summary"] == "Recruiter sent an email about Interview."
+    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview."
     assert result["summary"] == result["spoken_summary"]
     assert result["action_item"] is None
     assert result["deadline"] is None
@@ -1306,7 +1323,7 @@ def test_summary_skips_noise_and_obvious_promotions_without_calling_105b() -> No
         "https://shop.example/offer?utm_source=email https://shop.example/pixel",
     )
 
-    assert noise["spoken_summary"] == "This email is filtered as noise and can be skipped."
+    assert noise["spoken_summary"] == "This one's just a promo, so you can skip it."
     assert promotion == noise
     assert noise["action_item"] is None
     assert noise["deadline"] is None
@@ -1387,7 +1404,7 @@ def test_sync_summary_uses_sender_subject_after_two_empty_content_responses() ->
     )
 
     assert result["spoken_summary"] == (
-        "Recruiter sent an email about Interview confirmation."
+        "You've got a note from Recruiter about Interview confirmation."
     )
     assert result["action_item"] is None
     assert result["deadline"] is None
@@ -1431,7 +1448,7 @@ def test_sync_summary_returns_locale_native_fallback_after_empty_responses() -> 
     )
     result = sarvam.summarize_email_105b("Recruiter", "Interview", "पूरा ईमेल", "hi-IN")
 
-    assert result["spoken_summary"] == "Recruiter sent an email about Interview."
+    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview."
     assert len(calls) == 2
     assert [call["max_tokens"] for call in calls] == [4096, 4096]
     assert all(call["reasoning_effort"] is None for call in calls)
@@ -1469,7 +1486,7 @@ def test_sync_summary_translates_email_gist_when_105b_request_fails() -> None:
 
     assert result["spoken_summary"] == "Google ने खाते की जानकारी साझा होने की सूचना दी है।"
     assert translation_requests[0]["input"] == (
-        "Google sent an email about Account activity: "
+        "You've got a note from Google about Account activity: "
         "You shared some Google Account data with wan.video."
     )
     assert translation_requests[0]["target_language_code"] == "hi-IN"
@@ -1524,11 +1541,11 @@ def test_localized_briefing_skips_translation_and_105b_for_noise(
     result = asyncio.run(generate_spoken_briefing(document, "hi-IN", UnexpectedSarvam()))
 
     assert result == {
-        "spoken_summary": "This email is filtered as noise and can be skipped.",
+        "spoken_summary": "This one's just a promo, so you can skip it.",
         "action_item": None,
         "deadline": None,
     }
-    assert document["spoken_summaries"]["v8_summary_preflight:hi-IN"] == result["spoken_summary"]
+    assert document["spoken_summaries"]["v9_friendly_speech:hi-IN"] == result["spoken_summary"]
     assert len(updates) == 1
 
 
@@ -1619,9 +1636,9 @@ def test_localized_briefing_translates_full_email_before_summary_and_caches_by_v
         "Prism-extracted attachment text:\nDeadline details are in the attachment.",
     )
     assert [operation[0] for operation in operations].count("translate") == 2
-    assert document["spoken_summaries"]["v8_summary_preflight:mr-IN"] == marathi["spoken_summary"]
-    assert document["spoken_summaries"]["v8_summary_preflight:hi-IN"] == hindi["spoken_summary"]
-    assert document["summary_version"] == "v8_summary_preflight"
+    assert document["spoken_summaries"]["v9_friendly_speech:mr-IN"] == marathi["spoken_summary"]
+    assert document["spoken_summaries"]["v9_friendly_speech:hi-IN"] == hindi["spoken_summary"]
+    assert document["summary_version"] == "v9_friendly_speech"
     assert document["spoken_summary"] == english["spoken_summary"]
 
 

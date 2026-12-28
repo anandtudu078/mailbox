@@ -692,6 +692,37 @@ def test_streamed_bulbul_route_returns_mp3_chunks_and_caches_audio(
     assert any(value == base64.b64encode(response.content).decode("ascii") for value in saved["audio_cache"].values())
 
 
+def test_fixed_voice_cues_use_the_streamed_bulbul_profile(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    client.app.state.sarvam_http_client = object()
+    requested: list[tuple[str, str]] = []
+
+    class FakeAudioStream:
+        async def aiter_bytes(self):
+            yield b"cue-mp3"
+
+        async def aclose(self) -> None:
+            return None
+
+    async def open_stream(text: str, language: str, _http_client: Any) -> FakeAudioStream:
+        requested.append((text, language))
+        return FakeAudioStream()
+
+    monkeypatch.setattr(voice.sarvam_client, "open_bulbul_stream", open_stream)
+    response = client.get("/voice/cue/acknowledgement", params={"lang": "en"})
+    cached_response = client.get("/voice/cue/acknowledgement", params={"lang": "en-IN"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.headers["cache-control"] == "private, max-age=86400"
+    assert response.content == b"cue-mp3"
+    assert cached_response.content == b"cue-mp3"
+    assert requested == [("Yes sir", "en-IN")]
+
+
 def test_streamed_bulbul_synthesizes_each_summary_sentence_separately(
     api_client,
     monkeypatch: pytest.MonkeyPatch,
@@ -808,7 +839,7 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     assert emails.documents[0]["status"] == "ready"
     assert emails.documents[0]["body_clean"] == "Read this update"
     assert emails.documents[0]["spoken_summaries"][
-        "v8_summary_preflight:en-IN"
+        "v9_friendly_speech:en-IN"
     ] == emails.documents[0]["spoken_summary"]
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
@@ -1221,7 +1252,7 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         "hinglish",
         "URGENT",
     )
-    assert emails.documents[0]["spoken_summaries"]["v8_summary_preflight:hinglish"] == response.json()["summary"]
+    assert emails.documents[0]["spoken_summaries"]["v9_friendly_speech:hinglish"] == response.json()["summary"]
     assert client.post(
         f"/inbox/{stored['id']}/briefing?session_id=another-session",
         json={"language": "hi-IN"},
@@ -1606,7 +1637,7 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     ]
     assert calls == [("A short localized summary.", "hi-IN")]
     assert "RAW BODY MUST NOT BE SPOKEN" not in calls[0][0]
-    assert emails.documents[0]["spoken_summaries"]["v8_summary_preflight:hi-IN"] == "A short localized summary."
+    assert emails.documents[0]["spoken_summaries"]["v9_friendly_speech:hi-IN"] == "A short localized summary."
 
 
 def test_queue_position_cue_is_opt_in_for_briefing_audio(
@@ -1678,7 +1709,7 @@ def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
 
     assert response.status_code == 200
     assert "Do not use this full body as spoken audio." in summary_inputs[0]
-    assert speech_inputs == ["sender sent an email about Payment confirmation needed."]
+    assert speech_inputs == ["You've got a note from sender about Payment confirmation needed."]
     assert "Do not use this full body as spoken audio." not in speech_inputs[0]
     assert "LEGACY RAW EMAIL TEXT MUST NEVER BE SPOKEN" not in speech_inputs[0]
 
@@ -1743,7 +1774,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v8_summary_preflight_bulbul_v4_flash_")
+        key.startswith("v9_friendly_speech_bulbul_v4_flash_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )

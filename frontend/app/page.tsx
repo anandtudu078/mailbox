@@ -9,41 +9,10 @@ type QueueFilter = (typeof QUEUE_FILTERS)[number];
 const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop"] as const;
 type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 type BriefingPosition = "first" | "middle" | "last";
+type BulbulCueId = "acknowledgement" | "full-mail-prompt" | "next-mail-prompt" | "paused";
 type QuickAction = { kind: "otp" | "amount" | "deadline"; label: string; value?: string };
 type ForwardingGuide = "gmail" | "outlook";
 type WakeWordStatus = "idle" | "listening" | "acknowledging" | "transcribing" | "thinking" | "speaking";
-
-function createWakeAcknowledgementUtterance(): SpeechSynthesisUtterance | null {
-  if (typeof window === "undefined" || !window.speechSynthesis) return null;
-  const utterance = new SpeechSynthesisUtterance("Yes sir");
-  utterance.lang = "en-IN";
-  utterance.rate = 0.96;
-  const voices = window.speechSynthesis.getVoices();
-  const voice = voices.find((item) => item.lang.toLowerCase() === "en-in")
-    ?? voices.find((item) => item.lang.toLowerCase().startsWith("en-"));
-  if (voice) utterance.voice = voice;
-  return utterance;
-}
-
-function createBriefingFollowUpUtterance(): SpeechSynthesisUtterance | null {
-  if (typeof window === "undefined" || !window.speechSynthesis) return null;
-  const utterance = new SpeechSynthesisUtterance("Sir, do you want me to read the full mail?");
-  utterance.lang = "en-IN";
-  utterance.rate = 1;
-  const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase() === "en-in");
-  if (voice) utterance.voice = voice;
-  return utterance;
-}
-
-function createPausedUtterance(): SpeechSynthesisUtterance | null {
-  if (typeof window === "undefined" || !window.speechSynthesis) return null;
-  const utterance = new SpeechSynthesisUtterance("Paused");
-  utterance.lang = "en-IN";
-  utterance.rate = 0.96;
-  const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase() === "en-in");
-  if (voice) utterance.voice = voice;
-  return utterance;
-}
 
 interface EmailRecord {
   id: string;
@@ -435,6 +404,11 @@ export default function InboxPage() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const audioEmailIdRef = useRef<string | null>(null);
+  const cueAudioCacheRef = useRef(new Map<BulbulCueId, Blob>());
+  const cueAudioPromisesRef = useRef(new Map<BulbulCueId, Promise<Blob>>());
+  const cueAudioRef = useRef<HTMLAudioElement | null>(null);
+  const cueAudioUrlRef = useRef<string | null>(null);
+  const cueAudioFinishRef = useRef<((updateState?: boolean) => void) | null>(null);
   const accessTokenRef = useRef<string | null>(null);
   const pollingFailuresRef = useRef(0);
   const audioRequestIdRef = useRef(0);
@@ -445,9 +419,6 @@ export default function InboxPage() {
   const audioSourceElementRef = useRef<HTMLAudioElement | null>(null);
   const analyserFrameRef = useRef<number | null>(null);
   const wakeWordCommandTimeoutRef = useRef<number | null>(null);
-  const wakeAcknowledgementRef = useRef<SpeechSynthesisUtterance | null>(null);
-  const briefingFollowUpUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
-  const pausedUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const wakeCommandRetryUsedRef = useRef(false);
   const wakeVADChimeUntilRef = useRef(0);
   const wakeWordEnabledRef = useRef(false);
@@ -492,6 +463,33 @@ export default function InboxPage() {
     if (accessTokenRef.current) headers.set("Authorization", `Bearer ${accessTokenRef.current}`);
     return fetch(input, { ...init, headers });
   }, []);
+
+  async function loadBulbulCue(cueId: BulbulCueId): Promise<Blob> {
+    const cached = cueAudioCacheRef.current.get(cueId);
+    if (cached) return cached;
+    const inFlight = cueAudioPromisesRef.current.get(cueId);
+    if (inFlight) return inFlight;
+
+    const request = (async () => {
+      const response = await authorizedFetch(
+        `${API_BASE}/voice/cue/${encodeURIComponent(cueId)}?lang=en-IN`,
+        { cache: "force-cache" },
+      );
+      if (!response.ok) throw new Error(await responseError(response));
+      const blob = await response.blob();
+      if (!blob.size) throw new Error("Bulbul returned an empty cue");
+      cueAudioCacheRef.current.set(cueId, blob);
+      return blob;
+    })();
+    cueAudioPromisesRef.current.set(cueId, request);
+    try {
+      return await request;
+    } finally {
+      if (cueAudioPromisesRef.current.get(cueId) === request) {
+        cueAudioPromisesRef.current.delete(cueId);
+      }
+    }
+  }
 
   emailsRef.current = emails;
   themeRef.current = theme;
@@ -966,20 +964,23 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
-    const prepareAcknowledgement = () => {
-      wakeAcknowledgementRef.current = createWakeAcknowledgementUtterance();
-      briefingFollowUpUtteranceRef.current = createBriefingFollowUpUtterance();
-      pausedUtteranceRef.current = createPausedUtterance();
-    };
-    prepareAcknowledgement();
-    window.speechSynthesis?.addEventListener("voiceschanged", prepareAcknowledgement);
-    return () => {
-      window.speechSynthesis?.removeEventListener("voiceschanged", prepareAcknowledgement);
-      wakeAcknowledgementRef.current = null;
-      briefingFollowUpUtteranceRef.current = null;
-      pausedUtteranceRef.current = null;
-    };
-  }, []);
+    if (!guestSessionReady || !sessionId) return;
+    let active = true;
+    const cues: BulbulCueId[] = [
+      "acknowledgement",
+      "full-mail-prompt",
+      "next-mail-prompt",
+      "paused",
+    ];
+    void Promise.all(cues.map(async (cueId) => {
+      try {
+        await loadBulbulCue(cueId);
+      } catch (cueError) {
+        if (active) console.debug("Bulbul cue pre-cache unavailable", cueId, cueError);
+      }
+    }));
+    return () => { active = false; };
+  }, [authorizedFetch, guestSessionReady, sessionId]);
 
   useEffect(() => {
     if (!wakeWordEnabled) {
@@ -1287,7 +1288,8 @@ export default function InboxPage() {
       const rms = Math.sqrt(sumSquares / samples.length);
       const now = performance.now();
       const audioPlaying = Boolean(audioRef.current && !audioRef.current.paused && !audioRef.current.ended);
-      const outputPlaying = Boolean(window.speechSynthesis?.speaking || audioPlaying);
+      const cuePlaying = Boolean(cueAudioRef.current && !cueAudioRef.current.paused && !cueAudioRef.current.ended);
+      const outputPlaying = Boolean(window.speechSynthesis?.speaking || audioPlaying || cuePlaying);
       const bargeMode = audioPlaying;
       const paused = (wakeWordListenerPausedRef.current && !bargeMode)
         || (outputPlaying && !bargeMode) || processingAudio
@@ -1620,6 +1622,7 @@ export default function InboxPage() {
       queueRequestInFlightRef.current = null;
       activeQueueController?.abort();
       audioRef.current?.pause();
+      stopBulbulCue(false);
       streamRef.current?.getTracks().forEach((track) => track.stop());
       replyStreamRef.current?.getTracks().forEach((track) => track.stop());
       if (replyRecorderRef.current?.state === "recording") {
@@ -2137,6 +2140,7 @@ export default function InboxPage() {
     setSpeechBusy(true);
     setPlaybackProgress(0);
     audioRef.current?.pause();
+    stopBulbulCue();
     if (audioUrlRef.current?.startsWith("blob:")) URL.revokeObjectURL(audioUrlRef.current);
     audioUrlRef.current = null;
     if (queuePosition !== undefined) prefetchNextBriefingAudio(email.id, requestedLanguage);
@@ -2257,7 +2261,7 @@ export default function InboxPage() {
     briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
       briefingAdvanceTimeoutRef.current = null;
       if (briefingActiveRef.current) void playEmailRef.current(nextEmail, nextPosition);
-    }, 200);
+    }, 180);
   }
 
   async function askBriefingFollowUp(emailId: string, prompt: string) {
@@ -2269,6 +2273,8 @@ export default function InboxPage() {
       "en-IN",
       false,
       prompt === "Sir, do you want me to read the full mail?",
+      false,
+      prompt === "Should I move to the next mail?",
     );
     briefingPromptSpeakingRef.current = false;
     if (!briefingActiveRef.current || briefingAwaitingEmailIdRef.current !== emailId) return;
@@ -2345,6 +2351,7 @@ export default function InboxPage() {
   function stopBriefingPlayback() {
     audioRequestIdRef.current += 1;
     window.speechSynthesis?.cancel();
+    stopBulbulCue();
     const player = audioRef.current;
     if (player) {
       player.pause();
@@ -2467,28 +2474,93 @@ export default function InboxPage() {
     });
   }
 
+  function stopBulbulCue(updateState = true) {
+    cueAudioFinishRef.current?.(updateState);
+    const player = cueAudioRef.current;
+    if (player) {
+      player.onended = null;
+      player.onerror = null;
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+      cueAudioRef.current = null;
+    }
+    if (cueAudioUrlRef.current?.startsWith("blob:")) URL.revokeObjectURL(cueAudioUrlRef.current);
+    cueAudioUrlRef.current = null;
+  }
+
+  async function playBulbulCue(cueId: BulbulCueId): Promise<void> {
+    stopBulbulCue();
+    const blob = await loadBulbulCue(cueId);
+    const url = URL.createObjectURL(blob);
+    const player = new Audio(url);
+    player.preload = "auto";
+    player.playbackRate = playbackSpeed;
+    cueAudioRef.current = player;
+    cueAudioUrlRef.current = url;
+    setBrowserSpeechBusy(true);
+    if (wakeWordEnabledRef.current) {
+      setWakeWordStatus(cueId === "acknowledgement" ? "acknowledging" : "speaking");
+    }
+    wakeWordListenerPausedRef.current = true;
+
+    await new Promise<void>((resolve, reject) => {
+      let completed = false;
+      const timeout = window.setTimeout(() => finish(new Error("Timed out playing the Bulbul cue")), 15_000);
+      const finish = (playbackError?: Error, updateState = true) => {
+        if (completed) return;
+        completed = true;
+        window.clearTimeout(timeout);
+        player.onended = null;
+        player.onerror = null;
+        player.pause();
+        if (cueAudioRef.current === player) cueAudioRef.current = null;
+        if (cueAudioUrlRef.current === url) cueAudioUrlRef.current = null;
+        if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+        if (updateState) {
+          setBrowserSpeechBusy(false);
+          setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
+        }
+        cueAudioFinishRef.current = null;
+        if (playbackError) reject(playbackError);
+        else resolve();
+      };
+      cueAudioFinishRef.current = (updateState = true) => finish(undefined, updateState);
+      player.onended = () => finish();
+      player.onerror = () => finish(new Error("Could not play the Bulbul cue"));
+      void player.play().catch((playError: unknown) => {
+        finish(playError instanceof Error ? playError : new Error("Could not start the Bulbul cue"));
+      });
+    });
+  }
+
   function speakBrowserText(
     text: string,
     requestedLanguage: string = languageMode,
     usePreparedAcknowledgement = false,
     usePreparedBriefingFollowUp = false,
     usePreparedPaused = false,
+    usePreparedNextPrompt = false,
   ): Promise<void> {
-    if (typeof window === "undefined" || !window.speechSynthesis || !text.trim()) {
-      return Promise.resolve();
-    }
-    window.speechSynthesis.cancel();
-    const utterance = usePreparedAcknowledgement
-      ? wakeAcknowledgementRef.current ?? createWakeAcknowledgementUtterance()
+    if (typeof window === "undefined" || !text.trim()) return Promise.resolve();
+    const cueId: BulbulCueId | null = usePreparedAcknowledgement
+      ? "acknowledgement"
       : usePreparedBriefingFollowUp
-        ? briefingFollowUpUtteranceRef.current ?? createBriefingFollowUpUtterance()
-        : usePreparedPaused
-          ? pausedUtteranceRef.current ?? createPausedUtterance()
-          : new SpeechSynthesisUtterance(text.trim());
-    if (!utterance) return Promise.resolve();
-    if (usePreparedAcknowledgement) wakeAcknowledgementRef.current = null;
-    if (usePreparedBriefingFollowUp) briefingFollowUpUtteranceRef.current = null;
-    if (usePreparedPaused) pausedUtteranceRef.current = null;
+        ? "full-mail-prompt"
+        : usePreparedNextPrompt
+          ? "next-mail-prompt"
+          : usePreparedPaused
+            ? "paused"
+            : null;
+    if (cueId) {
+      return playBulbulCue(cueId).catch((cueError: unknown) => {
+        console.warn("Bulbul cue playback failed; using browser speech fallback", cueError);
+        return speakBrowserText(text, requestedLanguage);
+      });
+    }
+    if (!window.speechSynthesis) return Promise.resolve();
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text.trim());
     utterance.lang = requestedLanguage === "hinglish" ? "hi-IN" : requestedLanguage;
     utterance.rate = 0.96;
     setBrowserSpeechBusy(true);
@@ -2508,13 +2580,6 @@ export default function InboxPage() {
         completed = true;
         window.clearTimeout(timeout);
         setBrowserSpeechBusy(false);
-        if (usePreparedAcknowledgement) {
-          wakeAcknowledgementRef.current = createWakeAcknowledgementUtterance();
-        }
-        if (usePreparedBriefingFollowUp) {
-          briefingFollowUpUtteranceRef.current = createBriefingFollowUpUtterance();
-        }
-        if (usePreparedPaused) pausedUtteranceRef.current = createPausedUtterance();
         setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
         resolve();
       }
