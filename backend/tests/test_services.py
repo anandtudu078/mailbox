@@ -24,6 +24,7 @@ from backend.app.services.sarvam_client import (
     add_briefing_transition,
     normalize_full_email_text,
     normalize_spoken_text,
+    noise_summary_result,
     _split_full_email_for_bulbul,
     _split_text_into_bulbul_sentences,
 )
@@ -164,8 +165,9 @@ def test_missing_sarvam_key_returns_safe_fallbacks() -> None:
         "action_item": None,
         "deadline": None,
     }
-    with pytest.raises(SarvamConfigurationError):
-        sarvam.summarize_email_105b("sender", "subject", "पूरा ईमेल", "hi-IN")
+    assert sarvam.summarize_email_105b("Updates", "विषय", "पूरा ईमेल", "hi-IN")["spoken_summary"] == (
+        "Updates की ओर से ईमेल आया है।"
+    )
     with pytest.raises(SarvamConfigurationError):
         sarvam.synthesize_speech_bulbul("hello")
     with pytest.raises(SarvamConfigurationError):
@@ -384,6 +386,8 @@ def test_voice_agent_uses_active_email_context_and_preserves_pending_draft() -> 
     assert prompts[0]["active_email"]["body_clean"] == active_email["body_clean"]
     assert prompts[0]["active_email"]["extracted_entities"] == active_email["extracted_entities"]
     assert prompts[0]["active_email"]["priority_reason"] == active_email["priority_reason"]
+    assert "A bare 'yes' or 'okay' is not consent" in prompts[0]["system_prompt"]
+    assert "do not add honorifics such as 'Sir'" in prompts[0]["system_prompt"]
     assert prompts[0]["emails"][1] == {
         "id": "other-email",
         "sender": "Updates <updates@example.test>",
@@ -638,6 +642,96 @@ def test_summary_prompt_adapts_language_and_priority(
     assert "clean punctuation for text-to-speech" in system_prompt
     assert "string fields spoken_summary, action_item, and deadline" in system_prompt
     assert "Sender context (untrusted data): sender" in user_prompt
+    assert "without switching into another language mid-sentence" in system_prompt
+    assert "do not guess an organization from an address" in system_prompt
+    assert "Never append an honorific such as 'Sir'" in system_prompt
+
+
+def test_105b_summary_in_wrong_script_is_translated_before_tts() -> None:
+    translation_requests: list[dict[str, Any]] = []
+
+    class FakeChat:
+        @staticmethod
+        def completions(**_kwargs: Any) -> SimpleNamespace:
+            content = json.dumps({
+                "spoken_summary": "Recruiter needs the interview confirmation today.",
+                "action_item": "Confirm the interview",
+                "deadline": "today",
+            })
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+    class FakeText:
+        @staticmethod
+        def translate(**kwargs: Any) -> SimpleNamespace:
+            translation_requests.append(kwargs)
+            return SimpleNamespace(translated_text="भर्ती टीम को आज इंटरव्यू की पुष्टि चाहिए।")
+
+    result = SarvamClient(
+        api_key="test-key",
+        client=SimpleNamespace(chat=FakeChat(), text=FakeText()),
+    ).summarize_email_105b("Recruiter", "Interview", "पूरा ईमेल", "hi-IN", "URGENT")
+
+    assert result["spoken_summary"] == "भर्ती टीम को आज इंटरव्यू की पुष्टि चाहिए।"
+    assert translation_requests[0]["target_language_code"] == "hi-IN"
+
+
+def test_noise_skip_summary_uses_selected_language() -> None:
+    assert noise_summary_result("en-IN")["spoken_summary"] == "This is a promotional email, so I’m skipping it."
+    assert noise_summary_result("hi-IN")["spoken_summary"] == "यह प्रचार वाला ईमेल है, इसे छोड़ रहा हूँ।"
+
+
+def test_requested_noise_inspection_runs_summary_instead_of_noise_bypass() -> None:
+    class InspectingSarvam:
+        def summarize_email_105b(self, *_args: Any, **kwargs: Any) -> dict[str, str | None]:
+            assert kwargs["inspect_noise"] is True
+            return {
+                "spoken_summary": "The newsletter includes a product update.",
+                "summary": "The newsletter includes a product update.",
+                "action_item": None,
+                "deadline": None,
+            }
+
+        async def summarize_email_105b_async(self, *_args: Any, **kwargs: Any) -> dict[str, str | None]:
+            assert kwargs["inspect_noise"] is True
+            return {
+                "spoken_summary": "The newsletter includes a product update.",
+                "summary": "The newsletter includes a product update.",
+                "action_item": None,
+                "deadline": None,
+            }
+
+    document = {
+        "id": "noise-inspect-1",
+        "sender": "Updates",
+        "subject": "Weekly update",
+        "body_clean": "Promotional newsletter; unsubscribe here. Product update included.",
+        "bucket": "NOISE",
+    }
+    result = asyncio.run(
+        generate_spoken_briefing(document, "en-IN", InspectingSarvam(), inspect_noise=True)
+    )
+
+    assert result["spoken_summary"] == "The newsletter includes a product update."
+
+
+def test_empty_localized_summary_fallback_stays_in_hindi() -> None:
+    class EmptyLocalizedSarvam:
+        async def translate_full_content_async(self, text: str, _language: str, _client: Any) -> str:
+            return text
+
+        async def summarize_email_105b_async(self, *_args: Any, **_kwargs: Any) -> dict[str, str | None]:
+            return {"spoken_summary": "", "summary": "", "action_item": None, "deadline": None}
+
+    result = asyncio.run(
+        generate_spoken_briefing(
+            {"id": "localized-empty", "sender": "Updates", "subject": "Weekly digest", "body_clean": "Details"},
+            "hi-IN",
+            EmptyLocalizedSarvam(),
+            object(),
+        )
+    )
+
+    assert result["spoken_summary"] == "Updates की ओर से ईमेल आया है।"
 
 
 def test_summary_postprocessing_caps_spoken_text_at_twenty_words() -> None:
@@ -1000,6 +1094,8 @@ def test_async_briefing_provider_calls_reuse_supplied_http_pool() -> None:
         async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
             calls.append((url, headers, json))
             if url.endswith("/translate"):
+                if json.get("input") == "A friendly summary.":
+                    return FakeResponse({"translated_text": "एक दोस्ताना सारांश।"})
                 return FakeResponse({"translated_text": "पूरा ईमेल"})
             return FakeResponse(
                 {
@@ -1031,11 +1127,13 @@ def test_async_briefing_provider_calls_reuse_supplied_http_pool() -> None:
     translated, summary = asyncio.run(run_calls())
 
     assert translated == "पूरा ईमेल"
-    assert summary["spoken_summary"] == "A friendly summary."
-    assert [call[0].rsplit("/", 1)[-1] for call in calls] == ["translate", "completions"]
+    assert summary["spoken_summary"] == "पूरा ईमेल"
+    assert [call[0].rsplit("/", 1)[-1] for call in calls] == ["translate", "completions", "translate"]
     assert all(call[1] == {"api-subscription-key": "test-key"} for call in calls)
     assert calls[0][2]["model"] == "mayura:v1"
     assert calls[1][2]["model"] == "sarvam-105b"
+    assert calls[2][2]["model"] == "mayura:v1"
+    assert "Full email" not in str(calls[2][2]["input"])
 
 
 def test_async_translation_uses_documented_path_and_normalizes_bcp47_codes() -> None:
@@ -1071,7 +1169,7 @@ def test_async_translation_uses_documented_path_and_normalizes_bcp47_codes() -> 
 
 
 def test_async_summary_uses_metadata_fallback_after_reasoning_only_retries() -> None:
-    calls: list[dict[str, object]] = []
+    calls: list[tuple[str, dict[str, object]]] = []
 
     class FakeResponse:
         status_code = 200
@@ -1086,12 +1184,14 @@ def test_async_summary_uses_metadata_fallback_after_reasoning_only_retries() -> 
             return self.value
 
     class FakeHTTPPool:
-        async def post(self, _url: str, *, headers: dict[str, str], json: dict[str, object]):
-            calls.append(json)
+        async def post(self, url: str, *, headers: dict[str, str], json: dict[str, object]):
+            calls.append((url, json))
+            if url.endswith("/translate"):
+                return FakeResponse({"translated_text": ""})
             reasoning = (
                 '{"spoken_summary":"Recruiter needs the interview time confirmed today.",'
                 '"action_item":"Confirm the interview time","deadline":"today"}'
-                if len(calls) == 1
+                if len([url for url, _ in calls if url.endswith("/completions")]) == 1
                 else "No complete structured answer was returned."
             )
             return FakeResponse(
@@ -1114,14 +1214,15 @@ def test_async_summary_uses_metadata_fallback_after_reasoning_only_retries() -> 
         )
     )
 
-    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview confirmation."
+    assert result["spoken_summary"] == "Recruiter की ओर से ईमेल आया है।"
     assert result["action_item"] is None
     assert result["deadline"] is None
-    assert [call["max_tokens"] for call in calls] == [4096, 4096]
-    assert all(call["reasoning_effort"] is None for call in calls)
+    completion_calls = [payload for url, payload in calls if url.endswith("/completions")]
+    assert [call["max_tokens"] for call in completion_calls] == [4096, 4096]
+    assert all(call["reasoning_effort"] is None for call in completion_calls)
 
 
-def test_localized_empty_summary_uses_metadata_fallback_without_mayura() -> None:
+def test_localized_empty_summary_uses_locale_fallback_after_mayura_failure() -> None:
     calls: list[str] = []
 
     class FakeResponse:
@@ -1171,9 +1272,9 @@ def test_localized_empty_summary_uses_metadata_fallback_without_mayura() -> None
         )
     )
 
-    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview confirmation."
+    assert result["spoken_summary"] == "Recruiter की ओर से ईमेल आया है।"
     assert "Please confirm the interview time" not in result["spoken_summary"]
-    assert calls.count("https://api.sarvam.ai/translate") == 0
+    assert calls.count("https://api.sarvam.ai/translate") == 1
     assert len([url for url in calls if url.endswith("/completions")]) == 2
 
 
@@ -1250,6 +1351,7 @@ def test_async_summary_retries_empty_content_and_parses_prefixed_fenced_json(
 
 def test_async_summary_returns_metadata_fallback_after_two_empty_responses() -> None:
     calls: list[tuple[str, dict[str, object]]] = []
+    translated_fallback = "भर्ती टीम ने इंटरव्यू की पुष्टि मांगी है।"
 
     class FakeResponse:
         status_code = 200
@@ -1292,12 +1394,12 @@ def test_async_summary_returns_metadata_fallback_after_two_empty_responses() -> 
         )
     )
 
-    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview."
+    assert result["spoken_summary"] == translated_fallback
     assert result["summary"] == result["spoken_summary"]
     assert result["action_item"] is None
     assert result["deadline"] is None
     assert len([url for url, _ in calls if url.endswith("/completions")]) == 2
-    assert len([url for url, _ in calls if url.endswith("/translate")]) == 0
+    assert len([url for url, _ in calls if url.endswith("/translate")]) == 1
     summary_payloads = [payload for _, payload in calls if "max_tokens" in payload]
     assert [payload["max_tokens"] for payload in summary_payloads] == [4096, 4096]
     assert all(payload["reasoning_effort"] is None for payload in summary_payloads)
@@ -1323,7 +1425,7 @@ def test_summary_skips_noise_and_obvious_promotions_without_calling_105b() -> No
         "https://shop.example/offer?utm_source=email https://shop.example/pixel",
     )
 
-    assert noise["spoken_summary"] == "This one's just a promo, so you can skip it."
+    assert noise["spoken_summary"] == "This is a promotional email, so I’m skipping it."
     assert promotion == noise
     assert noise["action_item"] is None
     assert noise["deadline"] is None
@@ -1448,11 +1550,12 @@ def test_sync_summary_returns_locale_native_fallback_after_empty_responses() -> 
     )
     result = sarvam.summarize_email_105b("Recruiter", "Interview", "पूरा ईमेल", "hi-IN")
 
-    assert result["spoken_summary"] == "You've got a note from Recruiter about Interview."
+    assert result["spoken_summary"] == "भर्ती टीम ने समय की पुष्टि मांगी है।"
     assert len(calls) == 2
     assert [call["max_tokens"] for call in calls] == [4096, 4096]
     assert all(call["reasoning_effort"] is None for call in calls)
-    assert translation_requests == []
+    assert len(translation_requests) == 1
+    assert translation_requests[0]["target_language_code"] == "hi-IN"
 
 
 def test_sync_summary_translates_email_gist_when_105b_request_fails() -> None:
@@ -1541,11 +1644,11 @@ def test_localized_briefing_skips_translation_and_105b_for_noise(
     result = asyncio.run(generate_spoken_briefing(document, "hi-IN", UnexpectedSarvam()))
 
     assert result == {
-        "spoken_summary": "This one's just a promo, so you can skip it.",
+        "spoken_summary": "यह प्रचार वाला ईमेल है, इसे छोड़ रहा हूँ।",
         "action_item": None,
         "deadline": None,
     }
-    assert document["spoken_summaries"]["v9_friendly_speech:hi-IN"] == result["spoken_summary"]
+    assert document["spoken_summaries"]["v10_language_grounded:hi-IN"] == result["spoken_summary"]
     assert len(updates) == 1
 
 
@@ -1636,9 +1739,9 @@ def test_localized_briefing_translates_full_email_before_summary_and_caches_by_v
         "Prism-extracted attachment text:\nDeadline details are in the attachment.",
     )
     assert [operation[0] for operation in operations].count("translate") == 2
-    assert document["spoken_summaries"]["v9_friendly_speech:mr-IN"] == marathi["spoken_summary"]
-    assert document["spoken_summaries"]["v9_friendly_speech:hi-IN"] == hindi["spoken_summary"]
-    assert document["summary_version"] == "v9_friendly_speech"
+    assert document["spoken_summaries"]["v10_language_grounded:mr-IN"] == marathi["spoken_summary"]
+    assert document["spoken_summaries"]["v10_language_grounded:hi-IN"] == hindi["spoken_summary"]
+    assert document["summary_version"] == "v10_language_grounded"
     assert document["spoken_summary"] == english["spoken_summary"]
 
 

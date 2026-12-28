@@ -12,6 +12,7 @@ from ..models import EmailRecord, PlaybackSession
 from ..services.sarvam_client import (
     SPOKEN_SUMMARY_VERSION,
     SarvamClient,
+    _locale_safe_summary_fallback,
     fallback_spoken_summary,
     noise_summary_result,
     normalize_summary_language,
@@ -204,16 +205,24 @@ async def generate_spoken_briefing(
     language: str,
     sarvam_client: SarvamClient,
     http_client: httpx.AsyncClient | None = None,
+    *,
+    inspect_noise: bool = False,
 ) -> dict[str, str | None]:
     """Translate the complete email first, then cache its 105B summary by version and locale."""
     normalized_language = normalize_summary_language(language)
     cache_key = f"{SPOKEN_SUMMARY_VERSION}:{normalized_language}"
+    if inspect_noise:
+        cache_key = f"{cache_key}:inspect_noise"
     summaries_value = document.get("spoken_summaries")
     spoken_summaries = dict(summaries_value) if isinstance(summaries_value, dict) else {}
     details_value = document.get("localized_briefings")
     localized_briefings = dict(details_value) if isinstance(details_value, dict) else {}
 
-    if normalized_language == "en-IN" and document.get("summary_version") == SPOKEN_SUMMARY_VERSION:
+    if (
+        not inspect_noise
+        and normalized_language == "en-IN"
+        and document.get("summary_version") == SPOKEN_SUMMARY_VERSION
+    ):
         canonical_summary = prepare_spoken_summary(str(document.get("spoken_summary") or ""))
         if canonical_summary:
             details = {
@@ -245,8 +254,8 @@ async def generate_spoken_briefing(
         "Complete email body and extracted attachment text:\n"
         f"{body_clean}"
     )
-    if should_skip_105b_summary(sender, subject, body_clean, priority):
-        generated = noise_summary_result()
+    if not inspect_noise and should_skip_105b_summary(sender, subject, body_clean, priority):
+        generated = noise_summary_result(normalized_language)
     else:
         if normalized_language == "en-IN":
             translated_content = full_email_context
@@ -276,6 +285,8 @@ async def generate_spoken_briefing(
 
         summary_sender = sender if normalized_language == "en-IN" else ""
         summary_subject = subject if normalized_language == "en-IN" else ""
+        summary_priority = "FYI" if inspect_noise and priority == "NOISE" else priority
+        summary_options = {"inspect_noise": True} if inspect_noise else {}
         try:
             if http_client is None:
                 generated = await run_in_threadpool(
@@ -284,10 +295,11 @@ async def generate_spoken_briefing(
                     summary_subject,
                     translated_content,
                     normalized_language,
-                    priority,
+                    summary_priority,
                     fallback_sender=sender,
                     fallback_subject=subject,
                     fallback_body_clean=body_clean,
+                    **summary_options,
                 )
             else:
                 generated = await sarvam_client.summarize_email_105b_async(
@@ -295,11 +307,12 @@ async def generate_spoken_briefing(
                     summary_subject,
                     translated_content,
                     normalized_language,
-                    priority,
+                    summary_priority,
                     http_client,
                     fallback_sender=sender,
                     fallback_subject=subject,
                     fallback_body_clean=body_clean,
+                    **summary_options,
                 )
         except Exception as exc:
             logger.exception(
@@ -312,7 +325,12 @@ async def generate_spoken_briefing(
             raise
     spoken_summary = prepare_spoken_summary(str(generated.get("spoken_summary") or ""))
     if not spoken_summary:
-        spoken_summary = fallback_spoken_summary(sender, subject)
+        if normalized_language == "en-IN":
+            spoken_summary = fallback_spoken_summary(sender, subject)
+        else:
+            spoken_summary = str(
+                _locale_safe_summary_fallback(sender, subject, normalized_language)["spoken_summary"]
+            )
     details = {
         "spoken_summary": spoken_summary,
         "action_item": generated.get("action_item"),

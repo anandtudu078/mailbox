@@ -319,6 +319,17 @@ def test_voice_command_near_miss_normalization_is_limited_to_explicit_full_mail_
     assert voice._fast_voice_action(unrelated_instead) is None
 
 
+def test_bare_yes_does_not_read_full_mail_without_a_prompt() -> None:
+    payload = voice.VoiceAgentCommandRequest(
+        session_id="command-session",
+        transcript="yes",
+        active_email_id="active-email",
+        briefing_followup=True,
+    )
+
+    assert voice._fast_voice_action(payload) is None
+
+
 def test_demo_endpoint_is_removed_and_new_inbox_is_empty(api_client) -> None:
     client, emails, _ = api_client
 
@@ -757,13 +768,15 @@ def test_fixed_voice_cues_use_the_streamed_bulbul_profile(
     monkeypatch.setattr(voice.sarvam_client, "open_bulbul_stream", open_stream)
     response = client.get("/voice/cue/acknowledgement", params={"lang": "en"})
     cached_response = client.get("/voice/cue/acknowledgement", params={"lang": "en-IN"})
+    hindi_response = client.get("/voice/cue/acknowledgement", params={"lang": "hi-IN"})
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/mpeg"
     assert response.headers["cache-control"] == "private, max-age=86400"
     assert response.content == b"cue-mp3"
     assert cached_response.content == b"cue-mp3"
-    assert requested == [("Yes sir", "en-IN")]
+    assert hindi_response.status_code == 200
+    assert requested == [("Yes, go ahead.", "en-IN"), ("जी, बताइए।", "hi-IN")]
 
 
 def test_streamed_bulbul_synthesizes_each_summary_sentence_separately(
@@ -882,7 +895,7 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     assert emails.documents[0]["status"] == "ready"
     assert emails.documents[0]["body_clean"] == "Read this update"
     assert emails.documents[0]["spoken_summaries"][
-        "v9_friendly_speech:en-IN"
+        "v10_language_grounded:en-IN"
     ] == emails.documents[0]["spoken_summary"]
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
@@ -1295,7 +1308,7 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         "hinglish",
         "URGENT",
     )
-    assert emails.documents[0]["spoken_summaries"]["v9_friendly_speech:hinglish"] == response.json()["summary"]
+    assert emails.documents[0]["spoken_summaries"]["v10_language_grounded:hinglish"] == response.json()["summary"]
     assert client.post(
         f"/inbox/{stored['id']}/briefing?session_id=another-session",
         json={"language": "hi-IN"},
@@ -1680,7 +1693,7 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     ]
     assert calls == [("A short localized summary.", "hi-IN")]
     assert "RAW BODY MUST NOT BE SPOKEN" not in calls[0][0]
-    assert emails.documents[0]["spoken_summaries"]["v9_friendly_speech:hi-IN"] == "A short localized summary."
+    assert emails.documents[0]["spoken_summaries"]["v10_language_grounded:hi-IN"] == "A short localized summary."
 
 
 def test_queue_position_cue_is_opt_in_for_briefing_audio(
@@ -1817,7 +1830,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     assert len(emails.documents[0]["audio_cache"]) == 3
     assert legacy_cache_key in emails.documents[0]["audio_cache"]
     assert all(
-        key.startswith("v9_friendly_speech_bulbul_v4_flash_")
+        key.startswith("v10_language_grounded_bulbul_v4_flash_")
         for key in emails.documents[0]["audio_cache"]
         if key != legacy_cache_key
     )

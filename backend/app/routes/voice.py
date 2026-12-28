@@ -26,6 +26,8 @@ from ..services.sarvam_client import (
     SarvamClient,
     SarvamConfigurationError,
     SPOKEN_SUMMARY_VERSION,
+    _summary_matches_language,
+    _voice_action_fallback,
     add_briefing_transition,
     normalize_full_email_text,
     normalize_spoken_text,
@@ -67,12 +69,35 @@ _AUDIO_FILE_EXTENSIONS = {
 _MAX_COMMAND_JSON_BYTES = 64 * 1024
 _INBOX_TIMEZONE = ZoneInfo("Asia/Kolkata")
 _VOICE_CUES = {
-    "acknowledgement": "Yes sir",
-    "full-mail-prompt": "Sir, do you want me to read the full mail?",
-    "next-mail-prompt": "Should I move to the next mail?",
-    "paused": "Paused",
+    "acknowledgement": {"en-IN": "Yes, go ahead.", "hi-IN": "जी, बताइए।"},
+    "full-mail-prompt": {"en-IN": "Would you like the full email?", "hi-IN": "क्या आप पूरा ईमेल सुनना चाहेंगे?"},
+    "next-mail-prompt": {"en-IN": "Moving to the next email.", "hi-IN": "अब अगला ईमेल सुनते हैं।"},
+    "paused": {"en-IN": "Paused.", "hi-IN": "रोक दिया।"},
+    "skip-noise": {"en-IN": "Skipping a promotional email.", "hi-IN": "प्रचार वाला ईमेल छोड़ रहा हूँ।"},
 }
 _VOICE_CUE_AUDIO_CACHE: dict[tuple[str, str, str], bytes] = {}
+
+
+async def _localize_voice_reply(
+    text: str,
+    language: str,
+    http_client: Any,
+    fallback: str,
+) -> str:
+    """Keep deterministic route replies in the selected narration language."""
+    if language == "en-IN":
+        return text
+    if http_client is None:
+        return fallback
+    try:
+        translated = await sarvam_client.translate_text_async(text, language, http_client)
+    except Exception:
+        logger.exception("Voice reply translation failed language=%s", language)
+        return fallback
+    clean_text = normalize_spoken_text(translated)
+    if not clean_text or not _summary_matches_language(clean_text, language):
+        return fallback
+    return clean_text
 
 
 class PendingVoiceDraft(BaseModel):
@@ -160,15 +185,7 @@ def _fast_voice_action(payload: VoiceAgentCommandRequest) -> str | None:
         "ok read it",
         "please read it",
     }
-    followup_confirmation = payload.briefing_followup and normalized in {
-        "read it",
-        "yes",
-        "okay",
-        "ok",
-        "full mail",
-        "read full",
-    }
-    if payload.active_email_id and (explicit_full_mail_request or followup_confirmation):
+    if payload.active_email_id and explicit_full_mail_request:
         return "read_full"
     return None
 
@@ -323,6 +340,10 @@ async def _route_voice_agent_command(
     transcript = payload.transcript.strip()
     if not session_id or not transcript:
         raise HTTPException(status_code=422, detail="Provide a non-empty session_id and transcript")
+    try:
+        normalized_language = normalize_summary_language(payload.language)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unsupported voice language") from exc
     if session_id != session_id_from_request(request):
         raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
     fast_action = _fast_voice_action(payload)
@@ -403,7 +424,7 @@ async def _route_voice_agent_command(
             routed = await run_in_threadpool(
                 sarvam_client.route_voice_command,
                 transcript,
-                payload.language.strip(),
+                normalized_language,
                 metadata,
                 _received_today_in_india(metadata),
                 active_email_id,
@@ -415,7 +436,7 @@ async def _route_voice_agent_command(
         else:
             routed = await sarvam_client.route_voice_command_async(
                 transcript,
-                payload.language.strip(),
+                normalized_language,
                 metadata,
                 _received_today_in_india(metadata),
                 shared_http_client,
@@ -432,12 +453,13 @@ async def _route_voice_agent_command(
         )
     is_delta_request = _is_delta_briefing_request(transcript)
     if is_delta_request and not delta_documents:
+        english_reply = "You're all caught up—no new urgent emails since your last briefing."
         routed = {
             "action": "speak_reply",
             "email_ids": [],
             "draft_body": None,
             "language": None,
-            "spoken_reply": "You're all caught up—no new urgent emails since your last briefing.",
+            "spoken_reply": english_reply,
         }
     elif is_delta_request:
         count = len(delta_documents)
@@ -463,6 +485,12 @@ async def _route_voice_agent_command(
                 if urgent_count == 1
                 else f" {urgent_count} need your attention."
             )
+        if session.last_briefed_at:
+            hindi_reply = f"पिछले अपडेट के बाद {count} नए ईमेल आए हैं।"
+        else:
+            hindi_reply = f"पहली ब्रीफिंग के लिए {count} ईमेल तैयार हैं।"
+        if urgent_count:
+            hindi_reply += " इनमें से एक ज़रूरी है।" if urgent_count == 1 else f" इनमें से {urgent_count} ज़रूरी हैं।"
         routed = {
             "action": "play_filtered",
             "email_ids": [str(document.get("id") or "") for document in delta_documents],
@@ -528,10 +556,11 @@ async def _route_voice_agent_command(
                 else f"Re: {original_subject}"
             )
             recipient = str(active_document.get("sender") or "the original sender").strip()
-            routed["spoken_reply"] = (
+            spoken_reply = (
                 f"Reply to {recipient}, subject {reply_subject}. "
                 f"{routed['draft_body']} Say send to save this draft, or discard."
             )
+            routed["spoken_reply"] = spoken_reply
     elif action == "confirm_send":
         if pending_draft is None or pending_document is None:
             routed = {
@@ -572,7 +601,7 @@ async def _route_voice_agent_command(
             routed["email_ids"] = [pending_draft["email_id"]]
             routed["draft_body"] = pending_draft["body"]
             routed["undo_expires_at"] = saved_draft["undo_expires_at"]
-            routed["spoken_reply"] = "Saved as a draft. It hasn't been sent. Undo it within 10 seconds if needed."
+            routed["spoken_reply"] = "Saved as a draft. It hasn't been sent. You can undo it within 10 seconds."
     elif action == "discard_draft":
         if pending_draft is None:
             routed = {
@@ -588,6 +617,33 @@ async def _route_voice_agent_command(
             routed["spoken_reply"] = routed.get("spoken_reply") or "Okay, I discarded that reply draft."
     else:
         routed["draft_body"] = None
+    if (
+        normalized_language != "en-IN"
+        and routed.get("spoken_reply")
+        and routed.get("action") != "read_full"
+        and not _summary_matches_language(str(routed["spoken_reply"]), normalized_language)
+    ):
+        localized_fallback = _voice_action_fallback(str(routed.get("action") or "unavailable"), normalized_language)
+        if is_delta_request and normalized_language == "hi-IN":
+            if not delta_documents:
+                localized_fallback = "आपके पिछले अपडेट के बाद कोई नया ज़रूरी ईमेल नहीं आया है।"
+            elif session.last_briefed_at:
+                localized_fallback = f"पिछले अपडेट के बाद {len(delta_documents)} नए ईमेल आए हैं।"
+            else:
+                localized_fallback = f"पहली ब्रीफिंग के लिए {len(delta_documents)} ईमेल तैयार हैं।"
+        if is_delta_request and delta_documents:
+            urgent_count = sum(
+                str(document.get("bucket") or "").upper() == "URGENT"
+                for document in delta_documents
+            )
+            if urgent_count:
+                localized_fallback += " इनमें से एक ज़रूरी है।" if urgent_count == 1 else f" इनमें से {urgent_count} ज़रूरी हैं।"
+        routed["spoken_reply"] = await _localize_voice_reply(
+            str(routed["spoken_reply"]),
+            normalized_language,
+            shared_http_client,
+            localized_fallback,
+        )
     if routed.get("action") == "play_all" or (
         is_delta_request and routed.get("action") == "play_filtered"
     ):
@@ -629,6 +685,7 @@ async def dictate_email(
     position: Literal["first", "middle", "last"] | None = Query(default=None),
     full: bool = Query(default=False),
     stream: bool = Query(default=False),
+    inspect_noise: bool = Query(default=False),
 ) -> Response:
     """Synthesize a versioned summary, or full body after an explicit voice request."""
     session_id = session_id or session_id_from_request(request)
@@ -669,6 +726,7 @@ async def dictate_email(
                 normalized_language,
                 sarvam_client,
                 getattr(request.app.state, "sarvam_http_client", None),
+                inspect_noise=inspect_noise and str(document.get("bucket") or "").upper() == "NOISE",
             )
             speech_text = normalize_spoken_text(
                 prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
@@ -886,13 +944,31 @@ async def stream_voice_cue(
     lang: str = Query(default="en-IN", min_length=2),
 ) -> Response:
     """Stream a fixed UI cue with the same Bulbul profile and MP3 codec as replies."""
-    cue_text = _VOICE_CUES.get(cue_id)
-    if cue_text is None:
+    cue_texts = _VOICE_CUES.get(cue_id)
+    if cue_texts is None:
         raise HTTPException(status_code=404, detail="Voice cue not found")
     try:
         normalized_language = normalize_summary_language(lang)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
+
+    cue_text = cue_texts.get(normalized_language)
+    http_client = getattr(request.app.state, "sarvam_http_client", None)
+    if cue_text is None:
+        if http_client is None:
+            raise HTTPException(status_code=503, detail="Speech service is not ready")
+        try:
+            cue_text = await sarvam_client.translate_text_async(
+                cue_texts["en-IN"], normalized_language, http_client
+            )
+        except SarvamConfigurationError as exc:
+            raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+        except SarvamAPIError as exc:
+            logger.exception("Voice cue translation failed cue_id=%s language=%s", cue_id, normalized_language)
+            raise HTTPException(status_code=502, detail="Speech cue translation failed") from exc
+        cue_text = normalize_spoken_text(cue_text)
+        if not cue_text or not _summary_matches_language(cue_text, normalized_language):
+            raise HTTPException(status_code=502, detail="Speech cue translation was empty or in the wrong language")
 
     cache_key = (SPOKEN_SUMMARY_VERSION, cue_id, normalized_language)
     cached_audio = _VOICE_CUE_AUDIO_CACHE.get(cache_key)
@@ -908,7 +984,6 @@ async def stream_voice_cue(
             },
         )
 
-    http_client = getattr(request.app.state, "sarvam_http_client", None)
     if http_client is None:
         raise HTTPException(status_code=503, detail="Speech service is not ready")
     try:
