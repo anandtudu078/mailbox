@@ -985,7 +985,11 @@ export default function InboxPage() {
     let lastPeakLogAt = 0;
     let bargeCooldownUntil = 0;
     const samples = new Float32Array(2048);
-    const rmsThreshold = 0.008;
+    const wakeRmsThreshold = 0.025;
+    const commandRmsThreshold = 0.008;
+    const bargeRmsThreshold = 0.045;
+    const minimumWakeClipBytes = 18_000;
+    const minimumWakeClipDurationMs = 500;
 
     const setRecordingState = (active: boolean) => {
       if (!disposed) setWakeVADRecording(active);
@@ -1030,9 +1034,22 @@ export default function InboxPage() {
           body: form,
           signal: requestController.signal,
         });
-        if (!response.ok) throw new Error(await responseError(response));
-        const result = await response.json() as DictateResponse;
-        const transcript = result.text.trim();
+        if (!response.ok) {
+          if (mode === "wake" && response.status === 422) {
+            console.debug("[wake-vad] discarded unrecognized wake clip");
+            if (!disposed) {
+              setWakeWordPhase("wake");
+              setWakeWordStatus("listening");
+              setWakeWordNotice("");
+            }
+            return;
+          }
+          if (!(mode === "command" && response.status === 422)) {
+            throw new Error(await responseError(response));
+          }
+        }
+        const result = response.ok ? await response.json() as DictateResponse : { text: "" };
+        const transcript = typeof result.text === "string" ? result.text.trim() : "";
         console.log("[wake-saaras]", transcript);
         console.log("[wake-vad] transcript received", { mode, transcript });
         if (disposed || !wakeWordEnabledRef.current) return;
@@ -1051,7 +1068,14 @@ export default function InboxPage() {
         }
 
         if (mode === "wake") {
-          setLastSaarasTranscript(transcript || "Didn't catch that");
+          if (!transcript) {
+            console.debug("[wake-vad] discarded empty wake transcript");
+            setWakeWordPhase("wake");
+            setWakeWordStatus("listening");
+            setWakeWordNotice("");
+            return;
+          }
+          setLastSaarasTranscript(transcript);
           if (containsWakePhrase(transcript)) {
             console.log("[wake-vad] wake phrase matched");
             setWakeWordPhase("paused");
@@ -1065,7 +1089,7 @@ export default function InboxPage() {
 
         if (!transcript) {
           setLastSaarasTranscript("Didn't catch that");
-          setWakeWordNotice("Didn't catch that");
+          setWakeWordNotice("Didn't catch that — try again?");
           if (!wakeCommandRetryUsedRef.current) {
             wakeCommandRetryUsedRef.current = true;
             setWakeWordPhase("paused");
@@ -1162,13 +1186,33 @@ export default function InboxPage() {
             processingAudio = false;
             return;
           }
+          const clipDurationMs = performance.now() - recordingStartedAt;
+          if (
+            mode === "wake"
+            && (blob.size < minimumWakeClipBytes || clipDurationMs < minimumWakeClipDurationMs)
+          ) {
+            console.debug("[wake-vad] discarded short wake clip", {
+              bytes: blob.size,
+              duration_ms: Math.round(clipDurationMs),
+            });
+            chunks = [];
+            processingAudio = false;
+            setWakeVADBusy(false);
+            setWakeWordPhase("wake");
+            setWakeWordStatus("listening");
+            setWakeWordNotice("");
+            return;
+          }
           console.log("[wake-vad] submitting audio to Saaras/Dictate", { mode, bytes: blob.size });
           void processRecording(blob, mode);
         };
         activeRecorder.start(250);
         setRecordingState(true);
         setWakeWordStatus("listening");
-        console.log("[wake-vad] recording started", { mode, threshold: rmsThreshold });
+        const recordingThreshold = mode === "wake"
+          ? wakeRmsThreshold
+          : mode === "barge" ? bargeRmsThreshold : commandRmsThreshold;
+        console.log("[wake-vad] recording started", { mode, threshold: recordingThreshold });
         if (mode === "command" && wakeWordCommandTimeoutRef.current !== null) {
           window.clearTimeout(wakeWordCommandTimeoutRef.current);
           wakeWordCommandTimeoutRef.current = null;
@@ -1223,7 +1267,9 @@ export default function InboxPage() {
         lastPeakLogAt = now;
       }
 
-      const activeRmsThreshold = bargeMode ? 0.045 : rmsThreshold;
+      const activeRmsThreshold = bargeMode
+        ? bargeRmsThreshold
+        : wakeWordPhaseRef.current === "command" ? commandRmsThreshold : wakeRmsThreshold;
       if (rms >= activeRmsThreshold && !(bargeMode && now < bargeCooldownUntil)) {
         lastVoiceAt = now;
         if (!recorder && !processingAudio) {
@@ -1287,7 +1333,7 @@ export default function InboxPage() {
         setWakeWordStatus("listening");
         peakRms = 0;
         lastPeakLogAt = performance.now();
-        console.log("[wake-vad] microphone monitoring started", { threshold: rmsThreshold });
+        console.log("[wake-vad] microphone monitoring started", { threshold: wakeRmsThreshold });
         animationFrame = window.requestAnimationFrame(monitor);
       } catch (microphoneError) {
         if (disposed) return;
