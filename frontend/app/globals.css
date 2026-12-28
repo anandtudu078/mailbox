@@ -3576,20 +3576,21 @@ body {
 .setup-test-action > button,
 .reply-primary-button,
 .reply-generate-button {
-  border-color: #e5a00d;
+  border-color: var(--accent-hover);
   color: #0f0f11 !important;
-  background: #f5c518;
+  background: var(--accent-primary);
   box-shadow: 0 0 18px rgb(245 197 24 / 16%);
 }
 .triage-primary-button:hover:not(:disabled),
 .daily-briefing-play:hover:not(:disabled),
 .triage-player-controls .triage-player-play:hover,
 .focus-play-button:hover:not(:disabled),
+.setup-test-action > button:hover:not(:disabled),
 .reply-primary-button:hover:not(:disabled),
 .reply-generate-button:hover:not(:disabled) {
-  border-color: #f5c518;
+  border-color: var(--accent-primary);
   color: #0f0f11 !important;
-  background: #e5a00d;
+  background: var(--accent-hover);
 }
 .triage-player { background: rgb(15 15 17 / 96%); box-shadow: 0 -8px 28px rgb(0 0 0 / 32%); }
 .triage-player-progress span { background: linear-gradient(90deg, #e5a00d, #f5c518); box-shadow: 0 0 9px rgb(245 197 24 / 55%); }
@@ -3991,9 +3992,9 @@ html[data-theme="light"] body {
 :root[data-theme="light"] .triage-forwarding-actions a,
 :root[data-theme="light"] .triage-forwarding-actions button,
 :root[data-theme="light"] .setup-guide-tabs button.is-active {
-  border-color: #5b5bd6;
+  border-color: var(--accent-primary);
   color: #ffffff !important;
-  background: #5b5bd6;
+  background: var(--accent-primary);
   box-shadow: 0 4px 12px rgb(91 91 214 / 16%);
 }
 
@@ -4001,11 +4002,12 @@ html[data-theme="light"] body {
 :root[data-theme="light"] .daily-briefing-play:hover:not(:disabled),
 :root[data-theme="light"] .triage-player-controls .triage-player-play:hover,
 :root[data-theme="light"] .focus-play-button:hover:not(:disabled),
+:root[data-theme="light"] .setup-test-action > button:hover:not(:disabled),
 :root[data-theme="light"] .reply-primary-button:hover:not(:disabled),
 :root[data-theme="light"] .reply-generate-button:hover:not(:disabled) {
-  border-color: #4c4cc4;
+  border-color: var(--accent-hover);
   color: #ffffff !important;
-  background: #4c4cc4;
+  background: var(--accent-hover);
 }
 
 :root[data-theme="light"] .triage-email-card:hover { border-color: #c7c9f5; }

@@ -488,7 +488,7 @@
 .setup-test-error { margin: 12px 0 0; color: #b42338; font-size: 13px; line-height: 1.5; }
 
 :root[data-theme="dark"] .setup-modal .reply-eyebrow { color: #a5a0ff; }
-:root[data-theme="dark"] .setup-address-row button { color: #0f0f11; }
+:root[data-theme="dark"] .setup-address-row button { color: #0f0f11 !important; font-weight: 600; }
 :root[data-theme="dark"] .setup-guide-tabs button.is-active { color: #0f0f11; background: var(--accent-primary); font-weight: 700; }
 :root[data-theme="dark"] .setup-test-error { color: #fda4af; }
 
