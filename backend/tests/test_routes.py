@@ -11,11 +11,13 @@ import json
 from types import SimpleNamespace
 import time
 from typing import Any
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import db
+from backend.app.auth import token_digest
 from backend.app.main import app
 from backend.app.routes import inbox, voice
 from backend.app.services.sarvam_client import SarvamAPIError, SarvamConfigurationError
@@ -100,6 +102,8 @@ class _FakeCollection:
 
         if inserted:
             document.update(deepcopy(update.get("$setOnInsert", {})))
+        for field, value in deepcopy(update.get("$inc", {})).items():
+            document[field] = document.get(field, 0) + value
         for field, value in deepcopy(update.get("$set", {})).items():
             path = field.split(".")
             target = document
@@ -132,12 +136,28 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
     sessions = _FakeCollection()
     raw_email_bodies = _FakeCollection()
     reply_drafts = _FakeCollection()
+    auth_tokens = _FakeCollection()
+    user_inboxes = _FakeCollection()
+    rate_limits = _FakeCollection()
+    user_id = "test-user"
+    token = "test-guest-token"
+    session_id = "default"
+    user_inboxes.documents.append({"session_id": session_id, "user_id": user_id})
+    auth_tokens.documents.append({
+        "token_hash": token_digest(token),
+        "user_id": user_id,
+        "session_id": session_id,
+        "expires_at": datetime.now(timezone.utc) + timedelta(days=1),
+    })
     monkeypatch.setattr(inbox.settings, "resend_webhook_secret", "")
     monkeypatch.setattr(inbox.settings, "allow_unsigned_webhooks", True)
     monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
     monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
     monkeypatch.setattr(db, "get_raw_email_bodies_collection", lambda: raw_email_bodies)
     monkeypatch.setattr(db, "get_reply_drafts_collection", lambda: reply_drafts)
+    monkeypatch.setattr(db, "get_auth_tokens_collection", lambda: auth_tokens)
+    monkeypatch.setattr(db, "get_user_inboxes_collection", lambda: user_inboxes)
+    monkeypatch.setattr(db, "get_rate_limits_collection", lambda: rate_limits)
 
     def classify(_: str, subject: str, body: str) -> dict[str, float]:
         content = f"{subject} {body}".casefold()
@@ -167,7 +187,7 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
         lambda *_: "next",
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
         client.app.state.sarvam_http_client = None
         yield client, emails, sessions
 
@@ -208,6 +228,52 @@ def ingest_test_email(
     )
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def register_test_alias(session_id: str, user_id: str = "test-user") -> None:
+    """Provision an inbound alias for webhook route tests."""
+    collection = db.get_user_inboxes_collection()
+    if not any(item.get("session_id") == session_id for item in collection.documents):
+        collection.documents.append({"session_id": session_id, "user_id": user_id})
+
+
+def test_guest_session_is_tokenized_and_preseeded(api_client) -> None:
+    client, emails, _ = api_client
+    response = client.post("/auth/guest", json={"session_id": "guestdemo1"})
+
+    assert response.status_code == 200
+    guest = response.json()
+    assert guest["demo_inbox"] is True
+    assert guest["session_id"] == "guestdemo1"
+    assert len(guest["access_token"]) > 32
+    assert all(email["user_id"] == guest["user_id"] for email in emails.documents)
+
+    client.headers["Authorization"] = f"Bearer {guest['access_token']}"
+    queue = client.get(f"/inbox/queue?session_id={guest['session_id']}")
+    assert queue.status_code == 200
+    assert sum(len(items) for items in queue.json()["groups"].values()) == 3
+
+
+def test_protected_inbox_requires_token_and_rejects_another_users_alias(api_client) -> None:
+    client, _, _ = api_client
+    unauthenticated = TestClient(app).get("/inbox/queue")
+    assert unauthenticated.status_code == 401
+
+    db.get_user_inboxes_collection().documents.append(
+        {"session_id": "someoneelse", "user_id": "different-user"}
+    )
+    response = client.get("/inbox/queue?session_id=someoneelse")
+    assert response.status_code == 403
+
+
+def test_voice_command_is_rate_limited_per_authenticated_user(api_client) -> None:
+    client, _, _ = api_client
+    payload = {"session_id": "default", "transcript": "stop", "language": "en-IN"}
+    for _ in range(30):
+        response = client.post("/voice/command", json=payload)
+        assert response.status_code == 200
+    limited = client.post("/voice/command", json=payload)
+    assert limited.status_code == 429
 
 
 def test_demo_endpoint_is_removed_and_new_inbox_is_empty(api_client) -> None:
@@ -636,6 +702,7 @@ def test_streamed_bulbul_synthesizes_each_summary_sentence_separately(
         session_id="sentence-stream-session",
         message_id="sentence-stream-message",
         subject="Sentence streaming",
+        text="First sentence. Second sentence!",
     )
     requested: list[str] = []
 
@@ -660,7 +727,12 @@ def test_streamed_bulbul_synthesizes_each_summary_sentence_separately(
     monkeypatch.setattr(voice.sarvam_client, "open_bulbul_stream", open_stream)
     response = client.get(
         f"/dictate/{stored['id']}",
-        params={"session_id": "sentence-stream-session", "lang": "en-IN", "stream": "true"},
+        params={
+            "session_id": "sentence-stream-session",
+            "lang": "en-IN",
+            "stream": "true",
+            "full": "true",
+        },
     )
 
     assert response.status_code == 200
@@ -683,6 +755,7 @@ def test_ingestion_passes_full_body_and_extracted_attachment_text_to_105b(
         full_email: str,
         _language: str = "en",
         _priority: str = "FYI",
+        **_kwargs: Any,
     ) -> dict[str, str | None]:
         captured.append(full_email)
         return {
@@ -713,6 +786,7 @@ def test_ingestion_passes_full_body_and_extracted_attachment_text_to_105b(
 
 def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client) -> None:
     client, emails, _ = api_client
+    register_test_alias("ab12cd34")
     payload = {
         "to": ["inbox-ab12cd34@mail.example.test"],
         "from": "sender@example.test",
@@ -742,8 +816,8 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     other_session_payload = {**payload, "to": ["inbox-8765zzab@mail.example.test"]}
     other_session = client.post("/webhooks/inbound", json=other_session_payload)
     assert other_session.status_code == 200
-    assert other_session.json()["session_id"] == "8765zzab"
-    assert len(emails.documents) == 2
+    assert other_session.json() == {"status": "ignored", "reason": "unknown_recipient"}
+    assert len(emails.documents) == 1
     assert client.get("/dictate/provider-message-123?session_id=otheruser").status_code == 404
 
 
@@ -752,6 +826,7 @@ def test_resend_email_received_fetches_body_and_deduplicates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, emails, _ = api_client
+    register_test_alias("resend12")
     monkeypatch.setattr(inbox.settings, "resend_api_key", "resend-test-key")
     fetches: list[str] = []
 
@@ -814,6 +889,7 @@ def test_resend_event_accepts_explicit_top_level_session_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, emails, _ = api_client
+    register_test_alias("local-session")
     monkeypatch.setattr(inbox.settings, "resend_api_key", "resend-test-key")
     monkeypatch.setattr(
         inbox,
@@ -850,6 +926,7 @@ def test_resend_webhook_reports_missing_key_and_fetch_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, emails, _ = api_client
+    register_test_alias("resend12")
     monkeypatch.setattr(inbox.settings, "resend_api_key", "")
     event = {
         "type": "email.received",
@@ -918,6 +995,7 @@ def test_direct_json_ingest_uses_request_session_and_unsigned_webhook_policy(
     assert rejected_unsigned.status_code == 401
 
     monkeypatch.setattr(inbox.settings, "allow_unsigned_webhooks", True)
+    register_test_alias("secret-user")
     allowed_unsigned = client.post(
         "/webhooks/inbound?session_id=secret-user",
         json={"from": "s@example.test", "subject": "Secured", "text": "Hi", "message_id": "secure-1"},
@@ -931,6 +1009,7 @@ def test_inbound_webhook_requires_valid_svix_signature(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, emails, _ = api_client
+    register_test_alias("signed12")
     secret = "whsec_dGVzdF9zZWNyZXQ="
     monkeypatch.setattr(inbox.settings, "resend_webhook_secret", secret)
     event = {
@@ -964,6 +1043,7 @@ def test_webhook_uses_svix_id_for_deduplication_when_message_id_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, emails, _ = api_client
+    register_test_alias("svix1234")
     classify_email = inbox.sarvam_client.classify_email_prism
     classify_calls: list[str] = []
 
@@ -1005,14 +1085,14 @@ def test_clear_inbox_deletes_only_requested_session(api_client) -> None:
     raw_bodies = db.get_raw_email_bodies_collection()
     raw_bodies.documents.extend(
         [
-            {"session_id": "clear-me", "email_id": first["id"]},
-            {"session_id": "keep-me", "email_id": "keep-email"},
+            {"session_id": "clear-me", "user_id": "test-user", "email_id": first["id"]},
+            {"session_id": "keep-me", "user_id": "test-user", "email_id": "keep-email"},
         ]
     )
     db.get_reply_drafts_collection().documents.extend(
         [
-            {"session_id": "clear-me", "email_id": first["id"], "body": "old draft"},
-            {"session_id": "keep-me", "email_id": "keep-email", "body": "keep draft"},
+            {"session_id": "clear-me", "user_id": "test-user", "email_id": first["id"], "body": "old draft"},
+            {"session_id": "keep-me", "user_id": "test-user", "email_id": "keep-email", "body": "keep draft"},
         ]
     )
 
@@ -1108,6 +1188,7 @@ def test_localized_briefing_uses_requested_language_priority_and_session(
         body: str,
         language: str = "en",
         priority: str = "FYI",
+        **_kwargs: Any,
     ) -> dict[str, str | None]:
         calls.append(("summarize", sender, subject, body, language, priority))
         return {
@@ -1211,6 +1292,7 @@ def test_inbox_briefing_get_passes_selected_language_through_translate_then_summ
         body: str,
         language: str = "en",
         priority: str = "FYI",
+        **_kwargs: Any,
     ) -> dict[str, str | None]:
         calls.append(("summarize", sender, subject, body, language, priority))
         return {
@@ -1273,6 +1355,7 @@ def test_inbox_briefing_get_falls_back_to_105b_when_mayura_is_unavailable(
         body: str,
         language: str = "en",
         priority: str = "FYI",
+        **_kwargs: Any,
     ) -> dict[str, str | None]:
         calls.append((sender, subject, body, language, priority))
         return {
@@ -1344,6 +1427,7 @@ def test_draft_reply_uses_email_context_and_session_scope(
     assert response.json() == {
         "subject": "Re: Interview follow-up",
         "body": "Thank you. I’ll send the deck by 5 PM.",
+        "recipient": "sender@example.test",
     }
     assert calls == [
         (
@@ -1486,6 +1570,7 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
         body: str,
         language: str = "en",
         priority: str = "FYI",
+        **_kwargs: Any,
     ) -> dict[str, str | None]:
         summary_calls.append((sender, subject, body, language, priority))
         return {
@@ -1572,7 +1657,13 @@ def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
     summary_inputs: list[str] = []
     speech_inputs: list[str] = []
 
-    def summarize(_sender: str, _subject: str, body: str, *_args: str) -> dict[str, str | None]:
+    def summarize(
+        _sender: str,
+        _subject: str,
+        body: str,
+        *_args: str,
+        **_kwargs: Any,
+    ) -> dict[str, str | None]:
         summary_inputs.append(body)
         return {"summary": "", "spoken_summary": "", "action_item": None, "deadline": None}
 
@@ -1616,7 +1707,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
     monkeypatch.setattr(
         voice.sarvam_client,
         "summarize_email_105b",
-        lambda _sender, _subject, _summary, language="en", _priority="FYI": {
+        lambda _sender, _subject, _summary, language="en", _priority="FYI", **_kwargs: {
             "summary": f"{language}: a short localized briefing.",
             "spoken_summary": f"{language}: a short localized briefing.",
             "action_item": None,

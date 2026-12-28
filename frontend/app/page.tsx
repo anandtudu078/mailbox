@@ -68,6 +68,13 @@ interface QueueResponse {
   inbound_email_domain?: string;
 }
 
+interface GuestSessionResponse {
+  access_token: string;
+  session_id: string;
+  user_id: string;
+  expires_at: string;
+}
+
 interface VoiceResponse {
   transcript: string;
   intent: string;
@@ -89,6 +96,7 @@ interface VoiceAgentResponse {
   language: string | null;
   spoken_reply: string;
   transcript: string;
+  undo_expires_at?: string;
 }
 
 interface TranslationResult {
@@ -106,6 +114,7 @@ interface DictateResponse {
 interface ReplyDraftResponse {
   subject: string;
   body: string;
+  recipient?: string;
 }
 
 interface CourierDropFlight {
@@ -165,6 +174,7 @@ type PlaybackLanguage = (typeof PLAYBACK_LANGUAGES)[number]["code"];
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "mailbox_session_id";
+const AUTH_TOKEN_STORAGE_KEY = "mailbox_guest_token";
 const THEME_STORAGE_KEY = "mailbox_theme";
 const PLAYBACK_SPEED_STORAGE_KEY = "mailbox_playback_speed";
 const SENSITIVE_PREVIEW_STORAGE_KEY = "mailbox_auto_blur_sensitive_previews";
@@ -334,6 +344,7 @@ export default function InboxPage() {
   const [theme, setTheme] = useState<"holiday" | "obsidian">("holiday");
   const [themeReady, setThemeReady] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [guestSessionReady, setGuestSessionReady] = useState(false);
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
   const [addressCopied, setAddressCopied] = useState(false);
   const [setupModalOpen, setSetupModalOpen] = useState(false);
@@ -347,6 +358,9 @@ export default function InboxPage() {
   const [clearConfirmationOpen, setClearConfirmationOpen] = useState(false);
   const [clearingInbox, setClearingInbox] = useState(false);
   const [privacyToast, setPrivacyToast] = useState("");
+  const [undoDraftEmailId, setUndoDraftEmailId] = useState<string | null>(null);
+  const [undoDraftToast, setUndoDraftToast] = useState(false);
+  const [undoDraftExpiresAt, setUndoDraftExpiresAt] = useState<string | null>(null);
   const [emails, setEmails] = useState<EmailRecord[]>([]);
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [soundEnabled, setSoundEnabled] = useState(false);
@@ -421,6 +435,8 @@ export default function InboxPage() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const audioEmailIdRef = useRef<string | null>(null);
+  const accessTokenRef = useRef<string | null>(null);
+  const pollingFailuresRef = useRef(0);
   const audioRequestIdRef = useRef(0);
   const voiceOrbRef = useRef<HTMLDivElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -470,6 +486,12 @@ export default function InboxPage() {
   const queuePollingControllerRef = useRef<AbortController | null>(null);
   const themeRef = useRef(theme);
   const themeReadyRef = useRef(themeReady);
+
+  const authorizedFetch = useCallback((input: RequestInfo | URL, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    if (accessTokenRef.current) headers.set("Authorization", `Bearer ${accessTokenRef.current}`);
+    return fetch(input, { ...init, headers });
+  }, []);
 
   emailsRef.current = emails;
   themeRef.current = theme;
@@ -723,7 +745,7 @@ export default function InboxPage() {
     const request = (async () => {
       try {
         const loadQueue = async () => {
-          const response = await fetch(
+          const response = await authorizedFetch(
             `${API_BASE}/inbox/queue?session_id=${encodeURIComponent(sessionId)}`,
             { cache: "no-store", signal: controller.signal },
           );
@@ -786,14 +808,14 @@ export default function InboxPage() {
     })();
     queueRequestInFlightRef.current = request;
     return request;
-  }, [enqueueCourierDrops, sessionId, showWakeupStatusOnSlowRequest]);
+  }, [authorizedFetch, enqueueCourierDrops, sessionId, showWakeupStatusOnSlowRequest]);
 
   async function clearInboxData() {
     if (!sessionId || clearingInbox) return;
     setClearingInbox(true);
     setError("");
     try {
-      const response = await fetch(
+      const response = await authorizedFetch(
         `${API_BASE}/inbox/clear?session_id=${encodeURIComponent(sessionId)}`,
         { method: "DELETE" },
       );
@@ -875,6 +897,16 @@ export default function InboxPage() {
     const timeout = window.setTimeout(() => setPrivacyToast(""), 2600);
     return () => window.clearTimeout(timeout);
   }, [privacyToast]);
+
+  useEffect(() => {
+    if (!undoDraftToast || !undoDraftExpiresAt) return;
+    const remaining = Math.max(0, Date.parse(undoDraftExpiresAt) - Date.now());
+    const timeout = window.setTimeout(() => {
+      setUndoDraftToast(false);
+      setUndoDraftEmailId(null);
+    }, remaining);
+    return () => window.clearTimeout(timeout);
+  }, [undoDraftExpiresAt, undoDraftToast]);
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -1043,7 +1075,7 @@ export default function InboxPage() {
         form.append("language_code", languageModeRef.current === "hi-IN" || languageModeRef.current === "hinglish" ? "hi-IN" : "en-IN");
         form.append("mode", "codemix");
         form.append("session_id", currentSessionId);
-        const response = await fetch(`${API_BASE}/voice/dictate`, {
+        const response = await authorizedFetch(`${API_BASE}/voice/dictate`, {
           method: "POST",
           body: form,
           signal: requestController.signal,
@@ -1523,7 +1555,52 @@ export default function InboxPage() {
   }, [courierCatching, courierLandingCount]);
 
   useEffect(() => {
-    setSessionId(getPersistentSessionId());
+    let cancelled = false;
+    const initializeGuestSession = async () => {
+      const candidateSessionId = getPersistentSessionId();
+      const savedToken = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+      if (savedToken) {
+        try {
+          const response = await fetch(`${API_BASE}/auth/session`, {
+            cache: "no-store",
+            headers: { Authorization: `Bearer ${savedToken}` },
+          });
+          if (response.ok) {
+            const identity = await response.json() as { session_id: string };
+            if (cancelled) return;
+            accessTokenRef.current = savedToken;
+            setSessionId(identity.session_id);
+            window.localStorage.setItem(SESSION_STORAGE_KEY, identity.session_id);
+            setGuestSessionReady(true);
+            return;
+          }
+        } catch {
+          // A fresh isolated guest can still be created if the saved token is stale.
+        }
+      }
+
+      try {
+        const response = await fetch(`${API_BASE}/auth/guest`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: candidateSessionId }),
+        });
+        if (!response.ok) throw new Error(await responseError(response));
+        const guest = await response.json() as GuestSessionResponse;
+        if (cancelled) return;
+        accessTokenRef.current = guest.access_token;
+        window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, guest.access_token);
+        window.localStorage.setItem(SESSION_STORAGE_KEY, guest.session_id);
+        setSessionId(guest.session_id);
+        setGuestSessionReady(true);
+      } catch (sessionError) {
+        if (cancelled) return;
+        setQueueLoading(false);
+        setError(sessionError instanceof Error ? sessionError.message : "Could not start a private guest inbox.");
+      }
+    };
+    void initializeGuestSession();
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -1532,7 +1609,7 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!guestSessionReady || !sessionId) return;
     void refreshQueue(true).catch((loadError: unknown) => {
       if ((loadError as Error)?.name === "AbortError") return;
       setError(loadError instanceof Error ? loadError.message : "Could not connect to the mailbox API.");
@@ -1560,24 +1637,45 @@ export default function InboxPage() {
       audioContextRef.current = null;
       analyserRef.current = null;
     };
-  }, [refreshQueue, sessionId]);
+  }, [guestSessionReady, refreshQueue, sessionId]);
 
   useEffect(() => {
-    if (!sessionId || wakeVADRecording || wakeVADBusy || voiceBusy || recording
+    if (!guestSessionReady || !sessionId || wakeVADRecording || wakeVADBusy || voiceBusy || recording
       || replyRecordingId !== null || Object.values(dictatingIds).some(Boolean)) return;
-    const pollWhenVisible = () => {
-      if (document.visibilityState === "visible") {
-        void refreshQueue(false, true, true).catch(() => undefined);
-      }
+    let active = true;
+    let timer: number | null = null;
+    let delayMs = 15_000;
+    const schedule = () => {
+      if (active) timer = window.setTimeout(pollWhenVisible, delayMs);
     };
-    const interval = window.setInterval(pollWhenVisible, 15_000);
-    document.addEventListener("visibilitychange", pollWhenVisible);
+    const pollWhenVisible = async () => {
+      if (!active) return;
+      if (document.visibilityState === "visible") {
+        try {
+          await refreshQueue(false, true, true);
+          pollingFailuresRef.current = 0;
+          delayMs = 15_000;
+        } catch {
+          pollingFailuresRef.current += 1;
+          delayMs = Math.min(60_000, 15_000 * (2 ** Math.min(pollingFailuresRef.current, 2)));
+        }
+      }
+      schedule();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (timer !== null) window.clearTimeout(timer);
+      void pollWhenVisible();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", pollWhenVisible);
+      active = false;
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       queuePollingControllerRef.current?.abort();
     };
-  }, [dictatingIds, recording, refreshQueue, replyRecordingId, sessionId, voiceBusy, wakeVADBusy, wakeVADRecording]);
+  }, [dictatingIds, guestSessionReady, recording, refreshQueue, replyRecordingId, sessionId, voiceBusy, wakeVADBusy, wakeVADRecording]);
 
   useEffect(() => {
     if (currentEmailId) emailCardRefs.current[currentEmailId]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1730,7 +1828,7 @@ export default function InboxPage() {
     setError("");
     try {
       const receivedAt = new Date().toISOString();
-      const response = await fetch(`${API_BASE}/inbox/ingest`, {
+      const response = await authorizedFetch(`${API_BASE}/inbox/ingest`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1795,7 +1893,7 @@ export default function InboxPage() {
     setDraftingReply(true);
     setReplyError("");
     try {
-      const response = await fetch(`${API_BASE}/inbox/draft-reply`, {
+      const response = await authorizedFetch(`${API_BASE}/inbox/draft-reply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1830,13 +1928,35 @@ export default function InboxPage() {
     }
   }
 
+  async function undoSavedVoiceDraft() {
+    if (!undoDraftEmailId || !sessionId) return;
+    try {
+      const response = await authorizedFetch(`${API_BASE}/inbox/draft-reply/undo`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email_id: undoDraftEmailId, session_id: sessionId }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      setReplyDrafts((current) => {
+        const next = { ...current };
+        delete next[undoDraftEmailId];
+        return next;
+      });
+      setPrivacyToast("Saved draft removed. Nothing was sent.");
+      setUndoDraftToast(false);
+      setUndoDraftEmailId(null);
+    } catch (undoError) {
+      setError(undoError instanceof Error ? undoError.message : "Could not undo the saved draft.");
+    }
+  }
+
   async function translateEmail(email: EmailRecord) {
     if (!sessionId) return;
     const targetLanguage = targetLanguages[email.id] ?? "hi-IN";
     setTranslatingIds((current) => ({ ...current, [email.id]: true }));
     setError("");
     try {
-      const response = await fetch(
+      const response = await authorizedFetch(
         `${API_BASE}/inbox/${encodeURIComponent(email.id)}/translate?session_id=${encodeURIComponent(sessionId)}`,
         {
           method: "POST",
@@ -1862,7 +1982,7 @@ export default function InboxPage() {
       session_id: sessionId ?? "",
       language,
     });
-    const response = await fetch(
+    const response = await authorizedFetch(
       `${API_BASE}/inbox/${encodeURIComponent(email.id)}/briefing?${query.toString()}`,
       {
         method: "POST",
@@ -1880,7 +2000,7 @@ export default function InboxPage() {
     position?: BriefingPosition,
   ): Promise<Blob> {
     if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
-    const response = await fetch(getBriefingAudioUrl(email, language, position));
+    const response = await authorizedFetch(getBriefingAudioUrl(email, language, position));
     if (!response.ok) throw new Error(await responseError(response));
     return response.blob();
   }
@@ -2035,17 +2155,17 @@ export default function InboxPage() {
         }
       }
       if (requestId !== audioRequestIdRef.current) return;
-      let audioUrl: string;
+      let audioBlob: Blob;
       if (playbackKind === "full") {
-        audioUrl = getFullEmailAudioUrl(email, requestedLanguage);
-      } else if (queuePosition && briefingAudioPromisesRef.current.has(
-        getBriefingAudioKey(email.id, requestedLanguage, queuePosition),
-      )) {
-        const audioBlob = await getBriefingAudio(email, requestedLanguage, queuePosition);
-        audioUrl = URL.createObjectURL(audioBlob);
+        const response = await authorizedFetch(getFullEmailAudioUrl(email, requestedLanguage));
+        if (!response.ok) throw new Error(await responseError(response));
+        audioBlob = await response.blob();
+      } else if (queuePosition) {
+        audioBlob = await getBriefingAudio(email, requestedLanguage, queuePosition);
       } else {
-        audioUrl = getBriefingAudioUrl(email, requestedLanguage, queuePosition);
+        audioBlob = await fetchBriefingAudio(email, requestedLanguage);
       }
+      const audioUrl = URL.createObjectURL(audioBlob);
       if (requestId !== audioRequestIdRef.current) {
         if (audioUrl.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
         return;
@@ -2195,7 +2315,7 @@ export default function InboxPage() {
     setBriefingActive(true);
     setInboxZero(false);
     if (sessionId) {
-      void fetch(
+      void authorizedFetch(
         `${API_BASE}/inbox/briefing/started?session_id=${encodeURIComponent(sessionId)}`,
         { method: "POST" },
       ).then((response) => {
@@ -2288,7 +2408,7 @@ export default function InboxPage() {
 
   async function toggleEmailFlag(email: EmailRecord): Promise<EmailRecord> {
     if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
-    const response = await fetch(
+    const response = await authorizedFetch(
       `${API_BASE}/session/flag/${encodeURIComponent(email.id)}?session_id=${encodeURIComponent(sessionId)}`,
       { method: "POST" },
     );
@@ -2466,7 +2586,7 @@ export default function InboxPage() {
           transcript,
         };
       } else {
-        const response = await fetch(`${API_BASE}/voice/command`, {
+        const response = await authorizedFetch(`${API_BASE}/voice/command`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2588,6 +2708,11 @@ export default function InboxPage() {
           }
         }
         setPendingDraft(null);
+        if (result.undo_expires_at && confirmedDraft) {
+          setUndoDraftEmailId(confirmedDraft.email_id);
+          setUndoDraftExpiresAt(result.undo_expires_at);
+          setUndoDraftToast(true);
+        }
         await speakBrowserText(result.spoken_reply || "Saved as a draft. It hasn't been sent.");
         console.log("[wake-vad] action executed", result.action);
         return;
@@ -2720,7 +2845,7 @@ export default function InboxPage() {
       form.append("language_code", replyLanguages[email.id] ?? "hi-IN");
       form.append("mode", "codemix");
       form.append("session_id", sessionId);
-      const response = await fetch(`${API_BASE}/voice/dictate`, { method: "POST", body: form });
+      const response = await authorizedFetch(`${API_BASE}/voice/dictate`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await responseError(response));
       const result = (await response.json()) as DictateResponse;
       setLastSaarasTranscript(result.text.trim() || "Didn't catch that");
@@ -2790,7 +2915,7 @@ export default function InboxPage() {
       const form = new FormData();
       form.append("audio", audioFile);
       form.append("session_id", sessionId);
-      const response = await fetch(`${API_BASE}/voice/command`, { method: "POST", body: form });
+      const response = await authorizedFetch(`${API_BASE}/voice/command`, { method: "POST", body: form });
       if (!response.ok) throw new Error(await responseError(response));
       const result = (await response.json()) as VoiceResponse;
       applyVoiceResponse(result);
@@ -3915,6 +4040,12 @@ export default function InboxPage() {
           </section>
         )}
         {privacyToast && <div className="triage-toast" role="status" aria-live="polite">{privacyToast}</div>}
+        {undoDraftToast && undoDraftEmailId && (
+          <div className="triage-toast undo-draft-toast" role="status" aria-live="polite">
+            Saved as a draft — not sent.
+            <button type="button" onClick={() => void undoSavedVoiceDraft()}>Undo</button>
+          </div>
+        )}
         {wakingServer && <div className="triage-notice" role="status">Waking up server… (first load on Render free tier takes ~30–45s)</div>}
         {wakeWordNotice && <div className="triage-notice triage-wake-word-notice" role="status" aria-live="polite">{wakeWordNotice}</div>}
         {forwardingConfirmation && (

@@ -2722,6 +2722,8 @@
 .triage-clear-confirm button { padding: 7px 10px; border: 1px solid #e4e7ed; border-radius: 7px; background: #fff; color: #5e687b; font-size: 11px; }
 .triage-clear-confirm button:last-child { border-color: #f0c4ca; color: #b44256; background: #fff7f8; }
 .triage-toast,.triage-notice { padding: 10px 13px; border: 1px solid #dfe3f6; border-radius: 9px; background: #fff; color: #5651bd; font-size: 12px; }
+.undo-draft-toast { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.undo-draft-toast button { padding: 5px 10px; border: 1px solid #d4d1f2; border-radius: 7px; color: #514bb1; background: #f7f6ff; font-size: 12px; font-weight: 700; }
 .triage-forwarding-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 15px; border: 1px solid #f0dfb8; border-radius: 12px; background: #fffaf0; }
 .triage-forwarding-alert div:first-child { display: grid; gap: 3px; }
 .triage-forwarding-alert strong { color: #8b6420; font-size: 12px; }

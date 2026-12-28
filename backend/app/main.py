@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
 from .db import init_indexes
-from .routes import inbox, voice
+from .routes import auth, inbox, voice
 
 
 logger = logging.getLogger(__name__)
@@ -60,4 +60,6 @@ async def health() -> dict[str, str]:
 
 
 app.include_router(inbox.router)
+app.include_router(inbox.public_router)
 app.include_router(voice.router)
+app.include_router(auth.router)

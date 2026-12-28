@@ -53,14 +53,15 @@ def _provider_response_body(exc: Exception) -> str:
     return "<unavailable>"
 
 
-async def get_or_create_session(session_id: str) -> PlaybackSession:
+async def get_or_create_session(session_id: str, user_id: str) -> PlaybackSession:
     """Fetch a playback session, creating its default state when necessary."""
     collection = db.get_sessions_collection()
     await collection.update_one(
-        {"session_id": session_id},
+        {"session_id": session_id, "user_id": user_id},
         {
             "$setOnInsert": {
                 "session_id": session_id,
+                "user_id": user_id,
                 "cursor_index": 0,
                 "preferred_lang": "hi-IN",
                 "flagged_ids": [],
@@ -71,7 +72,7 @@ async def get_or_create_session(session_id: str) -> PlaybackSession:
         },
         upsert=True,
     )
-    session = await collection.find_one({"session_id": session_id})
+    session = await collection.find_one({"session_id": session_id, "user_id": user_id})
     if session is None:
         raise RuntimeError(f"Playback session {session_id!r} could not be created")
     return PlaybackSession.model_validate(session)
@@ -105,21 +106,21 @@ def is_email_new_since(document: dict[str, Any], last_briefed_at: str | None) ->
     return received_at is not None and received_at > last_briefed
 
 
-async def mark_session_briefed(session_id: str) -> str:
+async def mark_session_briefed(session_id: str, user_id: str) -> str:
     """Persist the start time of a full or delta briefing for this session."""
-    await get_or_create_session(session_id)
+    await get_or_create_session(session_id, user_id)
     timestamp = _now_iso()
     await db.get_sessions_collection().update_one(
-        {"session_id": session_id},
+        {"session_id": session_id, "user_id": user_id},
         {"$set": {"last_briefed_at": timestamp, "updated_at": timestamp}},
     )
     return timestamp
 
 
-async def list_email_documents(session_id: str) -> list[dict[str, Any]]:
+async def list_email_documents(session_id: str, user_id: str) -> list[dict[str, Any]]:
     """Return one session's raw emails in stable triage-priority and queue order."""
     cursor = db.get_emails_collection().find(
-        {"session_id": session_id, "status": {"$ne": "processing"}}
+        {"session_id": session_id, "user_id": user_id, "status": {"$ne": "processing"}}
     )
     documents: list[dict[str, Any]] = await cursor.to_list(length=None)
     return sorted(
@@ -132,9 +133,9 @@ async def list_email_documents(session_id: str) -> list[dict[str, Any]]:
     )
 
 
-async def list_email_records(session_id: str) -> list[EmailRecord]:
+async def list_email_records(session_id: str, user_id: str) -> list[EmailRecord]:
     """Return one session's emails as models in triage-priority queue order."""
-    documents = await list_email_documents(session_id)
+    documents = await list_email_documents(session_id, user_id)
     return [EmailRecord.model_validate(document) for document in documents]
 
 
@@ -168,7 +169,7 @@ async def ensure_spoken_summary(
     except Exception as exc:
         logger.warning("Could not generate missing spoken summary (%s)", type(exc).__name__)
 
-    spoken_summary = spoken_summary or fallback_spoken_summary(sender, subject, body_clean)
+    spoken_summary = spoken_summary or fallback_spoken_summary(sender, subject)
     document.update(
         {
             "spoken_summary": spoken_summary,
@@ -179,7 +180,11 @@ async def ensure_spoken_summary(
     )
     try:
         await db.get_emails_collection().update_one(
-            {"id": document.get("id"), "session_id": document.get("session_id")},
+            {
+                "id": document.get("id"),
+                "session_id": document.get("session_id"),
+                "user_id": document.get("user_id"),
+            },
             {
                 "$set": {
                     "spoken_summary": spoken_summary,
@@ -307,7 +312,7 @@ async def generate_spoken_briefing(
             raise
     spoken_summary = prepare_spoken_summary(str(generated.get("spoken_summary") or ""))
     if not spoken_summary:
-        spoken_summary = fallback_spoken_summary(sender, subject, body_clean)
+        spoken_summary = fallback_spoken_summary(sender, subject)
     details = {
         "spoken_summary": spoken_summary,
         "action_item": generated.get("action_item"),
@@ -345,7 +350,11 @@ async def generate_spoken_briefing(
         )
     try:
         await db.get_emails_collection().update_one(
-            {"id": document.get("id"), "session_id": document.get("session_id")},
+            {
+                "id": document.get("id"),
+                "session_id": document.get("session_id"),
+                "user_id": document.get("user_id"),
+            },
             {"$set": update_fields},
         )
     except Exception as exc:
@@ -356,10 +365,11 @@ async def generate_spoken_briefing(
 async def toggle_email_flag(
     email_id: str,
     session_id: str,
+    user_id: str,
 ) -> tuple[EmailRecord, PlaybackSession] | None:
     """Toggle an email flag and keep the selected session's flag list aligned."""
     emails = db.get_emails_collection()
-    email_filter = {"id": email_id, "session_id": session_id}
+    email_filter = {"id": email_id, "session_id": session_id, "user_id": user_id}
     document = await emails.find_one(email_filter)
     if document is None:
         return None
@@ -367,16 +377,16 @@ async def toggle_email_flag(
     flagged = not bool(document.get("flagged", False))
     await emails.update_one(email_filter, {"$set": {"flagged": flagged}})
 
-    await get_or_create_session(session_id)
+    await get_or_create_session(session_id, user_id)
     sessions = db.get_sessions_collection()
     session_update: dict[str, Any] = {"$set": {"updated_at": _now_iso()}}
     flag_operator = "$addToSet" if flagged else "$pull"
     session_update[flag_operator] = {"flagged_ids": email_id}
     await sessions.update_one(
-        {"session_id": session_id},
+        {"session_id": session_id, "user_id": user_id},
         session_update,
     )
-    session_document = await sessions.find_one({"session_id": session_id})
+    session_document = await sessions.find_one({"session_id": session_id, "user_id": user_id})
     if session_document is None:
         raise RuntimeError(f"Playback session {session_id!r} could not be updated")
 

@@ -12,13 +12,14 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 import resend
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pymongo.errors import DuplicateKeyError
 from svix.webhooks import Webhook, WebhookVerificationError
 
 from .. import db
+from ..auth import require_authenticated_user, session_id_from_request, user_id_from_request
 from ..config import settings
 from ..models import EmailRecord, PlaybackSession, TriageBucket
 from ..services.sanitizer import sanitize_email_body
@@ -44,9 +45,12 @@ from .common import (
 
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_authenticated_user)])
+public_router = APIRouter()
 sarvam_client = SarvamClient()
 MAX_INBOUND_WEBHOOK_BODY_BYTES = 5 * 1024 * 1024
+MAX_EMAIL_INGEST_BODY_BYTES = 5 * 1024 * 1024
+MAX_PROMPT_BODY_CHARS = 20_000
 
 
 class EmailIngestRequest(BaseModel):
@@ -116,10 +120,18 @@ class DraftReplyRequest(BaseModel):
     ]
 
 
+class UndoDraftRequest(BaseModel):
+    """Owner-scoped undo request for a just-saved, unsent reply draft."""
+
+    email_id: str = Field(min_length=1, max_length=512)
+    session_id: str = Field(min_length=1, max_length=64)
+
+
 async def _classify_and_summarize(
     *,
     email_id: str,
     session_id: str,
+    user_id: str,
     message_id: str | None = None,
     sender: str,
     subject: str,
@@ -129,14 +141,16 @@ async def _classify_and_summarize(
     queue_rank: int = 0,
 ) -> EmailRecord:
     """Run the shared sanitation, classification, and summary pipeline."""
-    complete_body = sanitize_email_body(raw_body, max_chars=max(6000, len(raw_body)))
+    sender = sanitize_email_body(sender, max_chars=500).replace("\n", " ").strip() or "Unknown sender"
+    subject = sanitize_email_body(subject, max_chars=500).replace("\n", " ").strip() or "No subject"
+    complete_body = sanitize_email_body(raw_body, max_chars=MAX_PROMPT_BODY_CHARS)
     attachment_parts = (
         [attachment_text]
         if isinstance(attachment_text, str)
         else attachment_text or []
     )
     clean_attachments = [
-        sanitize_email_body(part, max_chars=max(6000, len(part)))
+        sanitize_email_body(part, max_chars=MAX_PROMPT_BODY_CHARS)
         for part in attachment_parts
         if isinstance(part, str) and part.strip()
     ]
@@ -187,13 +201,14 @@ async def _classify_and_summarize(
     )
 
 
-async def _store_email(record: EmailRecord) -> None:
+async def _store_email(record: EmailRecord, user_id: str) -> None:
     """Upsert an email using its session-scoped stable identifier."""
     document = record.model_dump(mode="json")
+    document["user_id"] = user_id
     if record.message_id is None:
         document.pop("message_id", None)
     await db.get_emails_collection().replace_one(
-        {"session_id": record.session_id, "id": record.id},
+        {"session_id": record.session_id, "user_id": user_id, "id": record.id},
         document,
         upsert=True,
     )
@@ -202,18 +217,21 @@ async def _store_email(record: EmailRecord) -> None:
 async def _store_spoken_summary(
     email_id: str,
     session_id: str,
+    user_id: str,
     language: str,
     summary: str,
 ) -> None:
     """Keep generated localized summaries server-side for summary-only TTS."""
     collection = db.get_emails_collection()
     try:
-        document = await collection.find_one({"id": email_id, "session_id": session_id})
+        document = await collection.find_one(
+            {"id": email_id, "session_id": session_id, "user_id": user_id}
+        )
         summaries = document.get("spoken_summaries") if isinstance(document, dict) else None
         updated_summaries = dict(summaries) if isinstance(summaries, dict) else {}
         updated_summaries[language] = summary
         await collection.update_one(
-            {"id": email_id, "session_id": session_id},
+            {"id": email_id, "session_id": session_id, "user_id": user_id},
             {"$set": {"spoken_summaries": updated_summaries}},
         )
     except Exception as exc:
@@ -282,6 +300,8 @@ async def _extract_ingest_data(
 ) -> dict[str, Any]:
     """Accept JSON, a raw body, or an RFC 5322 `.eml` request body."""
     raw_bytes = await request.body()
+    if len(raw_bytes) > MAX_EMAIL_INGEST_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Email payload is too large")
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Email content is required")
 
@@ -334,13 +354,15 @@ async def _extract_ingest_data(
     }
 
 
-async def _ingest_email_data(email_data: dict[str, Any], session_id: str) -> EmailRecord:
+async def _ingest_email_data(
+    email_data: dict[str, Any], session_id: str, user_id: str
+) -> EmailRecord:
     """Sanitize, triage, summarize, and store one email for its owner."""
     message_id = str(email_data.get("message_id") or "").strip() or None
     collection = db.get_emails_collection()
     if message_id:
         existing = await collection.find_one(
-            {"session_id": session_id, "message_id": message_id}
+            {"session_id": session_id, "user_id": user_id, "message_id": message_id}
         )
         if existing is not None:
             return EmailRecord.model_validate(existing)
@@ -349,6 +371,7 @@ async def _ingest_email_data(email_data: dict[str, Any], session_id: str) -> Ema
     bucket_guess = await _classify_and_summarize(
         email_id=email_id,
         session_id=session_id,
+        user_id=user_id,
         message_id=message_id,
         sender=str(email_data.get("sender") or "Unknown sender"),
         subject=str(email_data.get("subject") or "No subject"),
@@ -359,18 +382,19 @@ async def _ingest_email_data(email_data: dict[str, Any], session_id: str) -> Ema
     queue_rank = await collection.count_documents(
         {
             "session_id": session_id,
+            "user_id": user_id,
             "bucket": bucket_guess.bucket.value,
             "id": {"$ne": bucket_guess.id},
         }
     ) + 1
     record = bucket_guess.model_copy(update={"queue_rank": queue_rank})
     try:
-        await _store_email(record)
+        await _store_email(record, user_id)
     except DuplicateKeyError:
         duplicate_filter = (
-            {"session_id": session_id, "message_id": message_id}
+            {"session_id": session_id, "user_id": user_id, "message_id": message_id}
             if message_id
-            else {"session_id": session_id, "id": email_id}
+            else {"session_id": session_id, "user_id": user_id, "id": email_id}
         )
         existing = await collection.find_one(duplicate_filter)
         if existing is None:
@@ -388,8 +412,9 @@ async def _process_webhook_email(
     emails = db.get_emails_collection()
     raw_bodies = db.get_raw_email_bodies_collection()
     session_id = email_filter["session_id"]
+    user_id = email_filter["user_id"]
     email_id = email_filter["id"]
-    raw_filter = {"session_id": session_id, "email_id": email_id}
+    raw_filter = {"session_id": session_id, "user_id": user_id, "email_id": email_id}
     try:
         received_at = email_data.get("received_at")
         if resend_email_id:
@@ -423,6 +448,7 @@ async def _process_webhook_email(
         record = await _classify_and_summarize(
             email_id=email_id,
             session_id=session_id,
+            user_id=user_id,
             message_id=email_data.get("message_id"),
             sender=str(email_data.get("sender") or "Unknown sender"),
             subject=str(email_data.get("subject") or "No subject"),
@@ -435,6 +461,7 @@ async def _process_webhook_email(
                 "queue_rank": await emails.count_documents(
                     {
                         "session_id": session_id,
+                        "user_id": user_id,
                         "bucket": record.bucket.value,
                         "id": {"$ne": email_id},
                         "status": {"$ne": "processing"},
@@ -533,6 +560,7 @@ async def _reserve_webhook_email(
     *,
     email_id: str,
     session_id: str,
+    user_id: str,
     message_id: str | None,
     sender: str,
     subject: str,
@@ -541,7 +569,7 @@ async def _reserve_webhook_email(
     collection = db.get_emails_collection()
     if message_id:
         existing = await collection.find_one(
-            {"session_id": session_id, "message_id": message_id}
+            {"session_id": session_id, "user_id": user_id, "message_id": message_id}
         )
         if existing is not None:
             logger.info("Skipping already ingested webhook message for session %s", session_id)
@@ -564,15 +592,16 @@ async def _reserve_webhook_email(
         status="processing",
     )
     document = placeholder.model_dump(mode="json")
+    document["user_id"] = user_id
     if message_id is None:
         document.pop("message_id", None)
     try:
         await collection.insert_one(document)
     except DuplicateKeyError:
         duplicate_filter = (
-            {"session_id": session_id, "message_id": message_id}
+            {"session_id": session_id, "user_id": user_id, "message_id": message_id}
             if message_id
-            else {"session_id": session_id, "id": email_id}
+            else {"session_id": session_id, "user_id": user_id, "id": email_id}
         )
         existing = await collection.find_one(duplicate_filter)
         if existing is not None:
@@ -672,14 +701,20 @@ async def ingest_email(
     session_id: str | None = Query(default=None, min_length=1),
 ) -> EmailRecord:
     """Ingest JSON email data, plain text, or raw `.eml` content."""
+    user_id = user_id_from_request(request)
     email_data = await _extract_ingest_data(request, sender, subject)
+    owned_session = session_id_from_request(request)
+    requested_session = session_id or str(email_data.get("session_id") or owned_session)
+    if requested_session != owned_session:
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
     return await _ingest_email_data(
         email_data,
-        session_id or str(email_data.get("session_id") or "default"),
+        owned_session,
+        user_id,
     )
 
 
-@router.post("/webhooks/inbound")
+@public_router.post("/webhooks/inbound")
 async def inbound_email_webhook(
     request: Request,
     background_tasks: BackgroundTasks,
@@ -724,6 +759,13 @@ async def inbound_email_webhook(
             detail="Provide a forwarding recipient or a valid session_id",
         )
     resolved_session = resolved_session.lower()
+    if recipient_session and recipient_session != resolved_session:
+        return {"status": "ignored", "reason": "recipient_session_mismatch"}
+    alias = await db.get_user_inboxes_collection().find_one({"session_id": resolved_session})
+    if not isinstance(alias, dict) or not isinstance(alias.get("user_id"), str):
+        logger.info("Ignoring inbound email for an unknown forwarding alias")
+        return {"status": "ignored", "reason": "unknown_recipient"}
+    user_id = alias["user_id"]
     resend_email_id = (payload.email_id or "").strip() or None
     if event_type == "email.received" and resend_email_id is None:
         raise HTTPException(status_code=422, detail="Resend event is missing email_id")
@@ -751,11 +793,12 @@ async def inbound_email_webhook(
         "attachment_text": payload.attachment_text,
         "received_at": payload.received_at,
     }
-    email_filter = {"session_id": resolved_session, "id": email_id}
+    email_filter = {"session_id": resolved_session, "user_id": user_id, "id": email_id}
     try:
         reserved, response_record = await _reserve_webhook_email(
             email_id=email_id,
             session_id=resolved_session,
+            user_id=user_id,
             message_id=message_id,
             sender=sender,
             subject=payload.subject,
@@ -781,14 +824,22 @@ async def inbound_email_webhook(
 
 
 @router.delete("/inbox/clear")
-async def clear_inbox(session_id: str = Query(..., min_length=1)) -> dict[str, int]:
+async def clear_inbox(
+    request: Request,
+    session_id: str | None = Query(default=None, min_length=1),
+) -> dict[str, int]:
     """Delete all inbox emails and retained raw bodies for one session."""
+    user_id = user_id_from_request(request)
+    owned_session = session_id_from_request(request)
+    if session_id and session_id != owned_session:
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
     try:
-        result = await db.get_emails_collection().delete_many({"session_id": session_id})
-        await db.get_raw_email_bodies_collection().delete_many({"session_id": session_id})
-        await db.get_reply_drafts_collection().delete_many({"session_id": session_id})
+        owner_filter = {"session_id": owned_session, "user_id": user_id}
+        result = await db.get_emails_collection().delete_many(owner_filter)
+        await db.get_raw_email_bodies_collection().delete_many(owner_filter)
+        await db.get_reply_drafts_collection().delete_many(owner_filter)
         await db.get_sessions_collection().update_one(
-            {"session_id": session_id},
+            owner_filter,
             {
                 "$set": {
                     "cursor_index": 0,
@@ -799,7 +850,7 @@ async def clear_inbox(session_id: str = Query(..., min_length=1)) -> dict[str, i
             },
         )
     except Exception as exc:
-        logger.warning("Could not clear inbox for session (%s)", type(exc).__name__)
+        logger.warning("Could not clear inbox for user-scoped session (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Inbox storage is unavailable") from exc
     return {"deleted_count": int(result.deleted_count)}
 
@@ -812,13 +863,16 @@ async def draft_email_reply(
     """Generate a grounded reply for an email in the caller's session."""
     email_id = payload.email_id.strip()
     session_id = payload.session_id.strip()
+    user_id = user_id_from_request(request)
     spoken_intent = payload.spoken_intent.strip()
     if not email_id or not session_id or not spoken_intent:
         raise HTTPException(status_code=422, detail="Email, session, and reply intent are required")
+    if session_id != session_id_from_request(request):
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
 
     try:
         document = await db.get_emails_collection().find_one(
-            {"id": email_id, "session_id": session_id}
+            {"id": email_id, "session_id": session_id, "user_id": user_id}
         )
     except Exception as exc:
         logger.warning("Could not load email for reply drafting (%s)", type(exc).__name__)
@@ -833,20 +887,23 @@ async def draft_email_reply(
 
     try:
         shared_http_client = getattr(request.app.state, "sarvam_http_client", None)
+        safe_sender = sanitize_email_body(email.sender, max_chars=300)
+        safe_subject = sanitize_email_body(email.subject, max_chars=300)
+        safe_summary = sanitize_email_body(email.summary, max_chars=1000)
         if shared_http_client is None:
             body = await run_in_threadpool(
                 sarvam_client.draft_reply_105b,
-                email.sender,
-                email.subject,
-                email.summary,
+                safe_sender,
+                safe_subject,
+                safe_summary,
                 spoken_intent,
                 payload.language,
             )
         else:
             body = await sarvam_client.draft_reply_105b_async(
-                email.sender,
-                email.subject,
-                email.summary,
+                safe_sender,
+                safe_subject,
+                safe_summary,
                 spoken_intent,
                 payload.language,
                 shared_http_client,
@@ -864,19 +921,56 @@ async def draft_email_reply(
 
     subject = email.subject.strip()
     reply_subject = subject if subject.casefold().startswith("re:") else f"Re: {subject}"
-    return {"subject": reply_subject, "body": body}
+    return {"subject": reply_subject, "body": body, "recipient": email.sender}
+
+
+@router.post("/inbox/draft-reply/undo")
+async def undo_saved_reply_draft(
+    payload: UndoDraftRequest,
+    request: Request,
+) -> dict[str, bool]:
+    """Remove a voice-confirmed draft during its 10-second undo window."""
+    user_id = user_id_from_request(request)
+    session_id = session_id_from_request(request)
+    if payload.session_id != session_id:
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
+    collection = db.get_reply_drafts_collection()
+    draft_filter = {
+        "user_id": user_id,
+        "session_id": session_id,
+        "email_id": payload.email_id,
+    }
+    draft = await collection.find_one(draft_filter)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Saved draft not found")
+    expires_at = draft.get("undo_expires_at")
+    if not isinstance(expires_at, str):
+        raise HTTPException(status_code=409, detail="The undo window has expired")
+    try:
+        undo_deadline = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="The undo window has expired") from exc
+    if undo_deadline.tzinfo is None:
+        undo_deadline = undo_deadline.replace(tzinfo=timezone.utc)
+    if undo_deadline <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=409, detail="The undo window has expired")
+    await collection.delete_one(draft_filter)
+    return {"undone": True}
 
 
 @router.post("/inbox/{email_id}/translate")
 async def translate_email_summary(
     email_id: str,
     payload: EmailTranslationRequest,
-    session_id: str = Query(default="default", min_length=1),
+    request: Request,
+    session_id: str | None = Query(default=None, min_length=1),
 ) -> dict[str, str | None]:
     """Translate an email's summary and optional action item with Mayura."""
+    session_id = session_id or session_id_from_request(request)
+    user_id = user_id_from_request(request)
     try:
         document = await db.get_emails_collection().find_one(
-            {"id": email_id, "session_id": session_id}
+            {"id": email_id, "session_id": session_id, "user_id": user_id}
         )
     except Exception as exc:
         logger.warning("Could not load email for translation (%s)", type(exc).__name__)
@@ -919,7 +1013,7 @@ async def translate_email_summary(
     updated_translations = dict(translations) if isinstance(translations, dict) else {}
     updated_translations[payload.target_language_code] = translated_summary
     await db.get_emails_collection().update_one(
-        {"id": email.id, "session_id": email.session_id},
+        {"id": email.id, "session_id": email.session_id, "user_id": user_id},
         {"$set": {"translations": updated_translations}},
     )
 
@@ -936,13 +1030,15 @@ async def localize_email_briefing(
     email_id: str,
     payload: BriefingLanguageRequest,
     request: Request,
-    session_id: str = Query(default="default", min_length=1),
+    session_id: str | None = Query(default=None, min_length=1),
     language: str | None = Query(default=None, min_length=2, max_length=12),
 ) -> dict[str, str | None]:
     """Translate the complete email, then create its short localized 105B briefing."""
+    session_id = session_id or session_id_from_request(request)
+    user_id = user_id_from_request(request)
     try:
         document = await db.get_emails_collection().find_one(
-            {"id": email_id, "session_id": session_id}
+            {"id": email_id, "session_id": session_id, "user_id": user_id}
         )
     except Exception as exc:
         logger.warning("Could not load email for briefing (%s)", type(exc).__name__)
@@ -993,13 +1089,15 @@ async def localize_email_briefing(
 @router.get("/inbox/briefing")
 async def get_inbox_briefing(
     request: Request,
-    session_id: str = Query(default="default", min_length=1),
+    session_id: str | None = Query(default=None, min_length=1),
     language: str = Query(default="en-IN", min_length=2, max_length=12),
     lang: str | None = Query(default=None, min_length=2, max_length=12),
 ) -> dict[str, str | int]:
     """Return a session's briefing in the requested language, including an empty fallback."""
+    session_id = session_id or session_id_from_request(request)
+    user_id = user_id_from_request(request)
     try:
-        documents = await list_email_documents(session_id)
+        documents = await list_email_documents(session_id, user_id)
     except Exception as exc:
         logger.warning("Could not load inbox briefing (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
@@ -1035,36 +1133,39 @@ async def get_inbox_briefing(
             raise HTTPException(status_code=502, detail="Briefing service failed") from exc
         summary_parts = [
             str(localized.get("spoken_summary") or record.subject.strip() or "An email needs your attention.")
-            for record, localized in zip(ready_records[:5], localized_summaries, strict=True)
+            for record, localized in zip(ready_documents[:5], localized_summaries, strict=True)
         ]
         count_phrase = (
             "1 email is ready for your briefing."
-            if len(ready_records) == 1
-            else f"{len(ready_records)} emails are ready for your briefing."
+            if len(ready_documents) == 1
+            else f"{len(ready_documents)} emails are ready for your briefing."
         )
         summary = count_phrase + " " + " ".join(
             part if part.endswith((".", "!", "?")) else f"{part}."
             for part in summary_parts
         )
-        if len(ready_records) > len(summary_parts):
-            summary += f" And {len(ready_records) - len(summary_parts)} more."
+        if len(ready_documents) > len(summary_parts):
+            summary += f" And {len(ready_documents) - len(summary_parts)} more."
 
     return {
         "session_id": session_id,
         "summary": summary,
-        "email_count": len(ready_records),
+        "email_count": len(ready_documents),
     }
 
 
 @router.get("/inbox/queue")
 async def get_inbox_queue(
-    session_id: str = Query(default="default", min_length=1),
+    request: Request,
+    session_id: str | None = Query(default=None, min_length=1),
 ) -> dict[str, Any]:
     """Return emails grouped by triage bucket and this session's cursor state."""
-    session: PlaybackSession = await get_or_create_session(session_id)
-    documents = await list_email_documents(session_id)
+    session_id = session_id or session_id_from_request(request)
+    user_id = user_id_from_request(request)
+    session: PlaybackSession = await get_or_create_session(session_id, user_id)
+    documents = await list_email_documents(session_id, user_id)
     documents_by_id = {str(document.get("id") or ""): document for document in documents}
-    records = await list_email_records(session_id)
+    records = await list_email_records(session_id, user_id)
     groups = {bucket.value: [] for bucket in TriageBucket}
     for record in records:
         document = documents_by_id.get(record.id, {})
@@ -1089,22 +1190,28 @@ async def get_inbox_queue(
 
 @router.post("/inbox/briefing/started")
 async def start_inbox_briefing(
-    session_id: str = Query(default="default", min_length=1),
+    request: Request,
+    session_id: str | None = Query(default=None, min_length=1),
 ) -> dict[str, str]:
     """Record that this session has started a full or delta voice briefing."""
+    session_id = session_id or session_id_from_request(request)
+    user_id = user_id_from_request(request)
     return {
         "session_id": session_id,
-        "last_briefed_at": await mark_session_briefed(session_id),
+        "last_briefed_at": await mark_session_briefed(session_id, user_id),
     }
 
 
 @router.post("/session/flag/{email_id}")
 async def flag_email(
     email_id: str,
-    session_id: str = Query(default="default", min_length=1),
+    request: Request,
+    session_id: str | None = Query(default=None, min_length=1),
 ) -> dict[str, EmailRecord | PlaybackSession]:
     """Toggle an email's flagged state for the requested playback session."""
-    result = await toggle_email_flag(email_id, session_id)
+    session_id = session_id or session_id_from_request(request)
+    user_id = user_id_from_request(request)
+    result = await toggle_email_flag(email_id, session_id, user_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Email not found")
     email, session = result

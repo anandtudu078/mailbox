@@ -7,17 +7,20 @@ import hashlib
 import json
 import logging
 import re
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ValidationError
 from starlette.responses import StreamingResponse
 
 from .. import db
+from ..auth import require_authenticated_user, session_id_from_request, user_id_from_request
 from ..models import EmailRecord, PlaybackSession
+from ..services.sanitizer import sanitize_email_body
 from ..services.sarvam_client import (
     SarvamAPIError,
     SarvamClient,
@@ -43,7 +46,7 @@ from .common import (
 
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_authenticated_user)])
 sarvam_client = SarvamClient()
 _AUDIO_CACHE_VERSION = f"{SPOKEN_SUMMARY_VERSION}_bulbul_v4_flash_sentence_stream"
 _MAX_AUDIO_BYTES = 10 * 1024 * 1024
@@ -161,6 +164,7 @@ def _current_email(records: list[EmailRecord], cursor_index: int) -> EmailRecord
 
 async def _save_cursor(
     session_id: str,
+    user_id: str,
     cursor_index: int,
     skipped_email_id: str | None = None,
 ) -> PlaybackSession:
@@ -174,8 +178,9 @@ async def _save_cursor(
     if skipped_email_id:
         update["$addToSet"] = {"skipped_ids": skipped_email_id}
     collection = db.get_sessions_collection()
-    await collection.update_one({"session_id": session_id}, update)
-    document = await collection.find_one({"session_id": session_id})
+    owner_filter = {"session_id": session_id, "user_id": user_id}
+    await collection.update_one(owner_filter, update)
+    document = await collection.find_one(owner_filter)
     if document is None:
         raise RuntimeError(f"Playback session {session_id!r} could not be updated")
     return PlaybackSession.model_validate(document)
@@ -185,18 +190,21 @@ def _voice_agent_email_metadata(document: dict[str, Any]) -> dict[str, Any]:
     """Keep the command router context limited to concise inbox metadata."""
     return {
         "id": str(document.get("id") or ""),
-        "sender": str(document.get("sender") or "Unknown sender"),
-        "subject": str(document.get("subject") or "No subject"),
+        "sender": sanitize_email_body(str(document.get("sender") or "Unknown sender"), max_chars=300),
+        "subject": sanitize_email_body(str(document.get("subject") or "No subject"), max_chars=300),
         "priority": str(document.get("bucket") or "FYI"),
         "is_read": bool(document.get("is_read", False)),
         "created_at": str(document.get("created_at") or document.get("received_at") or ""),
-        "summary": str(document.get("spoken_summary") or document.get("summary") or ""),
+        "summary": sanitize_email_body(
+            str(document.get("spoken_summary") or document.get("summary") or ""),
+            max_chars=500,
+        ),
     }
 
 
 def _voice_agent_active_email_context(document: dict[str, Any]) -> dict[str, Any]:
     """Build full, session-scoped context for active-email follow-up questions."""
-    body = str(document.get("body_clean") or "")
+    body = sanitize_email_body(str(document.get("body_clean") or ""), max_chars=6000)
     amounts = list(dict.fromkeys(re.findall(
         r"(?:₹|\bINR\b|\bRs\.?\s*|\$|\bUSD\b)\s*[\d,]+(?:\.\d{1,2})?",
         body,
@@ -231,8 +239,8 @@ def _voice_agent_active_email_context(document: dict[str, Any]) -> dict[str, Any
     )
     return {
         "id": str(document.get("id") or ""),
-        "sender": str(document.get("sender") or "Unknown sender"),
-        "subject": str(document.get("subject") or "No subject"),
+        "sender": sanitize_email_body(str(document.get("sender") or "Unknown sender"), max_chars=300),
+        "subject": sanitize_email_body(str(document.get("subject") or "No subject"), max_chars=300),
         "body_clean": body,
         "priority": priority,
         "confidence": confidence,
@@ -270,9 +278,12 @@ async def _route_voice_agent_command(
 ) -> dict[str, Any]:
     """Route a browser transcript using only the caller's session inbox."""
     session_id = payload.session_id.strip()
+    user_id = user_id_from_request(request)
     transcript = payload.transcript.strip()
     if not session_id or not transcript:
         raise HTTPException(status_code=422, detail="Provide a non-empty session_id and transcript")
+    if session_id != session_id_from_request(request):
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
     fast_action = _fast_voice_action(payload)
     if fast_action == "stop":
         return {
@@ -284,8 +295,8 @@ async def _route_voice_agent_command(
             "transcript": transcript,
             "session_id": session_id,
         }
-    session = await get_or_create_session(session_id)
-    documents = await list_email_documents(session_id)
+    session = await get_or_create_session(session_id, user_id)
+    documents = await list_email_documents(session_id, user_id)
     new_documents = [
         document
         for document in documents
@@ -313,6 +324,7 @@ async def _route_voice_agent_command(
             raise HTTPException(status_code=422, detail="Pending draft email and body are required")
         pending_document = await email_collection.find_one({
             "session_id": session_id,
+            "user_id": user_id,
             "id": pending_email_id,
         })
         if pending_document is None:
@@ -329,6 +341,7 @@ async def _route_voice_agent_command(
     if active_email_id:
         active_document = pending_document or await email_collection.find_one({
             "session_id": session_id,
+            "user_id": user_id,
             "id": active_email_id,
         })
         if active_document is None:
@@ -344,6 +357,7 @@ async def _route_voice_agent_command(
             "spoken_reply": "",
         }
     else:
+        llm_started = time.perf_counter()
         if shared_http_client is None:
             routed = await run_in_threadpool(
                 sarvam_client.route_voice_command,
@@ -370,6 +384,11 @@ async def _route_voice_agent_command(
                 delta_emails=len(delta_documents),
                 last_briefed_at=session.last_briefed_at,
             )
+        logger.info(
+            "voice timing user_id=%s llm_ms=%d provider=105b",
+            user_id,
+            int((time.perf_counter() - llm_started) * 1000),
+        )
     is_delta_request = _is_delta_briefing_request(transcript)
     if is_delta_request and not delta_documents:
         routed = {
@@ -461,6 +480,17 @@ async def _route_voice_agent_command(
         else:
             routed["email_ids"] = [draft_email_id]
             routed["draft_body"] = draft_body.strip()[:10000]
+            original_subject = str(active_document.get("subject") or "No subject").strip()
+            reply_subject = (
+                original_subject
+                if original_subject.casefold().startswith("re:")
+                else f"Re: {original_subject}"
+            )
+            recipient = str(active_document.get("sender") or "the original sender").strip()
+            routed["spoken_reply"] = (
+                f"Reply to {recipient}, subject {reply_subject}. "
+                f"{routed['draft_body']} Say send to save this draft, or discard."
+            )
     elif action == "confirm_send":
         if pending_draft is None or pending_document is None:
             routed = {
@@ -476,16 +506,22 @@ async def _route_voice_agent_command(
             reply_subject = subject if subject.casefold().startswith("re:") else f"Re: {subject}"
             saved_draft = {
                 "session_id": session_id,
+                "user_id": user_id,
                 "email_id": pending_draft["email_id"],
                 "sender": str(pending_document.get("sender") or "Unknown sender"),
                 "subject": reply_subject,
                 "body": pending_draft["body"],
                 "status": "draft",
                 "updated_at": now,
+                "undo_expires_at": (datetime.now(timezone.utc) + timedelta(seconds=10)).isoformat(),
             }
             try:
                 await db.get_reply_drafts_collection().replace_one(
-                    {"session_id": session_id, "email_id": pending_draft["email_id"]},
+                    {
+                        "session_id": session_id,
+                        "user_id": user_id,
+                        "email_id": pending_draft["email_id"],
+                    },
                     saved_draft,
                     upsert=True,
                 )
@@ -494,7 +530,8 @@ async def _route_voice_agent_command(
                 raise HTTPException(status_code=503, detail="Reply draft storage is unavailable") from exc
             routed["email_ids"] = [pending_draft["email_id"]]
             routed["draft_body"] = pending_draft["body"]
-            routed["spoken_reply"] = "Saved as a draft. It hasn't been sent."
+            routed["undo_expires_at"] = saved_draft["undo_expires_at"]
+            routed["spoken_reply"] = "Saved as a draft. It hasn't been sent. Undo it within 10 seconds if needed."
     elif action == "discard_draft":
         if pending_draft is None:
             routed = {
@@ -513,7 +550,7 @@ async def _route_voice_agent_command(
     if routed.get("action") == "play_all" or (
         is_delta_request and routed.get("action") == "play_filtered"
     ):
-        routed["last_briefed_at"] = await mark_session_briefed(session_id)
+        routed["last_briefed_at"] = await mark_session_briefed(session_id, user_id)
     return {
         **routed,
         "transcript": transcript,
@@ -547,14 +584,16 @@ async def dictate_email(
     email_id: str,
     request: Request,
     lang: str = Query(default="en", min_length=2),
-    session_id: str = Query(default="default", min_length=1),
+    session_id: str | None = Query(default=None, min_length=1),
     position: Literal["first", "middle", "last"] | None = Query(default=None),
     full: bool = Query(default=False),
     stream: bool = Query(default=False),
 ) -> Response:
     """Synthesize a versioned summary, or full body after an explicit voice request."""
+    session_id = session_id or session_id_from_request(request)
+    user_id = user_id_from_request(request)
     document = await db.get_emails_collection().find_one(
-        {"id": email_id, "session_id": session_id}
+        {"id": email_id, "session_id": session_id, "user_id": user_id}
     )
     if document is None:
         raise HTTPException(status_code=404, detail="Email not found")
@@ -640,6 +679,7 @@ async def dictate_email(
             cached_audio = b""
         if cached_audio:
             logger.info("audio_cache_hit")
+            logger.info("voice timing user_id=%s tts_ms=0 cache=hit", user_id)
             return _audio_response(email_id, cached_audio, "audio/mpeg" if stream else "audio/wav")
 
     logger.info("audio_cache_miss")
@@ -649,8 +689,14 @@ async def dictate_email(
         if not stream_chunks:
             raise HTTPException(status_code=422, detail="Email has no text to synthesize")
         try:
+            tts_started = time.perf_counter()
             first_response = await sarvam_client.open_bulbul_stream(
                 stream_chunks[0], normalized_language, http_client
+            )
+            logger.info(
+                "voice timing user_id=%s tts_ms=%d provider=bulbul first_chunk_ready=true",
+                user_id,
+                int((time.perf_counter() - tts_started) * 1000),
             )
         except SarvamConfigurationError as exc:
             raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
@@ -708,7 +754,7 @@ async def dictate_email(
                 if audio_buffer:
                     try:
                         await db.get_emails_collection().update_one(
-                            {"id": email_id, "session_id": session_id},
+                            {"id": email_id, "session_id": session_id, "user_id": user_id},
                             {"$set": {f"audio_cache.{cache_key}": base64.b64encode(audio_buffer).decode("ascii")}},
                         )
                     except Exception as exc:
@@ -722,6 +768,11 @@ async def dictate_email(
                     if not prefetched_audio.done():
                         prefetched_audio.cancel()
                     await asyncio.gather(prefetched_audio, return_exceptions=True)
+                logger.info(
+                    "voice timing user_id=%s tts_ms=%d provider=bulbul streamed=true",
+                    user_id,
+                    int((time.perf_counter() - tts_started) * 1000),
+                )
 
         safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", email_id)
         return StreamingResponse(
@@ -734,6 +785,7 @@ async def dictate_email(
             },
         )
 
+    tts_started = time.perf_counter()
     try:
         synthesize = (
             sarvam_client.synthesize_full_email_bulbul_async
@@ -771,9 +823,14 @@ async def dictate_email(
         raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
     if not audio:
         raise HTTPException(status_code=502, detail="Speech synthesis returned empty audio")
+    logger.info(
+        "voice timing user_id=%s tts_ms=%d provider=bulbul cache=miss",
+        user_id,
+        int((time.perf_counter() - tts_started) * 1000),
+    )
     try:
         await db.get_emails_collection().update_one(
-            {"id": email_id, "session_id": session_id},
+            {"id": email_id, "session_id": session_id, "user_id": user_id},
             {"$set": {f"audio_cache.{cache_key}": base64.b64encode(audio).decode("ascii")}},
         )
     except Exception as exc:
@@ -787,9 +844,13 @@ async def dictate_reply(
     audio: UploadFile = File(...),
     language_code: Literal["en-IN", "hi-IN"] = Form(default="hi-IN"),
     mode: Literal["codemix"] = Form(default="codemix"),
-    session_id: str = Form(default="default", min_length=1),
+    session_id: str | None = Form(default=None, min_length=1),
 ) -> dict[str, str]:
     """Clean an uploaded reply recording into punctuated text using Dictate."""
+    user_id = user_id_from_request(request)
+    session_id = session_id or session_id_from_request(request)
+    if session_id != session_id_from_request(request):
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
     content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
     extension = (audio.filename or "").rsplit(".", 1)[-1].lower()
     is_audio_file = content_type.startswith("audio/") or (
@@ -812,6 +873,7 @@ async def dictate_reply(
         raise HTTPException(status_code=413, detail="Audio upload exceeds the 10 MB limit")
 
     filename = audio.filename or "reply.webm"
+    stt_started = time.perf_counter()
     try:
         shared_http_client = getattr(request.app.state, "sarvam_http_client", None)
         if shared_http_client is None:
@@ -832,24 +894,55 @@ async def dictate_reply(
                 content_type,
             )
     except SarvamConfigurationError as exc:
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=dictate failed=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
         logger.warning("Sarvam Dictate request failed")
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=dictate failed=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=502, detail="Dictation service failed") from exc
     except ValueError as exc:
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=dictate empty=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=422, detail="No reply text could be recognized in the audio") from exc
     except Exception as exc:
         logger.warning("Sarvam Dictate request failed (%s)", type(exc).__name__)
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=dictate failed=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=502, detail="Dictation service failed") from exc
     if not cleaned_text.strip():
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=dictate empty=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=422, detail="No reply text could be recognized in the audio")
 
+    logger.info(
+        "voice timing user_id=%s stt_ms=%d provider=dictate",
+        user_id,
+        int((time.perf_counter() - stt_started) * 1000),
+    )
     return {"text": cleaned_text.strip()}
 
 
 @router.post("/voice/command")
 async def voice_command(request: Request) -> dict[str, Any]:
     """Route a browser transcript or retain the legacy Saaras audio command flow."""
+    user_id = user_id_from_request(request)
     content_type_header = request.headers.get("content-type", "")
     content_type = content_type_header.split(";", 1)[0].strip().lower()
     if content_type == "application/json":
@@ -863,6 +956,10 @@ async def voice_command(request: Request) -> dict[str, Any]:
             payload = VoiceAgentCommandRequest.model_validate(json.loads(raw_body))
         except (json.JSONDecodeError, ValidationError) as exc:
             raise HTTPException(status_code=422, detail="Provide session_id, transcript, and language") from exc
+        logger.info(
+            "voice timing user_id=%s stt_ms=0 provider=browser_transcript",
+            user_id,
+        )
         return await _route_voice_agent_command(payload, request)
 
     if content_type != "multipart/form-data":
@@ -875,6 +972,8 @@ async def voice_command(request: Request) -> dict[str, Any]:
     session_id = str(form.get("session_id") or "").strip()
     if not session_id or len(session_id) > 64:
         raise HTTPException(status_code=422, detail="A valid session_id is required")
+    if session_id != session_id_from_request(request):
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
     if audio is None or not callable(getattr(audio, "read", None)):
         raise HTTPException(status_code=422, detail="An audio file is required")
 
@@ -899,6 +998,7 @@ async def voice_command(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=413, detail="Audio upload exceeds the 10 MB limit")
 
     filename = audio.filename or "command.webm"
+    stt_started = time.perf_counter()
     try:
         shared_http_client = getattr(request.app.state, "sarvam_http_client", None)
         if shared_http_client is None:
@@ -915,31 +1015,56 @@ async def voice_command(request: Request) -> dict[str, Any]:
                 content_type,
             )
     except SarvamConfigurationError as exc:
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=saaras failed=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
         logger.warning("Sarvam Saaras transcription failed")
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=saaras failed=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=502, detail="Speech transcription service failed") from exc
     except Exception as exc:
         logger.warning("Sarvam Saaras transcription failed (%s)", type(exc).__name__)
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=saaras failed=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=502, detail="Speech transcription service failed") from exc
     transcript = transcript.strip()
     if not transcript:
+        logger.info(
+            "voice timing user_id=%s stt_ms=%d provider=saaras empty=true",
+            user_id,
+            int((time.perf_counter() - stt_started) * 1000),
+        )
         raise HTTPException(status_code=422, detail="No speech could be recognized in the audio")
+    logger.info(
+        "voice timing user_id=%s stt_ms=%d provider=saaras",
+        user_id,
+        int((time.perf_counter() - stt_started) * 1000),
+    )
 
     intent = _parse_intent(transcript)
-    session = await get_or_create_session(session_id)
-    records = await list_email_records(session_id)
+    session = await get_or_create_session(session_id, user_id)
+    records = await list_email_records(session_id, user_id)
     cursor_index = min(max(session.cursor_index, 0), len(records))
     current = _current_email(records, cursor_index)
 
     if intent == "next":
         cursor_index = min(cursor_index + 1, len(records))
-        session = await _save_cursor(session_id, cursor_index)
+        session = await _save_cursor(session_id, user_id, cursor_index)
         current = _current_email(records, cursor_index)
         reply = f"Next email: {current.subject}. {_spoken_details(current)}" if current else "There are no more emails in your queue."
     elif intent == "previous":
         cursor_index = max(cursor_index - 1, 0)
-        session = await _save_cursor(session_id, cursor_index)
+        session = await _save_cursor(session_id, user_id, cursor_index)
         current = _current_email(records, cursor_index)
         reply = f"Previous email: {current.subject}. {_spoken_details(current)}" if current else "There are no emails in your queue."
     elif intent == "repeat":
@@ -947,14 +1072,14 @@ async def voice_command(request: Request) -> dict[str, Any]:
     elif intent == "skip":
         skipped_id = current.id if current else None
         cursor_index = min(cursor_index + 1, len(records)) if current else cursor_index
-        session = await _save_cursor(session_id, cursor_index, skipped_id)
+        session = await _save_cursor(session_id, user_id, cursor_index, skipped_id)
         current = _current_email(records, cursor_index)
         reply = f"Skipped. Next email: {current.subject}." if current else "Skipped. There are no more emails in your queue."
     elif intent == "flag":
         if current is None:
             reply = "There is no current email to flag."
         else:
-            toggle_result = await toggle_email_flag(current.id, session_id)
+            toggle_result = await toggle_email_flag(current.id, session_id, user_id)
             if toggle_result is None:
                 reply = "The current email could not be found."
             else:
@@ -972,7 +1097,7 @@ async def voice_command(request: Request) -> dict[str, Any]:
             reply = "There is no current email to summarize."
         else:
             reply = "There is no current email for that command."
-        session = await _save_cursor(session_id, cursor_index)
+        session = await _save_cursor(session_id, user_id, cursor_index)
 
     return {
         "transcript": transcript,

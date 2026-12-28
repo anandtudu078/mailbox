@@ -1712,10 +1712,16 @@ def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.Mon
     sessions = FakeCollection()
     raw_email_bodies = FakeCollection()
     reply_drafts = FakeCollection()
+    auth_tokens = FakeCollection()
+    user_inboxes = FakeCollection()
+    rate_limits = FakeCollection()
     monkeypatch.setattr(db, "get_emails_collection", lambda: emails)
     monkeypatch.setattr(db, "get_sessions_collection", lambda: sessions)
     monkeypatch.setattr(db, "get_raw_email_bodies_collection", lambda: raw_email_bodies)
     monkeypatch.setattr(db, "get_reply_drafts_collection", lambda: reply_drafts)
+    monkeypatch.setattr(db, "get_auth_tokens_collection", lambda: auth_tokens)
+    monkeypatch.setattr(db, "get_user_inboxes_collection", lambda: user_inboxes)
+    monkeypatch.setattr(db, "get_rate_limits_collection", lambda: rate_limits)
 
     asyncio.run(db.init_indexes())
 
@@ -1723,14 +1729,30 @@ def test_init_indexes_creates_unique_ids_and_queue_order(monkeypatch: pytest.Mon
         [("session_id", 1), ("id", 1)],
         [("session_id", 1), ("message_id", 1)],
         [("session_id", 1), ("bucket", 1), ("queue_rank", 1)],
+        [("user_id", 1), ("session_id", 1), ("bucket", 1), ("queue_rank", 1)],
     ]
     assert emails.indexes[0][1]["unique"] is True
     assert emails.indexes[1][1]["partialFilterExpression"] == {"message_id": {"$type": "string"}}
-    assert sessions.indexes == [("session_id", {"unique": True})]
+    assert sessions.indexes == [
+        ("session_id", {"unique": True}),
+        ([ ("user_id", 1), ("session_id", 1) ], {"unique": True, "name": "user_session_owner_unique"}),
+    ]
     assert reply_drafts.indexes == [(
         [("session_id", 1), ("email_id", 1)],
         {"unique": True, "name": "session_id_email_id_reply_draft_unique"},
     )]
+    assert auth_tokens.indexes == [
+        ("token_hash", {"unique": True, "name": "auth_token_hash_unique"}),
+        ("expires_at", {"expireAfterSeconds": 0, "name": "auth_token_expiry_ttl"}),
+    ]
+    assert user_inboxes.indexes == [
+        ("session_id", {"unique": True, "name": "inbound_alias_session_unique"}),
+    ]
+    assert rate_limits.indexes == [
+        ([ ("user_id", 1), ("endpoint", 1), ("window_start", 1) ],
+         {"unique": True, "name": "user_rate_limit_window_unique"}),
+        ("expires_at", {"expireAfterSeconds": 0, "name": "rate_limit_expiry_ttl"}),
+    ]
 
 
 def test_async_voice_router_and_bulbul_stream_use_shared_http_client() -> None:

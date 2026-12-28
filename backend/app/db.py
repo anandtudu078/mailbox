@@ -39,6 +39,21 @@ def get_reply_drafts_collection() -> AsyncIOMotorCollection:
     return get_db()["reply_drafts"]
 
 
+def get_auth_tokens_collection() -> AsyncIOMotorCollection:
+    """Return short-lived opaque bearer-token records."""
+    return get_db()["auth_tokens"]
+
+
+def get_user_inboxes_collection() -> AsyncIOMotorCollection:
+    """Return the ownership map for private inbound aliases."""
+    return get_db()["user_inboxes"]
+
+
+def get_rate_limits_collection() -> AsyncIOMotorCollection:
+    """Return shared fixed-window rate-limit counters."""
+    return get_db()["rate_limits"]
+
+
 async def init_indexes() -> None:
     """Migrate legacy email ownership and create per-session indexes."""
     emails = get_emails_collection()
@@ -76,4 +91,30 @@ async def init_indexes() -> None:
         [("session_id", 1), ("email_id", 1)],
         unique=True,
         name="session_id_email_id_reply_draft_unique",
+    )
+    await get_emails_collection().create_index(
+        [("user_id", 1), ("session_id", 1), ("bucket", 1), ("queue_rank", 1)],
+        name="user_session_priority_queue",
+    )
+    await get_sessions_collection().create_index(
+        [("user_id", 1), ("session_id", 1)],
+        unique=True,
+        name="user_session_owner_unique",
+    )
+    await get_auth_tokens_collection().create_index(
+        "token_hash", unique=True, name="auth_token_hash_unique"
+    )
+    await get_auth_tokens_collection().create_index(
+        "expires_at", expireAfterSeconds=0, name="auth_token_expiry_ttl"
+    )
+    await get_user_inboxes_collection().create_index(
+        "session_id", unique=True, name="inbound_alias_session_unique"
+    )
+    await get_rate_limits_collection().create_index(
+        [("user_id", 1), ("endpoint", 1), ("window_start", 1)],
+        unique=True,
+        name="user_rate_limit_window_unique",
+    )
+    await get_rate_limits_collection().create_index(
+        "expires_at", expireAfterSeconds=0, name="rate_limit_expiry_ttl"
     )
