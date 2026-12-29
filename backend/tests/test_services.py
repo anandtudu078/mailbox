@@ -215,6 +215,64 @@ def test_voice_agent_invalid_json_logs_request_id_and_truncated_raw_output(caplo
     assert "field-0299" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("transcript", "language", "expected_action", "expected_email_ids"),
+    [
+        ("next", "en-IN", "next_email", []),
+        ("read full", "en-IN", "read_full", ["active-email"]),
+        ("repeat", "en-IN", "repeat", ["active-email"]),
+        ("अगला", "hi-IN", "next_email", []),
+    ],
+)
+def test_voice_agent_invalid_json_recovers_clear_commands(
+    transcript: str,
+    language: str,
+    expected_action: str,
+    expected_email_ids: list[str],
+) -> None:
+    completion = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="not JSON"))],
+    )
+
+    result = SarvamClient(api_key="test-key").route_voice_command(
+        transcript,
+        language,
+        [],
+        0,
+        active_email_id="active-email",
+        active_email={
+            "id": "active-email",
+            "body_clean": "The complete email body.",
+            "confidence": 0.9,
+        },
+        _completion_response=completion,
+    )
+
+    assert result["action"] == expected_action
+    assert result["email_ids"] == expected_email_ids
+    assert result["recovered"] is True
+    assert result["diagnostic_code"] == "SARVAM_INVALID_JSON"
+
+
+def test_voice_agent_invalid_json_returns_active_language_retry_for_ambiguous_command() -> None:
+    completion = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="not JSON"))],
+    )
+
+    result = SarvamClient(api_key="test-key").route_voice_command(
+        "नमस्ते",
+        "hi-IN",
+        [],
+        0,
+        _completion_response=completion,
+    )
+
+    assert result["action"] == "speak_reply"
+    assert result["spoken_reply"] == "मैं समझ नहीं पाया। कृपया इसे दूसरे तरीके से कहें।"
+    assert "उपलब्ध नहीं" not in result["spoken_reply"]
+    assert result["recovered"] is True
+
+
 def test_bulbul_uses_one_canonical_speaker_for_each_locked_locale() -> None:
     english_speaker = _bulbul_profile("en-IN")[2]
     hindi_speaker = _bulbul_profile("hi-IN")[2]

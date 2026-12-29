@@ -74,6 +74,7 @@ interface VoiceAgentResponse {
   transcript: string;
   undo_expires_at?: string;
   diagnostic_code?: string;
+  recovered?: boolean;
 }
 
 interface TranslationResult {
@@ -676,6 +677,7 @@ export default function InboxPage() {
   const replyStreamRef = useRef<MediaStream | null>(null);
   const replyChunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceAudioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const audioEmailIdRef = useRef<string | null>(null);
   const cueAudioCacheRef = useRef(new Map<string, Blob>());
@@ -897,6 +899,7 @@ export default function InboxPage() {
     const nextTurn = { sequence: ++playbackTurnSequenceRef.current, emailId, phase };
     activePlaybackTurnRef.current = nextTurn;
     setActivePlaybackTurn(nextTurn);
+    setVoiceResult((current) => current ? { ...current, current_email_id: emailId } : current);
     return nextTurn.sequence;
   }
 
@@ -1740,7 +1743,7 @@ export default function InboxPage() {
       const now = performance.now();
       const audioPlaying = Boolean(audioRef.current && !audioRef.current.paused && !audioRef.current.ended);
       const cuePlaying = Boolean(cueAudioRef.current && !cueAudioRef.current.paused && !cueAudioRef.current.ended);
-      const outputPlaying = Boolean(window.speechSynthesis?.speaking || audioPlaying || cuePlaying);
+      const outputPlaying = Boolean(audioPlaying || cuePlaying);
       const bargeMode = audioPlaying;
       const paused = (wakeWordListenerPausedRef.current && !bargeMode)
         || (outputPlaying && !bargeMode) || processingAudio
@@ -2685,7 +2688,7 @@ export default function InboxPage() {
         return;
       }
       audioUrlRef.current = audioUrl;
-      const player = new Audio();
+      const player = getVoiceAudioPlayer();
       player.crossOrigin = "anonymous";
       player.preload = "auto";
       player.src = audioUrl;
@@ -3165,9 +3168,8 @@ export default function InboxPage() {
     cueAudioRequestControllerRef.current = null;
     voiceSpeechFinishRef.current?.();
     voiceSpeechFinishRef.current = null;
-    if (typeof window !== "undefined") window.speechSynthesis?.cancel();
     stopBulbulCue(false);
-    const player = audioRef.current;
+    const player = voiceAudioPlayerRef.current;
     if (player) {
       player.onplay = null;
       player.onpause = null;
@@ -3180,6 +3182,7 @@ export default function InboxPage() {
       player.load();
     }
     audioRef.current = null;
+    cueAudioRef.current = null;
     audioEmailIdRef.current = null;
     if (audioUrlRef.current?.startsWith("blob:")) URL.revokeObjectURL(audioUrlRef.current);
     audioUrlRef.current = null;
@@ -3188,6 +3191,13 @@ export default function InboxPage() {
       setPlaybackProgress(0);
     }
     return generation;
+  }
+
+  function getVoiceAudioPlayer(): HTMLAudioElement {
+    if (!voiceAudioPlayerRef.current) {
+      voiceAudioPlayerRef.current = new Audio();
+    }
+    return voiceAudioPlayerRef.current;
   }
 
   async function playBulbulCue(
@@ -3207,8 +3217,9 @@ export default function InboxPage() {
     }
     if (outputGeneration !== audioOutputGenerationRef.current) return;
     const url = URL.createObjectURL(blob);
-    const player = new Audio(url);
+    const player = getVoiceAudioPlayer();
     player.preload = "auto";
+    player.src = url;
     player.playbackRate = activePlaybackRate;
     cueAudioRef.current = player;
     cueAudioUrlRef.current = url;
@@ -3323,8 +3334,9 @@ export default function InboxPage() {
         if (outputGeneration !== audioOutputGenerationRef.current) return;
         clearVoiceUnavailableNotice();
         const url = URL.createObjectURL(response);
-        const player = new Audio(url);
+        const player = getVoiceAudioPlayer();
         player.preload = "auto";
+        player.src = url;
         player.playbackRate = activePlaybackRate;
         audioRef.current = player;
         audioUrlRef.current = url;
@@ -3482,7 +3494,7 @@ export default function InboxPage() {
               );
               if (!response.ok) throw await voiceResponseError(response);
               const routed = await response.json() as VoiceAgentResponse;
-              if (routed.diagnostic_code) {
+              if (routed.diagnostic_code && !routed.recovered) {
                 setWakeWordNotice(localizedVoiceUnavailableMessage(
                   spokenLanguage,
                   new VoiceRequestError("", response.status, routed.diagnostic_code, response.headers.get("X-Voice-Request-Id") ?? undefined),
@@ -3493,7 +3505,7 @@ export default function InboxPage() {
             commandController.signal,
           );
           if (turnId !== voiceTurnIdRef.current) return;
-          if (!result.diagnostic_code) clearVoiceUnavailableNotice();
+          if (!result.diagnostic_code || result.recovered) clearVoiceUnavailableNotice();
         } catch (requestError) {
           voiceApiFailed = true;
           if (turnId === voiceTurnIdRef.current && (requestError as Error)?.name !== "AbortError") {
@@ -3507,11 +3519,13 @@ export default function InboxPage() {
         }
       }
       if (turnId !== voiceTurnIdRef.current) return;
+      const resultTranscript = result.transcript || transcript;
+      setLastSaarasTranscript(resultTranscript);
       setVoiceResult({
-        transcript: result.transcript || transcript,
+        transcript: resultTranscript,
         intent: result.action,
         spoken_reply: result.spoken_reply,
-        current_email_id: currentEmailId,
+        current_email_id: activePlaybackTurnRef.current.emailId ?? activeEmailId,
       });
 
       if (result.action === "open_reply_composer") {

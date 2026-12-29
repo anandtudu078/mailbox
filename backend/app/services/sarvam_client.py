@@ -473,12 +473,25 @@ class SarvamClient:
                     request_id or "not-set",
                     raw_output[:1000],
                 )
-                return _voice_agent_fallback(
-                    language=requested_language,
-                    diagnostic_code="SARVAM_INVALID_JSON",
-                    upstream_status_code=502,
-                    upstream_error_body=raw_output[:1000],
-                )
+                recovered = _parse_deterministic_voice_command(
+                    transcript,
+                    requested_language,
+                    safe_active_email["id"] if safe_active_email else None,
+                    safe_pending_draft,
+                ) or {
+                    "action": "speak_reply",
+                    "email_ids": [],
+                    "draft_body": None,
+                    "language": None,
+                    "spoken_reply": _voice_action_fallback("speak_reply", requested_language),
+                }
+                recovered.update({
+                    "diagnostic_code": "SARVAM_INVALID_JSON",
+                    "_upstream_status_code": 502,
+                    "_upstream_error_body": raw_output[:1000],
+                    "recovered": True,
+                })
+                return recovered
 
             action = parsed.get("action")
             if action not in {
@@ -1961,6 +1974,54 @@ def _valid_voice_agent_response(value: dict[str, Any]) -> bool:
     )
 
 
+def _parse_deterministic_voice_command(
+    transcript: str,
+    language: str,
+    active_email_id: str | None,
+    pending_draft: dict[str, str] | None,
+) -> dict[str, Any] | None:
+    """Recover only explicit, low-risk commands when the model response is unusable."""
+    command = " ".join(re.sub(r"[^\w\s\u0900-\u097f]", " ", transcript.casefold()).split())
+    action: str | None = None
+    if command in {"stop", "pause", "hold on", "end playback", "रुको", "रुकें", "रोकें", "बंद करो", "बस"}:
+        action = "stop"
+    elif active_email_id and command in {
+        "next", "next one", "next email", "next mail", "move on", "continue", "go next", "skip",
+        "अगला", "अगली", "अगला ईमेल", "अगली ईमेल", "आगे", "आगे बढ़ो",
+    }:
+        action = "next_email"
+    elif active_email_id and command in {
+        "repeat", "again", "replay", "say that again", "दोबारा", "फिर से", "फिर से सुनाओ",
+    }:
+        action = "repeat"
+    elif active_email_id and command in {
+        "full", "read full", "read full email", "read full mail", "read the full email", "read the full mail",
+        "read whole email", "read whole mail", "पूरा", "पूरा ईमेल", "पूरा मेल", "पूरा पढ़ो", "पूरा ईमेल पढ़ो",
+        "पूरा मेल पढ़ो", "पूरा पढ़कर सुनाओ",
+    }:
+        action = "read_full"
+    elif pending_draft and command in {"yes", "yes send", "send", "send it", "confirm", "हाँ", "हाँ भेजो", "भेजो"}:
+        action = "confirm_send"
+    elif pending_draft and command in {
+        "discard", "discard it", "never mind", "cancel", "don't send", "don t send", "do not send", "हटा दो", "रद्द करो",
+    }:
+        action = "discard_draft"
+    if action is None:
+        return None
+
+    email_ids = [active_email_id] if action in {"read_full", "repeat"} and active_email_id else []
+    if action in {"confirm_send", "discard_draft"} and pending_draft:
+        email_ids = [pending_draft["email_id"]]
+    spoken_reply = _voice_action_fallback(action, language) if action in {"confirm_send", "discard_draft"} else ""
+    return {
+        "action": action,
+        "email_ids": email_ids,
+        "draft_body": pending_draft["body"] if action == "confirm_send" and pending_draft else None,
+        "language": None,
+        "spoken_reply": spoken_reply,
+    }
+
+
 def _voice_agent_fallback(
     spoken_reply: str | None = None,
     language: str = "en-IN",
@@ -1999,6 +2060,24 @@ def _voice_agent_fallback(
 def _voice_action_fallback(action: str, language: str) -> str:
     """Return a concise fixed voice response in the selected UI language."""
     normalized_language = normalize_summary_language(language)
+    if action == "speak_reply":
+        retry_localized = {
+            "bn-IN": "শুনতে পারিনি। অনুগ্রহ করে আবার বলুন।",
+            "ta-IN": "சரியாகக் கேட்கவில்லை. மீண்டும் சொல்லுங்கள்.",
+            "te-IN": "సరిగ్గా వినలేకపోయాను. దయచేసి మళ్లీ చెప్పండి.",
+            "mr-IN": "मला नीट ऐकू आले नाही. कृपया पुन्हा बोला.",
+            "gu-IN": "બરાબર સંભળાયું નહીં. કૃપા કરીને ફરી બોલો.",
+            "kn-IN": "ಸರಿಯಾಗಿ ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಹೇಳಿ.",
+            "ml-IN": "വ്യക്തമായി കേൾക്കാനായില്ല. ദയവായി വീണ്ടും പറയൂ.",
+            "pa-IN": "ਮੈਨੂੰ ਠੀਕ ਤਰ੍ਹਾਂ ਸੁਣਾਈ ਨਹੀਂ ਦਿੱਤਾ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਹੋ।",
+            "or-IN": "ମୁଁ ଠିକ୍ ଭାବେ ଶୁଣିପାରିଲି ନାହିଁ। ଦୟାକରି ପୁଣି କୁହନ୍ତୁ।",
+            "od-IN": "ମୁଁ ଠିକ୍ ଭାବେ ଶୁଣିପାରିଲି ନାହିଁ। ଦୟାକରି ପୁଣି କୁହନ୍ତୁ।",
+        }
+        if normalized_language == "hinglish":
+            return "Samajh nahi aaya. Please ek baar phir boliye."
+        if normalized_language == "hi-IN":
+            return "मैं समझ नहीं पाया। कृपया इसे दूसरे तरीके से कहें।"
+        return retry_localized.get(normalized_language, "I couldn't understand that. Could you say it another way?")
     unavailable_localized = {
         "bn-IN": "দুঃখিত, ভয়েস সহায়তা এখন পাওয়া যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।",
         "ta-IN": "மன்னிக்கவும், குரல் உதவி இப்போது கிடைக்கவில்லை. சிறிது நேரம் கழித்து முயற்சிக்கவும்।",
