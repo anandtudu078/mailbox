@@ -58,7 +58,7 @@ interface VoiceResponse {
   current_email_id: string | null;
 }
 
-type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "read_full" | "next_email" | "repeat" | "draft_reply" | "confirm_send" | "discard_draft" | "change_language" | "stop";
+type VoiceAgentAction = "play_all" | "play_filtered" | "speak_reply" | "read_full" | "next_email" | "previous_email" | "repeat" | "draft_reply" | "open_reply_composer" | "confirm_send" | "discard_draft" | "change_language" | "stop";
 
 interface PendingVoiceDraft {
   email_id: string;
@@ -121,6 +121,7 @@ interface CourierWalker {
 }
 
 type PlaybackPhase = "idle" | "thinking" | "speaking";
+type BriefingCheckpoint = "idle" | "playing" | "awaiting-command" | "drafting";
 interface ActivePlaybackTurn {
   sequence: number;
   emailId: string | null;
@@ -192,6 +193,36 @@ function localizedSpeechFallback(english: string, hindi: string, language: Playb
   return "";
 }
 
+function getBriefingCheckpointPrompt(language: PlaybackLanguage, voiceVibe: VoiceVibe): string {
+  if (language === "en-IN") {
+    if (voiceVibe === "executive") return "Would you like the full email, or should I move to the next one?";
+    if (voiceVibe === "bidu") return "Want the full mail, or should I move to the next one?";
+    return "Would you like me to read the full email, or shall we move to the next one?";
+  }
+  if (language === "hinglish") {
+    return voiceVibe === "executive"
+      ? "Full email sunna hai, ya main next email par jaun?"
+      : "Full mail sunna hai, ya next wale par chalein?";
+  }
+  if (language === "hi-IN") {
+    if (voiceVibe === "executive") return "क्या मैं पूरा ईमेल पढ़ूँ, या अगले ईमेल पर जाऊँ?";
+    if (voiceVibe === "bidu") return "पूरा मेल सुनाऊँ, या अगले वाले पर चलें?";
+    return "क्या मैं आपको पूरा ईमेल पढ़कर सुनाऊँ, या हम अगले ईमेल पर चलें?";
+  }
+  const prompts: Partial<Record<PlaybackLanguage, string>> = {
+    "bn-IN": "আমি কি পুরো ইমেলটি পড়ব, নাকি পরেরটিতে যাব?",
+    "ta-IN": "முழு மின்னஞ்சலையும் படிக்கவா, அல்லது அடுத்ததுக்குச் செல்லவா?",
+    "te-IN": "పూర్తి ఇమెయిల్ చదవనా, లేక తర్వాతిదానికి వెళ్లనా?",
+    "mr-IN": "मी पूर्ण ईमेल वाचू का, की पुढच्या ईमेलकडे जाऊ?",
+    "gu-IN": "શું હું આખો ઈમેઇલ વાંચું, કે પછીના ઈમેઇલ પર જાઉં?",
+    "kn-IN": "ಪೂರ್ಣ ಇಮೇಲ್ ಓದಬೇಕೇ, ಅಥವಾ ಮುಂದಿನದಕ್ಕೆ ಹೋಗಬೇಕೇ?",
+    "ml-IN": "മുഴുവൻ ഇമെയിൽ വായിക്കണോ, അതോ അടുത്തതിലേക്ക് പോകണോ?",
+    "pa-IN": "ਕੀ ਮੈਂ ਪੂਰੀ ਈਮੇਲ ਪੜ੍ਹਾਂ, ਜਾਂ ਅਗਲੀ ਈਮੇਲ ਤੇ ਜਾਵਾਂ?",
+    "or-IN": "ପୂରା ଇମେଲ୍‌ଟି ପଢ଼ିବି, ନା ପରବର୍ତ୍ତୀକୁ ଯିବି?",
+  };
+  return prompts[language] ?? "Would you like the full email, or should I move to the next one?";
+}
+
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const SESSION_STORAGE_KEY = "mailbox_session_id";
 const AUTH_TOKEN_STORAGE_KEY = "mailbox_guest_token";
@@ -254,8 +285,13 @@ function getInstantVoiceAction(
     "move to next one", "move to the next email", "move to next email", "go to the next one",
   ].includes(command)) return "next_email";
   if (hasPendingDraft) return null;
+  if (["previous", "prev", "back", "go back", "earlier"].includes(command)) return "previous_email";
+  if (hasActiveEmail && ["draft", "draft reply", "reply", "compose reply"].includes(command)) {
+    return "open_reply_composer";
+  }
   if (["repeat", "say that again"].includes(command)) return "repeat";
   const explicitFullMailRequest = [
+    "full", "read full",
     "read the full mail", "read full mail", "read full email", "read the full email",
     "read the whole mail", "read whole mail", "read the entire mail", "read entire mail",
     "read the full mail instead", "read full mail instead", "read it instead", "yes read it instead",
@@ -482,6 +518,7 @@ export default function InboxPage() {
   const [briefingQueueIds, setBriefingQueueIds] = useState<string[]>([]);
   const [briefingClearedIds, setBriefingClearedIds] = useState<string[]>([]);
   const [briefingActive, setBriefingActive] = useState(false);
+  const [briefingCheckpoint, setBriefingCheckpoint] = useState<BriefingCheckpoint>("idle");
   const [inboxZero, setInboxZero] = useState(false);
   const [courierDropQueue, setCourierDropQueue] = useState<string[]>([]);
   const [courierDropFlight, setCourierDropFlight] = useState<CourierDropFlight | null>(null);
@@ -584,6 +621,7 @@ export default function InboxPage() {
   const briefingQueueIdsRef = useRef<string[]>([]);
   const briefingClearedIdsRef = useRef<Set<string>>(new Set());
   const briefingActiveRef = useRef(false);
+  const briefingCheckpointRef = useRef<BriefingCheckpoint>("idle");
   const briefingAudioPromisesRef = useRef(new Map<string, Promise<Blob>>());
   const briefingAdvanceTimeoutRef = useRef<number | null>(null);
   const briefingRunIdRef = useRef(0);
@@ -2059,7 +2097,7 @@ export default function InboxPage() {
           return;
         }
         if (replyModalEmailId) {
-          setReplyModalEmailId(null);
+          closeReplyComposer();
           return;
         }
         if (focusMode) {
@@ -2162,8 +2200,26 @@ export default function InboxPage() {
   }
 
   function openReplyComposer(email: EmailRecord) {
+    if (briefingActiveRef.current && briefingCheckpointRef.current === "awaiting-command") {
+      clearBriefingCheckpointTimeouts();
+      setBriefingCheckpointState("drafting");
+    }
     setReplyModalEmailId(email.id);
     setReplyError("");
+  }
+
+  function closeReplyComposer() {
+    setReplyModalEmailId(null);
+    if (!briefingActiveRef.current || briefingCheckpointRef.current !== "drafting") return;
+    const emailId = activePlaybackTurnRef.current.emailId;
+    const runId = briefingRunIdRef.current;
+    if (!emailId || !briefingQueueIdsRef.current.includes(emailId)) {
+      setBriefingCheckpointState("idle");
+      return;
+    }
+    setBriefingCheckpointState("awaiting-command");
+    openBriefingCommandWindow(emailId, runId);
+    scheduleBriefingCheckpointFallback(emailId, runId);
   }
 
   async function draftReply(email: EmailRecord) {
@@ -2429,7 +2485,13 @@ export default function InboxPage() {
     playbackKind: "summary" | "full" = "summary",
   ) {
     if (!sessionId || (email.status && email.status !== "ready")) return;
-    if (queuePosition === undefined) briefingRunIdRef.current += 1;
+    if (queuePosition === undefined) {
+      briefingRunIdRef.current += 1;
+      setBriefingCheckpointState("idle");
+    } else {
+      setBriefingCheckpointState("playing");
+    }
+    const playbackBriefingRunId = queuePosition === undefined ? null : briefingRunIdRef.current;
     audioRequestControllerRef.current?.abort();
     const requestController = new AbortController();
     audioRequestControllerRef.current = requestController;
@@ -2538,10 +2600,8 @@ export default function InboxPage() {
         setPlaybackPhase(playbackTurnId, "idle");
         setPlaybackProgress(0);
         playInterfaceChime("stop");
-        if (!briefingActiveRef.current || queuePosition === undefined) return;
-
-        if (!briefingQueueIdsRef.current.includes(email.id)) return;
-        advanceBriefingAfterEmail(email.id);
+        if (!briefingActiveRef.current || queuePosition === undefined || playbackBriefingRunId === null) return;
+        void awaitBriefingCheckpoint(email.id, playbackBriefingRunId);
       };
       player.onerror = () => {
         if (audioRef.current !== player || activePlaybackTurnRef.current.sequence !== playbackTurnId) return;
@@ -2552,6 +2612,9 @@ export default function InboxPage() {
         if (audioUrlRef.current === audioUrl) audioUrlRef.current = null;
         audioRef.current = null;
         audioEmailIdRef.current = null;
+        if (briefingActiveRef.current && queuePosition !== undefined && playbackBriefingRunId !== null) {
+          void awaitBriefingCheckpoint(email.id, playbackBriefingRunId, false);
+        }
       };
       await player.play();
     } catch (playError) {
@@ -2560,6 +2623,9 @@ export default function InboxPage() {
         if ((playError as Error)?.name !== "AbortError") {
           setWakeWordNotice(VOICE_UNAVAILABLE_MESSAGE);
           setError(playError instanceof Error ? playError.message : "Could not play this email.");
+          if (briefingActiveRef.current && queuePosition !== undefined && playbackBriefingRunId !== null) {
+            void awaitBriefingCheckpoint(email.id, playbackBriefingRunId, false);
+          }
         }
       }
     } finally {
@@ -2569,16 +2635,138 @@ export default function InboxPage() {
     }
   }
 
+  function setBriefingCheckpointState(next: BriefingCheckpoint) {
+    briefingCheckpointRef.current = next;
+    setBriefingCheckpoint(next);
+  }
+
+  function clearBriefingCheckpointTimeouts() {
+    if (briefingAdvanceTimeoutRef.current !== null) {
+      window.clearTimeout(briefingAdvanceTimeoutRef.current);
+      briefingAdvanceTimeoutRef.current = null;
+    }
+    if (wakeWordCommandTimeoutRef.current !== null) {
+      window.clearTimeout(wakeWordCommandTimeoutRef.current);
+      wakeWordCommandTimeoutRef.current = null;
+    }
+  }
+
+  function scheduleBriefingCheckpointFallback(emailId: string, runId: number, delayMs = 18000) {
+    if (briefingAdvanceTimeoutRef.current !== null) {
+      window.clearTimeout(briefingAdvanceTimeoutRef.current);
+    }
+    briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
+      briefingAdvanceTimeoutRef.current = null;
+      if (!briefingActiveRef.current
+        || briefingRunIdRef.current !== runId
+        || briefingCheckpointRef.current !== "awaiting-command") return;
+      if (wakeVADRecordingRef.current
+        || wakeVADBusyRef.current
+        || voiceCommandControllerRef.current
+        || recorderRef.current?.state === "recording"
+        || replyRecorderRef.current?.state === "recording") {
+        scheduleBriefingCheckpointFallback(emailId, runId, 2500);
+        return;
+      }
+      if (wakeWordCommandTimeoutRef.current !== null) {
+        window.clearTimeout(wakeWordCommandTimeoutRef.current);
+        wakeWordCommandTimeoutRef.current = null;
+      }
+      setWakeWordPhase("wake");
+      setWakeWordStatus(wakeWordEnabledRef.current ? "listening" : "idle");
+      advanceBriefingAfterEmail(emailId);
+    }, delayMs);
+  }
+
+  function openBriefingCommandWindow(emailId: string, runId: number) {
+    if (!wakeWordEnabledRef.current) {
+      setWakeWordPhase("wake");
+      setWakeWordStatus("idle");
+      return;
+    }
+    setWakeWordPhase("command");
+    setWakeWordStatus("listening");
+    playWakeWordChime();
+    if (wakeWordCommandTimeoutRef.current !== null) {
+      window.clearTimeout(wakeWordCommandTimeoutRef.current);
+    }
+    wakeWordCommandTimeoutRef.current = window.setTimeout(() => {
+      wakeWordCommandTimeoutRef.current = null;
+      if (!briefingActiveRef.current
+        || briefingRunIdRef.current !== runId
+        || briefingCheckpointRef.current !== "awaiting-command") return;
+      if (wakeVADRecordingRef.current || wakeVADBusyRef.current) {
+        openBriefingCommandWindow(emailId, runId);
+        return;
+      }
+      setWakeWordPhase("wake");
+      setWakeWordStatus("listening");
+    }, 8500);
+  }
+
+  async function awaitBriefingCheckpoint(emailId: string, runId: number, speakPrompt = true) {
+    if (!briefingActiveRef.current
+      || briefingRunIdRef.current !== runId
+      || !briefingQueueIdsRef.current.includes(emailId)) return;
+    clearBriefingCheckpointTimeouts();
+    setBriefingCheckpointState("awaiting-command");
+    setCurrentEmailId(emailId, "idle");
+    setPlaybackProgress(0);
+    setWakeWordNotice("");
+    if (wakeWordEnabledRef.current) {
+      setWakeWordPhase("paused");
+      setWakeWordStatus("speaking");
+    }
+    if (speakPrompt) {
+      const prompt = getBriefingCheckpointPrompt(
+        getVoiceOutputLanguage(languageModeRef.current, voiceVibeRef.current),
+        voiceVibeRef.current,
+      );
+      try {
+        await speakBrowserText(prompt, getVoiceOutputLanguage(languageModeRef.current, voiceVibeRef.current));
+      } catch (promptError) {
+        console.debug("Briefing checkpoint prompt unavailable", promptError);
+      }
+    }
+    if (!briefingActiveRef.current
+      || briefingRunIdRef.current !== runId
+      || briefingCheckpointRef.current !== "awaiting-command") return;
+    openBriefingCommandWindow(emailId, runId);
+    scheduleBriefingCheckpointFallback(emailId, runId);
+  }
+
+  function readFullBriefingEmail() {
+    if (briefingCheckpointRef.current !== "awaiting-command" || !activeEmail) return;
+    const queueIndex = briefingQueueIdsRef.current.indexOf(activeEmail.id);
+    if (queueIndex < 0) return;
+    void playEmail(
+      activeEmail,
+      undefined,
+      languageMode,
+      getBriefingPosition(queueIndex, briefingQueueIdsRef.current.length),
+      "full",
+    );
+  }
+
+  function nextBriefingEmail() {
+    if (briefingCheckpointRef.current !== "awaiting-command" || !currentEmailId) return;
+    advanceBriefingAfterEmail(currentEmailId);
+  }
+
   function advanceBriefingAfterEmail(emailId: string) {
     if (!briefingActiveRef.current) return;
     const briefingIds = briefingQueueIdsRef.current;
     if (!briefingIds.includes(emailId)) return;
+    clearBriefingCheckpointTimeouts();
+    window.speechSynthesis?.cancel();
+    setBrowserSpeechBusy(false);
     const completedIds = briefingClearedIdsRef.current;
     completedIds.add(emailId);
     setBriefingClearedIds([...completedIds]);
 
     if (completedIds.size >= briefingIds.length) {
       const completedRunId = briefingRunIdRef.current;
+      setBriefingCheckpointState("idle");
       briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
         briefingAdvanceTimeoutRef.current = null;
         if (!briefingActiveRef.current || briefingRunIdRef.current !== completedRunId) return;
@@ -2596,6 +2784,7 @@ export default function InboxPage() {
     if (!nextEmail || nextIndex < 0) return;
     const nextPosition = getBriefingPosition(nextIndex, briefingIds.length);
     const activeRunId = briefingRunIdRef.current;
+    setBriefingCheckpointState("playing");
     setCurrentEmailId(nextEmail.id, "thinking");
     briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
       briefingAdvanceTimeoutRef.current = null;
@@ -2619,6 +2808,7 @@ export default function InboxPage() {
       const noiseCueTurnId = setCurrentEmailId(null, "thinking");
       briefingRunIdRef.current += 1;
       briefingActiveRef.current = false;
+      setBriefingCheckpointState("idle");
       setBriefingActive(false);
       setBriefingQueueIds([]);
       briefingQueueIdsRef.current = [];
@@ -2649,6 +2839,7 @@ export default function InboxPage() {
     briefingQueueIdsRef.current = queueIds;
     briefingClearedIdsRef.current = new Set();
     briefingActiveRef.current = true;
+    setBriefingCheckpointState("playing");
     setBriefingQueueIds(queueIds);
     setBriefingClearedIds([]);
     setBriefingActive(true);
@@ -2697,6 +2888,7 @@ export default function InboxPage() {
   }
 
   function handleBriefingAction() {
+    if (briefingActive && (briefingCheckpoint === "awaiting-command" || briefingCheckpoint === "drafting")) return;
     if (inboxZero || !briefingActive) {
       startBriefing();
       return;
@@ -2727,6 +2919,7 @@ export default function InboxPage() {
       wakeWordCommandTimeoutRef.current = null;
     }
     briefingActiveRef.current = false;
+    setBriefingCheckpointState("idle");
     briefingQueueIdsRef.current = [];
     briefingClearedIdsRef.current = new Set();
     briefingAudioPromisesRef.current.clear();
@@ -3023,7 +3216,9 @@ export default function InboxPage() {
       if (instantAction) {
         result = {
           action: instantAction,
-          email_ids: ["read_full", "repeat"].includes(instantAction) && activeEmailId ? [activeEmailId] : [],
+          email_ids: ["read_full", "repeat", "open_reply_composer"].includes(instantAction) && activeEmailId
+            ? [activeEmailId]
+            : [],
           draft_body: null,
           language: null,
           spoken_reply: "",
@@ -3076,6 +3271,23 @@ export default function InboxPage() {
         spoken_reply: result.spoken_reply,
         current_email_id: currentEmailId,
       });
+
+      if (result.action === "open_reply_composer") {
+        const composerEmailId = result.email_ids[0] ?? activeEmail?.id ?? focusEmail?.id;
+        const composerEmail = emails.find((email) => email.id === composerEmailId);
+        if (!composerEmail) {
+          await speakBrowserText(localizedSpeechFallback(
+            "I couldn't find the active email to reply to.",
+            "जवाब देने के लिए सक्रिय ईमेल नहीं मिला।",
+            languageModeRef.current,
+          ));
+          if (turnId !== voiceTurnIdRef.current) return;
+          return;
+        }
+        openReplyComposer(composerEmail);
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
 
       if (result.action === "draft_reply") {
         const draftEmailId = result.email_ids[0];
@@ -3170,6 +3382,26 @@ export default function InboxPage() {
           advanceBriefingAfterEmail(currentEmailId);
         } else {
           playAdjacentEmail(1);
+        }
+        console.log("[wake-vad] action executed", result.action);
+        return;
+      }
+
+      if (result.action === "previous_email") {
+        if (briefingActiveRef.current && currentEmailId) {
+          const currentIndex = briefingQueueIdsRef.current.indexOf(currentEmailId);
+          const previousIndex = Math.max(currentIndex - 1, 0);
+          const previousEmail = emails.find((email) => email.id === briefingQueueIdsRef.current[previousIndex]);
+          if (previousEmail && currentIndex >= 0) {
+            void playEmail(
+              previousEmail,
+              undefined,
+              languageMode,
+              getBriefingPosition(previousIndex, briefingQueueIdsRef.current.length),
+            );
+          }
+        } else {
+          playAdjacentEmail(-1);
         }
         console.log("[wake-vad] action executed", result.action);
         return;
@@ -3472,19 +3704,21 @@ export default function InboxPage() {
       });
       const form = new FormData();
       form.append("audio", audioFile);
+      form.append("language_code", spokenLanguage === "en-IN" ? "en-IN" : "hi-IN");
+      form.append("mode", "codemix");
       form.append("session_id", sessionId);
-      let result: VoiceResponse;
+      let result: DictateResponse;
       try {
         result = await withRequestTimeout(
           VOICE_REQUEST_TIMEOUT_MS,
           async (signal) => {
-            const response = await authorizedFetch(`${API_BASE}/voice/command`, {
+            const response = await authorizedFetch(`${API_BASE}/voice/dictate`, {
               method: "POST",
               body: form,
               signal,
             });
             if (!response.ok) throw new Error(await responseError(response));
-            return await response.json() as VoiceResponse;
+            return await response.json() as DictateResponse;
           },
           commandController.signal,
         );
@@ -3494,8 +3728,10 @@ export default function InboxPage() {
       }
       if (turnId !== voiceTurnIdRef.current) return;
       clearVoiceUnavailableNotice();
-      applyVoiceResponse(result);
-      await refreshQueue(false, true);
+      const transcript = result.text.trim();
+      if (!transcript) throw new Error("No speech could be recognized in the audio");
+      setLastSaarasTranscript(transcript);
+      await handleWakeWordInstruction(transcript, turnId);
     } catch (voiceError) {
       if (turnId === voiceTurnIdRef.current && (voiceError as Error)?.name !== "AbortError") {
         if (commandCallFailed) setWakeWordNotice(VOICE_UNAVAILABLE_MESSAGE);
@@ -4225,7 +4461,7 @@ export default function InboxPage() {
         {emails.length > 0 && <section className="glass-panel mb-8 rounded-2xl border border-[#dce4dc] bg-white/90 p-5 shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-6">
           <div className="mb-4 sm:mb-0">
             <p className="font-semibold">Voice command</p>
-            <p className="mt-1 text-sm text-[#718078]">Say next, previous, repeat, flag, skip, summarize, or stop.</p>
+            <p className="mt-1 text-sm text-[#718078]">Say full/read full, next, draft, previous, repeat, flag, skip, summarize, or stop.</p>
           </div>
           <button
             className={`flex w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold text-white transition sm:w-auto ${recording ? "bg-rose-600 hover:bg-rose-700" : "bg-[#243b30] hover:bg-[#172a21]"} disabled:cursor-wait disabled:opacity-60`}
@@ -4920,6 +5156,17 @@ export default function InboxPage() {
             <p className="triage-assistant-status">{inboxZero ? "All clear. Quiet again." : recording || wakeVADRecording ? "Listening for your command…" : wakeVADBusy ? "Transcribing your command…" : voiceBusy ? "Understanding your request…" : browserSpeechBusy ? "Speaking your response…" : isPlaying ? "Reading your email summary" : wakeWordEnabled ? "Listening for ‘Hey Mailbox’…" : "Ready when you are"}</p>
             <div className="triage-active-email"><span>ACTIVE EMAIL</span><strong>{activeEmail?.subject ?? "Select an email to begin"}</strong><p>{activeEmail?.sender ?? "Your voice queue is ready"}</p>{activeEmail && <button onClick={togglePlayback} type="button"><DashboardIcon className="triage-inline-icon" name={isPlaying ? "pause" : "play"} />{isPlaying ? "Pause summary" : "Listen to summary"}</button>}</div>
             <div className="triage-transcript"><div><strong>Live Dictation / Transcript</strong><span>{voiceResult ? voiceResult.intent : "LIVE"}</span></div><button className="triage-session-privacy-link" onClick={() => setPrivacyFlowOpen(true)} type="button">Isolated per session</button>{voiceResult && <><p className="triage-transcript-original">{voiceResult.transcript}</p><p className="triage-transcript-reply">{voiceResult.spoken_reply}</p></>}{activeEmail ? <p className="triage-transcript-reply">Spoken briefing · {currentCaption}</p> : !voiceResult ? <p className="triage-transcript-empty">Your recognized commands and translated summaries will appear here.</p> : null}</div>
+            {briefingActive && briefingCheckpoint === "awaiting-command" && activeEmail && (
+              <section className="triage-checkpoint" aria-label="Briefing command checkpoint" aria-live="polite">
+                <p>{getBriefingCheckpointPrompt(spokenLanguage, voiceVibe)}</p>
+                <div className="triage-checkpoint-actions">
+                  <button disabled={speechBusy || voiceBusy} onClick={readFullBriefingEmail} type="button">Read full</button>
+                  <button disabled={speechBusy || voiceBusy} onClick={nextBriefingEmail} type="button">Next</button>
+                  <button disabled={speechBusy || voiceBusy} onClick={stopBriefingPlayback} type="button">Stop</button>
+                </div>
+                <small>Say “full”, “next”, “repeat”, “draft”, or “stop”, or use the microphone.</small>
+              </section>
+            )}
             <div className="triage-command-chips" aria-label="Voice command shortcuts">
               <button disabled={!emails.some((email) => email.bucket === "URGENT")} onClick={() => runAssistantChip("urgent")} type="button"><DashboardIcon className="triage-inline-icon" name="flame" />Summarize Urgent</button>
               <button disabled={!activeEmail} onClick={() => runAssistantChip("draft")} type="button"><DashboardIcon className="triage-inline-icon" name="pencilSparkle" />Draft Reply</button>
@@ -5040,7 +5287,7 @@ export default function InboxPage() {
         <div
           className="reply-modal-backdrop"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setReplyModalEmailId(null);
+            if (event.target === event.currentTarget) closeReplyComposer();
           }}
         >
           <section
@@ -5060,7 +5307,7 @@ export default function InboxPage() {
               <button
                 aria-label="Close reply composer"
                 className="reply-close-button"
-                onClick={() => setReplyModalEmailId(null)}
+                onClick={closeReplyComposer}
                 type="button"
               >
                 ×
