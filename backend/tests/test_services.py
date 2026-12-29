@@ -33,6 +33,7 @@ from backend.app.services.sarvam_client import (
     _split_text_into_bulbul_sentences,
     _voice_agent_system_prompt,
     _bulbul_prosody,
+    _transcription_confidence,
 )
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
@@ -2023,6 +2024,7 @@ def test_async_saaras_and_dictate_use_pooled_multipart_requests() -> None:
         body = await request.aread()
         assert b"voice note" in body
         if request.url.path == "/speech-to-text":
+            assert b"language_code" in body and b"bn-IN" in body
             return httpx.Response(200, json={"transcript": "next"})
         assert request.url.path == "/v2/dictate"
         return httpx.Response(200, json={"text": "Please send the file."})
@@ -2031,7 +2033,7 @@ def test_async_saaras_and_dictate_use_pooled_multipart_requests() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as shared_client:
             sarvam = SarvamClient(api_key="test-key")
             transcript = await sarvam.transcribe_command_saaras_async(
-                b"voice note", "command.webm", shared_client, "audio/webm"
+                b"voice note", "command.webm", shared_client, "audio/webm", "bn-IN"
             )
             dictated = await sarvam.dictate_reply_async(
                 b"voice note", "reply.webm", "en-IN", "codemix", shared_client, "audio/webm"
@@ -2040,6 +2042,64 @@ def test_async_saaras_and_dictate_use_pooled_multipart_requests() -> None:
 
     assert asyncio.run(exercise_shared_pool()) == ("next", "Please send the file.")
     assert paths == ["/speech-to-text", "/v2/dictate"]
+
+
+def test_async_bulbul_retries_transient_service_unavailable() -> None:
+    calls = 0
+    audio = base64.b64encode(b"tts audio").decode("ascii")
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(503, json={"message": "cold start"})
+        return httpx.Response(200, json={"audios": [audio]})
+
+    async def synthesize() -> bytes:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await SarvamClient(api_key="test-key").synthesize_speech_bulbul_async(
+                "A short summary.", "en-IN", client
+            )
+
+    assert asyncio.run(synthesize()) == b"tts audio"
+    assert calls == 2
+
+
+def test_async_voice_agent_logs_provider_status_and_error_body(caplog: pytest.LogCaptureFixture) -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"message": "Sarvam request limit reached"})
+
+    async def route() -> dict[str, Any]:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await SarvamClient(api_key="test-key").route_voice_command_async(
+                "what is new", "bn-IN", [], 0, client
+            )
+
+    with caplog.at_level(logging.WARNING):
+        result = asyncio.run(route())
+
+    assert result["action"] == "speak_reply"
+    assert "status=429" in caplog.text
+    assert "Sarvam request limit reached" in caplog.text
+    assert result.get("diagnostic_code") == "SARVAM_RATE_LIMITED"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"confidence": 0.2}, 0.2),
+        ({"confidence": 85}, 0.85),
+        ({"confidence": "not-a-score"}, None),
+        ({"confidence": 1.2}, 0.012),
+        ({"confidence": 101}, None),
+        ({}, None),
+    ],
+)
+def test_stt_confidence_is_normalized_and_rejects_invalid_values(
+    payload: dict[str, Any],
+    expected: float | None,
+) -> None:
+    assert _transcription_confidence(payload) == expected
 
 
 def test_spoken_summary_cache_separates_voice_vibe_presets(monkeypatch: pytest.MonkeyPatch) -> None:

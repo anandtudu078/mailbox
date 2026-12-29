@@ -19,6 +19,7 @@ from starlette.responses import StreamingResponse
 
 from .. import db
 from ..auth import require_authenticated_user, session_id_from_request, user_id_from_request
+from ..config import settings
 from ..models import EmailRecord, PlaybackSession
 from ..services.sanitizer import sanitize_email_body
 from ..services.sarvam_client import (
@@ -36,6 +37,8 @@ from ..services.sarvam_client import (
     prepare_spoken_summary,
     reconcile_spoken_currency_amounts,
     _split_text_into_bulbul_sentences,
+    _provider_status_code,
+    _voice_diagnostic_code,
 )
 from .common import (
     _provider_response_body,
@@ -54,6 +57,7 @@ router = APIRouter(dependencies=[Depends(require_authenticated_user)])
 sarvam_client = SarvamClient()
 _AUDIO_CACHE_VERSION = f"{SPOKEN_SUMMARY_VERSION}_bulbul_v4_flash_sentence_stream"
 _MAX_AUDIO_BYTES = 10 * 1024 * 1024
+_MIN_STT_CONFIDENCE = 0.35
 _AUDIO_FILE_EXTENSIONS = {
     ".aac",
     ".aiff",
@@ -78,6 +82,26 @@ _VOICE_CUES = {
     "skip-noise": {"en-IN": "Skipping a promotional email.", "hi-IN": "प्रचार वाला ईमेल छोड़ रहा हूँ।"},
 }
 _VOICE_CUE_AUDIO_CACHE: dict[tuple[str, str, str], bytes] = {}
+
+
+def _voice_request_id(request: Request) -> str:
+    return str(getattr(request.state, "voice_request_id", "not-set"))
+
+
+def _diagnostic_status(diagnostic_code: str | None) -> int | None:
+    return {
+        "SARVAM_RATE_LIMITED": 429,
+        "SARVAM_UNAVAILABLE": 503,
+        "SARVAM_TIMEOUT": 504,
+        "SARVAM_NOT_CONFIGURED": 503,
+    }.get(diagnostic_code or "")
+
+
+def _unpack_transcription_result(result: Any) -> tuple[str, float | None]:
+    if isinstance(result, tuple) and len(result) == 2:
+        text, confidence = result
+        return str(text or ""), confidence if isinstance(confidence, (int, float)) else None
+    return str(result or ""), None
 
 
 async def _localize_voice_reply(
@@ -453,11 +477,24 @@ async def _route_voice_agent_command(
                 last_briefed_at=session.last_briefed_at,
                 **vibe_options,
             )
-        logger.info(
-            "voice timing user_id=%s llm_ms=%d provider=105b",
-            user_id,
+        diagnostic_code = routed.get("diagnostic_code")
+        upstream_status_code = routed.get("_upstream_status_code")
+        upstream_error_body = routed.get("_upstream_error_body")
+        logger.log(
+            logging.WARNING if diagnostic_code else logging.INFO,
+            "voice upstream request_id=%s turn_id=%s stage=agent locale=%s upstream_status=%s elapsed_ms=%d diagnostic_code=%s response_body=%s",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
+            normalized_language,
+            upstream_status_code or _diagnostic_status(diagnostic_code) or (200 if not diagnostic_code else "unknown"),
             int((time.perf_counter() - llm_started) * 1000),
+            diagnostic_code or "none",
+            str(upstream_error_body)[:1000] if upstream_error_body else "<none>",
         )
+        if not settings.DIAGNOSTICS_ENABLED:
+            routed.pop("diagnostic_code", None)
+        routed.pop("_upstream_status_code", None)
+        routed.pop("_upstream_error_body", None)
     is_delta_request = _is_delta_briefing_request(transcript)
     if is_delta_request and not delta_documents:
         english_reply = "You're all caught up—no new urgent emails since your last briefing."
@@ -813,7 +850,12 @@ async def dictate_email(
             cached_audio = b""
         if cached_audio:
             logger.info("audio_cache_hit")
-            logger.info("voice timing user_id=%s tts_ms=0 cache=hit", user_id)
+            logger.info(
+                "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=cache upstream_status=200 elapsed_ms=0",
+                _voice_request_id(request),
+                request.headers.get("x-voice-turn-id", "unknown")[:64],
+                normalized_language,
+            )
             return _audio_response(email_id, cached_audio, "audio/mpeg" if stream else "audio/wav")
 
     logger.info("audio_cache_miss")
@@ -832,17 +874,26 @@ async def dictate_email(
                 priority=priority,
             )
             logger.info(
-                "voice timing user_id=%s tts_ms=%d provider=bulbul first_chunk_ready=true",
-                user_id,
+                "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=200 elapsed_ms=%d first_chunk_ready=true",
+                _voice_request_id(request),
+                request.headers.get("x-voice-turn-id", "unknown")[:64],
+                normalized_language,
                 int((time.perf_counter() - tts_started) * 1000),
             )
         except SarvamConfigurationError as exc:
+            request.state.voice_diagnostic_code = "SARVAM_NOT_CONFIGURED"
             raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
         except SarvamAPIError as exc:
-            logger.exception(
-                "Briefing step Bulbul stream failed email_id=%s language=%s response_body=%s",
-                email_id,
+            diagnostic_code = _voice_diagnostic_code(exc)
+            request.state.voice_diagnostic_code = diagnostic_code
+            logger.warning(
+                "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=%s elapsed_ms=%d diagnostic_code=%s response_body=%s",
+                _voice_request_id(request),
+                request.headers.get("x-voice-turn-id", "unknown")[:64],
                 normalized_language,
+                _provider_status_code(exc) or "unknown",
+                int((time.perf_counter() - tts_started) * 1000),
+                diagnostic_code,
                 _provider_response_body(exc),
             )
             raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
@@ -901,8 +952,19 @@ async def dictate_email(
                         )
                     except Exception as exc:
                         logger.warning("Could not save streamed audio cache (%s)", type(exc).__name__)
-            except Exception:
-                logger.exception("Bulbul audio stream interrupted email_id=%s", email_id)
+            except Exception as stream_error:
+                diagnostic_code = _voice_diagnostic_code(stream_error)
+                request.state.voice_diagnostic_code = diagnostic_code
+                logger.exception(
+                    "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=%s elapsed_ms=%d diagnostic_code=%s response_body=%s stream_interrupted=true",
+                    _voice_request_id(request),
+                    request.headers.get("x-voice-turn-id", "unknown")[:64],
+                    normalized_language,
+                    _provider_status_code(stream_error) or "unknown",
+                    int((time.perf_counter() - tts_started) * 1000),
+                    diagnostic_code,
+                    _provider_response_body(stream_error),
+                )
                 raise
             finally:
                 await first_response.aclose()
@@ -911,8 +973,10 @@ async def dictate_email(
                         prefetched_audio.cancel()
                     await asyncio.gather(prefetched_audio, return_exceptions=True)
                 logger.info(
-                    "voice timing user_id=%s tts_ms=%d provider=bulbul streamed=true",
-                    user_id,
+                    "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=200 elapsed_ms=%d streamed=true",
+                    _voice_request_id(request),
+                    request.headers.get("x-voice-turn-id", "unknown")[:64],
+                    normalized_language,
                     int((time.perf_counter() - tts_started) * 1000),
                 )
 
@@ -956,30 +1020,44 @@ async def dictate_email(
                 priority=priority,
             )
     except SarvamConfigurationError as exc:
+        request.state.voice_diagnostic_code = "SARVAM_NOT_CONFIGURED"
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
-        logger.exception(
-            "Briefing step Bulbul synthesis failed email_id=%s language=%s response_body=%s",
-            email_id,
+        diagnostic_code = _voice_diagnostic_code(exc)
+        request.state.voice_diagnostic_code = diagnostic_code
+        logger.warning(
+            "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=%s elapsed_ms=%d diagnostic_code=%s response_body=%s",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
             normalized_language,
+            _provider_status_code(exc) or "unknown",
+            int((time.perf_counter() - tts_started) * 1000),
+            diagnostic_code,
             _provider_response_body(exc),
         )
         raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Email has no text to synthesize") from exc
     except Exception as exc:
+        diagnostic_code = _voice_diagnostic_code(exc)
+        request.state.voice_diagnostic_code = diagnostic_code
         logger.exception(
-            "Briefing step Bulbul synthesis failed email_id=%s language=%s response_body=%s",
-            email_id,
+            "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul elapsed_ms=%d diagnostic_code=%s response_body=%s",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
             normalized_language,
+            int((time.perf_counter() - tts_started) * 1000),
+            diagnostic_code,
             _provider_response_body(exc),
         )
         raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
     if not audio:
         raise HTTPException(status_code=502, detail="Speech synthesis returned empty audio")
     logger.info(
-        "voice timing user_id=%s tts_ms=%d provider=bulbul cache=miss",
-        user_id,
+        "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=200 elapsed_ms=%d cache=miss",
+        _voice_request_id(request),
+        request.headers.get("x-voice-turn-id", "unknown")[:64],
+        normalized_language,
         int((time.perf_counter() - tts_started) * 1000),
     )
     try:
@@ -1085,15 +1163,21 @@ async def stream_voice_cue(
 async def dictate_reply(
     request: Request,
     audio: UploadFile = File(...),
-    language_code: Literal["en-IN", "hi-IN"] = Form(default="hi-IN"),
+    language_code: str = Form(default="hi-IN"),
     mode: Literal["codemix"] = Form(default="codemix"),
     session_id: str | None = Form(default=None, min_length=1),
 ) -> dict[str, str]:
-    """Clean an uploaded reply recording into punctuated text using Dictate."""
+    """Recognize speech in the selected locale, using Dictate where supported."""
     user_id = user_id_from_request(request)
     session_id = session_id or session_id_from_request(request)
     if session_id != session_id_from_request(request):
         raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
+    try:
+        normalized_language = normalize_summary_language(language_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
+    stt_language = "hi-IN" if normalized_language == "hinglish" else normalized_language
+    stt_provider = "dictate" if stt_language in {"en-IN", "hi-IN"} else "saaras"
     content_type = (audio.content_type or "").split(";", 1)[0].strip().lower()
     extension = (audio.filename or "").rsplit(".", 1)[-1].lower()
     is_audio_file = content_type.startswith("audio/") or (
@@ -1120,37 +1204,68 @@ async def dictate_reply(
     try:
         shared_http_client = getattr(request.app.state, "sarvam_http_client", None)
         if shared_http_client is None:
-            cleaned_text = await run_in_threadpool(
-                sarvam_client.dictate_reply,
-                audio_bytes,
-                filename,
-                language_code,
-                mode,
-            )
+            if stt_provider == "dictate":
+                stt_result = await run_in_threadpool(
+                    sarvam_client.dictate_reply,
+                    audio_bytes,
+                    filename,
+                    stt_language,
+                    mode,
+                    include_confidence=True,
+                )
+            else:
+                stt_result = await run_in_threadpool(
+                    sarvam_client.transcribe_command_saaras,
+                    audio_bytes,
+                    filename,
+                    stt_language,
+                    include_confidence=True,
+                )
         else:
-            cleaned_text = await sarvam_client.dictate_reply_async(
-                audio_bytes,
-                filename,
-                language_code,
-                mode,
-                shared_http_client,
-                content_type,
-            )
+            if stt_provider == "dictate":
+                stt_result = await sarvam_client.dictate_reply_async(
+                    audio_bytes,
+                    filename,
+                    stt_language,
+                    mode,
+                    shared_http_client,
+                    content_type,
+                    include_confidence=True,
+                )
+            else:
+                stt_result = await sarvam_client.transcribe_command_saaras_async(
+                    audio_bytes,
+                    filename,
+                    shared_http_client,
+                    content_type,
+                    stt_language,
+                    include_confidence=True,
+                )
+        cleaned_text, stt_confidence = _unpack_transcription_result(stt_result)
     except SarvamConfigurationError as exc:
+        request.state.voice_diagnostic_code = "SARVAM_NOT_CONFIGURED"
         logger.info(
-            "voice timing user_id=%s stt_ms=%d provider=dictate failed=true",
-            user_id,
-            int((time.perf_counter() - stt_started) * 1000),
+            "voice upstream request_id=%s turn_id=%s stage=stt locale=%s provider=%s failed=true diagnostic_code=SARVAM_NOT_CONFIGURED",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
+            normalized_language,
+            stt_provider,
         )
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
-        logger.warning("Sarvam Dictate request failed")
-        logger.info(
-            "voice timing user_id=%s stt_ms=%d provider=dictate failed=true",
-            user_id,
+        diagnostic_code = _voice_diagnostic_code(exc)
+        request.state.voice_diagnostic_code = diagnostic_code
+        logger.warning(
+            "voice upstream request_id=%s turn_id=%s stage=stt locale=%s provider=%s upstream_status=%s elapsed_ms=%d diagnostic_code=%s",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
+            normalized_language,
+            stt_provider,
+            _provider_status_code(exc) or "unknown",
             int((time.perf_counter() - stt_started) * 1000),
+            diagnostic_code,
         )
-        raise HTTPException(status_code=502, detail="Dictation service failed") from exc
+        raise HTTPException(status_code=502, detail="Speech recognition service failed") from exc
     except ValueError as exc:
         logger.info(
             "voice timing user_id=%s stt_ms=%d provider=dictate empty=true",
@@ -1159,13 +1274,29 @@ async def dictate_reply(
         )
         raise HTTPException(status_code=422, detail="No reply text could be recognized in the audio") from exc
     except Exception as exc:
-        logger.warning("Sarvam Dictate request failed (%s)", type(exc).__name__)
-        logger.info(
-            "voice timing user_id=%s stt_ms=%d provider=dictate failed=true",
-            user_id,
+        diagnostic_code = _voice_diagnostic_code(exc)
+        request.state.voice_diagnostic_code = diagnostic_code
+        logger.exception(
+            "voice upstream request_id=%s turn_id=%s stage=stt locale=%s provider=%s failed=true elapsed_ms=%d diagnostic_code=%s",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
+            normalized_language,
+            stt_provider,
             int((time.perf_counter() - stt_started) * 1000),
+            diagnostic_code,
         )
-        raise HTTPException(status_code=502, detail="Dictation service failed") from exc
+        raise HTTPException(status_code=502, detail="Speech recognition service failed") from exc
+    if stt_confidence is not None and stt_confidence < _MIN_STT_CONFIDENCE:
+        logger.info(
+            "voice upstream request_id=%s turn_id=%s stage=stt locale=%s provider=%s upstream_status=422 elapsed_ms=%d low_confidence=true confidence=%.3f",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
+            normalized_language,
+            stt_provider,
+            int((time.perf_counter() - stt_started) * 1000),
+            stt_confidence,
+        )
+        raise HTTPException(status_code=422, detail="Speech recognition confidence is too low")
     if not cleaned_text.strip():
         logger.info(
             "voice timing user_id=%s stt_ms=%d provider=dictate empty=true",
@@ -1175,8 +1306,11 @@ async def dictate_reply(
         raise HTTPException(status_code=422, detail="No reply text could be recognized in the audio")
 
     logger.info(
-        "voice timing user_id=%s stt_ms=%d provider=dictate",
-        user_id,
+        "voice upstream request_id=%s turn_id=%s stage=stt locale=%s provider=%s upstream_status=200 elapsed_ms=%d",
+        _voice_request_id(request),
+        request.headers.get("x-voice-turn-id", "unknown")[:64],
+        normalized_language,
+        stt_provider,
         int((time.perf_counter() - stt_started) * 1000),
     )
     return {"text": cleaned_text.strip()}
@@ -1213,10 +1347,16 @@ async def voice_command(request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Could not read the voice command upload") from exc
     audio = form.get("audio")
     session_id = str(form.get("session_id") or "").strip()
+    raw_language = str(form.get("language_code") or request.headers.get("x-voice-language") or "hi-IN")
     if not session_id or len(session_id) > 64:
         raise HTTPException(status_code=422, detail="A valid session_id is required")
     if session_id != session_id_from_request(request):
         raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
+    try:
+        command_language = normalize_summary_language(raw_language)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
+    stt_language = "hi-IN" if command_language == "hinglish" else command_language
     if audio is None or not callable(getattr(audio, "read", None)):
         raise HTTPException(status_code=422, detail="An audio file is required")
 
@@ -1249,6 +1389,7 @@ async def voice_command(request: Request) -> dict[str, Any]:
                 sarvam_client.transcribe_command_saaras,
                 audio_bytes,
                 filename,
+                stt_language,
             )
         else:
             transcript = await sarvam_client.transcribe_command_saaras_async(
@@ -1256,6 +1397,7 @@ async def voice_command(request: Request) -> dict[str, Any]:
                 filename,
                 shared_http_client,
                 content_type,
+                stt_language,
             )
     except SarvamConfigurationError as exc:
         logger.info(

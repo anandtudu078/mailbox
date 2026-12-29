@@ -1,6 +1,9 @@
 """FastAPI application entry point."""
 
 import logging
+import re
+import time
+import uuid
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
@@ -50,7 +53,47 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Voice-Request-Id", "X-Voice-Diagnostic-Code"],
 )
+
+
+@app.middleware("http")
+async def log_voice_request(request, call_next):
+    """Correlate voice HTTP status and latency without logging transcripts or audio."""
+    path = request.url.path
+    if not (path.startswith("/voice/") or path.startswith("/dictate/")):
+        return await call_next(request)
+
+    supplied_id = request.headers.get("x-voice-request-id", "").strip()
+    request_id = supplied_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", supplied_id) else uuid.uuid4().hex
+    turn_id = request.headers.get("x-voice-turn-id", "unknown")[:64]
+    language = request.headers.get("x-voice-language", "unknown")[:16]
+    stage = request.headers.get("x-voice-stage", "unknown")[:24]
+    request.state.voice_request_id = request_id
+    started = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response.headers["X-Voice-Request-Id"] = request_id
+        diagnostic_code = getattr(request.state, "voice_diagnostic_code", None)
+        if diagnostic_code and settings.DIAGNOSTICS_ENABLED:
+            response.headers["X-Voice-Diagnostic-Code"] = diagnostic_code
+        return response
+    finally:
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", path)
+        logger.info(
+            "voice request request_id=%s turn_id=%s stage=%s endpoint=%s method=%s status=%d elapsed_ms=%d locale=%s",
+            request_id,
+            turn_id,
+            stage,
+            endpoint,
+            request.method,
+            status_code,
+            int((time.perf_counter() - started) * 1000),
+            language,
+        )
 
 
 @app.get("/health")

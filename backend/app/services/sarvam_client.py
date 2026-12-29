@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import wave
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from typing import Any
@@ -403,7 +403,10 @@ class SarvamClient:
             }
         if not self.api_key or (self._client is None and _completion_response is None):
             logger.warning("Sarvam Voice Agent unavailable; returning safe command fallback")
-            return _voice_agent_fallback(language=requested_language)
+            return _voice_agent_fallback(
+                language=requested_language,
+                diagnostic_code="SARVAM_NOT_CONFIGURED",
+            )
 
         messages = [
             {
@@ -556,7 +559,12 @@ class SarvamClient:
             }
         except Exception as exc:
             _log_api_failure("Sarvam Voice Agent routing", exc)
-            return _voice_agent_fallback(language=requested_language)
+            return _voice_agent_fallback(
+                language=requested_language,
+                diagnostic_code=_voice_diagnostic_code(exc),
+                upstream_status_code=_provider_status_code(exc),
+                upstream_error_body=_provider_response_body(exc),
+            )
 
     async def route_voice_command_async(
         self,
@@ -580,7 +588,10 @@ class SarvamClient:
             return _voice_agent_fallback()
         requested_vibe = normalize_voice_vibe(voice_vibe)
         if not self.api_key:
-            return _voice_agent_fallback(language=requested_language)
+            return _voice_agent_fallback(
+                language=requested_language,
+                diagnostic_code="SARVAM_NOT_CONFIGURED",
+            )
 
         safe_emails = [
             {
@@ -672,7 +683,12 @@ class SarvamClient:
             )
         except Exception as exc:
             _log_api_failure("Sarvam async Voice Agent routing", exc)
-            return _voice_agent_fallback(language=requested_language)
+            return _voice_agent_fallback(
+                language=requested_language,
+                diagnostic_code=_voice_diagnostic_code(exc),
+                upstream_status_code=_provider_status_code(exc),
+                upstream_error_body=_provider_response_body(exc),
+            )
 
     def summarize_email_105b(
         self,
@@ -1111,30 +1127,32 @@ class SarvamClient:
             raise SarvamConfigurationError("SARVAM_API_KEY is missing")
 
         _, language_code, speaker = _bulbul_profile(lang)
-        request = http_client.build_request(
-            "POST",
-            f"{_SARVAM_API_BASE_URL}/text-to-speech/stream",
-            headers={"api-subscription-key": self.api_key},
-            json={
-                "text": speech_text,
-                "language_code": language_code,
-                "model": "bulbul:v4-flash",
-                "speaker": speaker,
-                "output_audio_codec": "mp3",
-                **_bulbul_prosody(voice_vibe, priority),
-            },
-        )
         try:
-            response = await http_client.send(request, stream=True)
+            async def send_stream() -> httpx.Response:
+                request = http_client.build_request(
+                    "POST",
+                    f"{_SARVAM_API_BASE_URL}/text-to-speech/stream",
+                    headers={"api-subscription-key": self.api_key},
+                    json={
+                        "text": speech_text,
+                        "language_code": language_code,
+                        "model": "bulbul:v4-flash",
+                        "speaker": speaker,
+                        "output_audio_codec": "mp3",
+                        **_bulbul_prosody(voice_vibe, priority),
+                    },
+                )
+                return await http_client.send(request, stream=True)
+
+            response = await _request_tts_with_retry(send_stream, "Sarvam Bulbul streaming")
             if response.is_error:
                 response_body = (await response.aread()).decode("utf-8", errors="replace")
-                logger.warning(
-                    "Sarvam Bulbul streaming failed status=%d response=%s",
-                    response.status_code,
-                    response_body[:1000],
-                )
                 await response.aclose()
-                raise SarvamAPIError("Sarvam text-to-speech stream failed")
+                error = SarvamAPIError("Sarvam text-to-speech stream failed")
+                error.status_code = response.status_code
+                error.body = response_body[:1000]
+                _log_api_failure("Sarvam Bulbul streaming", error)
+                raise error
             return response
         except SarvamServiceError:
             raise
@@ -1202,17 +1220,20 @@ class SarvamClient:
             raise SarvamConfigurationError("SARVAM_API_KEY is missing")
         _, language_code, speaker = _bulbul_profile(lang)
         try:
-            response = await http_client.post(
-                f"{_SARVAM_API_BASE_URL}/text-to-speech",
-                headers={"api-subscription-key": self.api_key},
-                json={
-                    "text": text,
-                    "language_code": language_code,
-                    "model": "bulbul:v4-flash",
-                    "speaker": speaker,
-                    "output_audio_codec": "wav",
-                    **_bulbul_prosody(voice_vibe, priority),
-                },
+            response = await _request_tts_with_retry(
+                lambda: http_client.post(
+                    f"{_SARVAM_API_BASE_URL}/text-to-speech",
+                    headers={"api-subscription-key": self.api_key},
+                    json={
+                        "text": text,
+                        "language_code": language_code,
+                        "model": "bulbul:v4-flash",
+                        "speaker": speaker,
+                        "output_audio_codec": "wav",
+                        **_bulbul_prosody(voice_vibe, priority),
+                    },
+                ),
+                "Sarvam Bulbul synthesis",
             )
             response.raise_for_status()
             audio_values = response.json().get("audios")
@@ -1286,7 +1307,14 @@ class SarvamClient:
             _log_api_failure("Sarvam Bulbul synthesis", exc)
             raise SarvamAPIError("Sarvam text-to-speech request failed") from exc
 
-    def transcribe_command_saaras(self, audio_bytes: bytes, filename: str) -> str:
+    def transcribe_command_saaras(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        language_code: str = "unknown",
+        *,
+        include_confidence: bool = False,
+    ) -> str | tuple[str, float | None]:
         """Transcribe uploaded audio bytes to text with Saaras."""
         if not audio_bytes:
             raise ValueError("Audio content cannot be empty")
@@ -1298,8 +1326,11 @@ class SarvamClient:
                 file=audio_file,
                 model="saaras:v4",
                 mode="transcribe",
+                language_code=language_code,
             )
             transcript = str(_field(response, "transcript") or "").strip()
+            if include_confidence:
+                return transcript, _transcription_confidence(response)
             return transcript
         except SarvamServiceError:
             raise
@@ -1313,7 +1344,10 @@ class SarvamClient:
         filename: str,
         http_client: httpx.AsyncClient,
         content_type: str = "application/octet-stream",
-    ) -> str:
+        language_code: str = "unknown",
+        *,
+        include_confidence: bool = False,
+    ) -> str | tuple[str, float | None]:
         """Transcribe a command using Saaras through the shared HTTP pool."""
         if not audio_bytes:
             raise ValueError("Audio content cannot be empty")
@@ -1322,11 +1356,13 @@ class SarvamClient:
             audio_bytes,
             filename,
             content_type,
-            {"model": "saaras:v4", "mode": "transcribe"},
+            {"model": "saaras:v4", "mode": "transcribe", "language_code": language_code},
             http_client,
             "Sarvam Saaras transcription",
         )
         transcript = str(response_data.get("transcript") or "").strip()
+        if include_confidence:
+            return transcript, _transcription_confidence(response_data)
         return transcript
 
     async def dictate_reply_async(
@@ -1337,7 +1373,9 @@ class SarvamClient:
         mode: str,
         http_client: httpx.AsyncClient,
         content_type: str = "application/octet-stream",
-    ) -> str:
+        *,
+        include_confidence: bool = False,
+    ) -> str | tuple[str, float | None]:
         """Clean dictation through Sarvam's Dictate API and the shared pool."""
         if not audio_bytes:
             raise ValueError("Audio content cannot be empty")
@@ -1361,6 +1399,8 @@ class SarvamClient:
         cleaned_text = str(response_data.get("text") or "").strip()
         if not cleaned_text:
             raise ValueError("No reply text could be recognized in the audio")
+        if include_confidence:
+            return cleaned_text, _transcription_confidence(response_data)
         return cleaned_text
 
     async def _transcribe_audio_async(
@@ -1460,7 +1500,9 @@ class SarvamClient:
         filename: str,
         language_code: str = "hi-IN",
         mode: str = "codemix",
-    ) -> str:
+        *,
+        include_confidence: bool = False,
+    ) -> str | tuple[str, float | None]:
         """Return Dictate's cleaned, punctuated text for an uploaded reply clip."""
         if not audio_bytes:
             raise ValueError("Audio content cannot be empty")
@@ -1482,6 +1524,8 @@ class SarvamClient:
             cleaned_text = str(_field(response, "text") or "").strip()
             if not cleaned_text:
                 raise ValueError("No reply text could be recognized in the audio")
+            if include_confidence:
+                return cleaned_text, _transcription_confidence(response)
             return cleaned_text
         except SarvamServiceError:
             raise
@@ -1505,6 +1549,20 @@ def _field(value: Any, name: str) -> Any:
     if isinstance(value, Mapping):
         return value[name]
     return getattr(value, name)
+
+
+def _transcription_confidence(value: Any) -> float | None:
+    """Return a provider confidence score only when it is a valid probability."""
+    raw_confidence = value.get("confidence") if isinstance(value, Mapping) else getattr(value, "confidence", None)
+    if isinstance(raw_confidence, bool):
+        return None
+    try:
+        confidence = float(raw_confidence)
+    except (TypeError, ValueError):
+        return None
+    if 1.0 < confidence <= 100.0:
+        confidence /= 100.0
+    return confidence if 0.0 <= confidence <= 1.0 else None
 
 
 def normalize_summary_language(language: str) -> str:
@@ -1604,15 +1662,110 @@ def _split_translation_chunks(text: str, max_chars: int = 1000) -> list[str]:
     return chunks
 
 
+async def _request_tts_with_retry(
+    request: Callable[[], Awaitable[httpx.Response]],
+    operation: str,
+) -> httpx.Response:
+    """Retry only idempotent Bulbul synthesis requests on transient failures."""
+    retryable_statuses = {429, 502, 503, 504}
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        response: httpx.Response | None = None
+        try:
+            response = await request()
+            if response.status_code not in retryable_statuses or attempt == max_attempts:
+                return response
+            response_body = (await response.aread()).decode("utf-8", errors="replace")
+            logger.warning(
+                "%s transient failure attempt=%d/%d status=%d response_body=%s",
+                operation,
+                attempt,
+                max_attempts,
+                response.status_code,
+                response_body[:1000],
+            )
+            await response.aclose()
+        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            if response is not None:
+                await response.aclose()
+            if attempt == max_attempts:
+                raise
+            logger.warning(
+                "%s transient network failure attempt=%d/%d error=%s",
+                operation,
+                attempt,
+                max_attempts,
+                type(exc).__name__,
+            )
+        await asyncio.sleep(0.2 * (2 ** (attempt - 1)))
+    raise RuntimeError("Bulbul retry loop exited unexpectedly")
+
+
+def _provider_status_code(exc: BaseException) -> int | None:
+    current: BaseException | None = exc
+    while current is not None:
+        status = getattr(current, "status_code", None)
+        if status is None:
+            status = getattr(getattr(current, "response", None), "status_code", None)
+        if isinstance(status, int):
+            return status
+        current = current.__cause__
+    return None
+
+
+def _provider_response_body(exc: BaseException) -> str:
+    current: BaseException | None = exc
+    while current is not None:
+        body = getattr(current, "body", None)
+        if body is not None:
+            return str(body)[:1000]
+        response = getattr(current, "response", None)
+        if response is not None:
+            try:
+                body = response.text
+            except Exception:
+                body = None
+            if body:
+                return str(body)[:1000]
+        current = current.__cause__
+    return "<unavailable>"
+
+
+def _voice_diagnostic_code(exc: BaseException) -> str:
+    status = _provider_status_code(exc)
+    if status == 429:
+        return "SARVAM_RATE_LIMITED"
+    if status in {502, 503, 504}:
+        return "SARVAM_UNAVAILABLE"
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, httpx.TimeoutException):
+            return "SARVAM_TIMEOUT"
+        current = current.__cause__
+    return "SARVAM_UPSTREAM_ERROR"
+
+
 def _log_api_failure(operation: str, exc: Exception) -> None:
-    """Log authentication rejection distinctly without exposing the API key."""
+    """Log bounded upstream failure details without exposing request headers."""
+    status = _provider_status_code(exc)
+    response_body = _provider_response_body(exc)
     if _is_invalid_api_key_error(exc):
         logger.warning(
-            "Sarvam rejected SARVAM_API_KEY (403 invalid_api_key_error); "
-            "replace it with a valid key from dashboard.sarvam.ai."
+            "%s failed status=%s response_body=%s; Sarvam rejected SARVAM_API_KEY "
+            "(403 invalid_api_key_error); replace it with a valid key from dashboard.sarvam.ai.",
+            operation,
+            status,
+            response_body,
         )
         return
-    logger.warning("%s failed: %s", operation, exc)
+    logger.warning(
+        "%s failed status=%s diagnostic_code=%s response_body=%s error=%s",
+        operation,
+        status,
+        _voice_diagnostic_code(exc),
+        response_body,
+        exc,
+    )
 
 
 def _is_invalid_api_key_error(exc: Exception) -> bool:
@@ -1688,6 +1841,9 @@ def _parse_voice_agent_response(content: str) -> dict[str, Any] | None:
 def _voice_agent_fallback(
     spoken_reply: str | None = None,
     language: str = "en-IN",
+    diagnostic_code: str | None = None,
+    upstream_status_code: int | None = None,
+    upstream_error_body: str | None = None,
 ) -> dict[str, Any]:
     """Return a safe response when voice intent routing is unavailable."""
     language_key = normalize_summary_language(language)
@@ -1701,13 +1857,20 @@ def _voice_agent_fallback(
         }.get(fallback, fallback)
     elif language_key != "en-IN" and re.search(r"[A-Za-z]", fallback):
         fallback = _voice_action_fallback("unavailable", language_key)
-    return {
+    result = {
         "action": "speak_reply",
         "email_ids": [],
         "draft_body": None,
         "language": None,
         "spoken_reply": fallback,
     }
+    if diagnostic_code:
+        result["diagnostic_code"] = diagnostic_code
+    if upstream_status_code is not None:
+        result["_upstream_status_code"] = upstream_status_code
+    if upstream_error_body:
+        result["_upstream_error_body"] = upstream_error_body[:1000]
+    return result
 
 
 def _voice_action_fallback(action: str, language: str) -> str:

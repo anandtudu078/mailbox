@@ -276,6 +276,23 @@ def test_voice_command_is_rate_limited_per_authenticated_user(api_client) -> Non
     assert limited.status_code == 429
 
 
+def test_voice_request_id_is_returned_for_followup_turns(api_client) -> None:
+    client, _, _ = api_client
+    response = client.post(
+        "/voice/command",
+        json={"session_id": "default", "transcript": "stop", "language": "bn-IN"},
+        headers={
+            "X-Voice-Request-Id": "followup-turn-2",
+            "X-Voice-Turn-Id": "2",
+            "X-Voice-Language": "bn-IN",
+            "X-Voice-Stage": "agent",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["X-Voice-Request-Id"] == "followup-turn-2"
+
+
 @pytest.mark.parametrize(
     ("transcript", "expected_action"),
     [
@@ -1609,7 +1626,13 @@ def test_translate_and_dictate_routes_return_explicit_errors_and_clean_text(
     )
     assert missing_key.status_code == 503
 
-    def dictate_reply(audio_bytes: bytes, filename: str, language_code: str, mode: str) -> str:
+    def dictate_reply(
+        audio_bytes: bytes,
+        filename: str,
+        language_code: str,
+        mode: str,
+        **_kwargs: Any,
+    ) -> str:
         assert audio_bytes == b"voice note"
         assert filename == "reply.webm"
         assert language_code == "en-IN"

@@ -24,6 +24,7 @@ def normalize_api_key(value: str | None) -> str:
 class Settings(BaseModel):
     """Typed configuration for backend integrations and triage thresholds."""
 
+    app_env: str = "production"
     sarvam_api_key: str = ""
     resend_api_key: str = ""
     mongo_uri: str = ""
@@ -85,6 +86,11 @@ class Settings(BaseModel):
         """Return whether unsigned inbound webhooks are allowed for local development."""
         return self.allow_unsigned_webhooks
 
+    @property
+    def DIAGNOSTICS_ENABLED(self) -> bool:
+        """Expose provider diagnostic codes only in development and staging."""
+        return self.app_env.strip().lower() in {"dev", "development", "staging"}
+
 
 def load_settings() -> Settings:
     """Build settings from environment variables, falling back to defaults."""
@@ -97,6 +103,7 @@ def load_settings() -> Settings:
         )
 
     return Settings(
+        app_env=os.getenv("APP_ENV", "production"),
         sarvam_api_key=api_key,
         resend_api_key=normalize_api_key(os.getenv("RESEND_API_KEY")),
         mongo_uri=os.getenv("MONGO_URI", ""),

@@ -73,6 +73,7 @@ interface VoiceAgentResponse {
   spoken_reply: string;
   transcript: string;
   undo_expires_at?: string;
+  diagnostic_code?: string;
 }
 
 interface TranslationResult {
@@ -86,6 +87,7 @@ interface TranslationResult {
 
 interface DictateResponse {
   text: string;
+  confidence?: number;
 }
 
 interface ReplyDraftResponse {
@@ -190,7 +192,21 @@ function getMatchingTranslation(
 function localizedSpeechFallback(english: string, hindi: string, language: PlaybackLanguage): string {
   if (language === "en-IN") return english;
   if (language === "hi-IN" || language === "hinglish") return hindi;
-  return "";
+  if (english === "Paused.") {
+    const paused: Partial<Record<PlaybackLanguage, string>> = {
+      "bn-IN": "থামানো হয়েছে।",
+      "ta-IN": "நிறுத்தப்பட்டது.",
+      "te-IN": "ఆపివేయబడింది.",
+      "mr-IN": "थांबवले आहे.",
+      "gu-IN": "થોભાવવામાં આવ્યું છે.",
+      "kn-IN": "ನಿಲ್ಲಿಸಲಾಗಿದೆ.",
+      "ml-IN": "നിർത്തി.",
+      "pa-IN": "ਰੋਕ ਦਿੱਤਾ ਗਿਆ ਹੈ।",
+      "or-IN": "ଅଟକାଇ ଦିଆଗଲା।",
+    };
+    return paused[language] ?? VOICE_STATUS_COPY[language].retry;
+  }
+  return VOICE_STATUS_COPY[language].retry;
 }
 
 function getBriefingCheckpointPrompt(language: PlaybackLanguage, voiceVibe: VoiceVibe): string {
@@ -233,8 +249,21 @@ const SENSITIVE_PREVIEW_STORAGE_KEY = "mailbox_auto_blur_sensitive_previews";
 const DEFAULT_INBOUND_EMAIL_DOMAIN = process.env.NEXT_PUBLIC_INBOUND_EMAIL_DOMAIN || "yiacaliesi.resend.app";
 const PLAYBACK_SPEEDS = [1, 1.25, 1.5, 2] as const;
 const EMAIL_BODY_TTL_HOURS = 72;
-const VOICE_UNAVAILABLE_MESSAGE = "The voice assistant is unavailable right now";
-const VOICE_REQUEST_TIMEOUT_MS = 9000;
+const VOICE_REQUEST_TIMEOUT_MS = 45_000;
+const VOICE_STATUS_COPY: Record<PlaybackLanguage, { retry: string; unavailable: string }> = {
+  "en-IN": { retry: "I didn't catch that. Please try again.", unavailable: "Voice assistance is temporarily unavailable. Please try again shortly." },
+  "hi-IN": { retry: "समझ नहीं आया। कृपया फिर से बोलें।", unavailable: "वॉइस सहायता अभी उपलब्ध नहीं है। कृपया थोड़ी देर बाद फिर कोशिश करें।" },
+  hinglish: { retry: "Samajh nahi aaya. Please ek baar phir boliye.", unavailable: "Voice help abhi available nahi hai. Thodi der baad phir try karein." },
+  "bn-IN": { retry: "শুনতে পারিনি। অনুগ্রহ করে আবার বলুন।", unavailable: "ভয়েস সহায়তা সাময়িকভাবে উপলভ্য নয়। কিছুক্ষণ পরে আবার চেষ্টা করুন।" },
+  "ta-IN": { retry: "சரியாகக் கேட்கவில்லை. மீண்டும் சொல்லுங்கள்.", unavailable: "குரல் உதவி தற்காலிகமாகக் கிடைக்கவில்லை. சிறிது நேரம் கழித்து முயற்சிக்கவும்." },
+  "te-IN": { retry: "సరిగ్గా వినలేకపోయాను. దయచేసి మళ్లీ చెప్పండి.", unavailable: "వాయిస్ సహాయం తాత్కాలికంగా అందుబాటులో లేదు. కొద్దిసేపటి తర్వాత ప్రయత్నించండి." },
+  "mr-IN": { retry: "मला नीट ऐकू आले नाही. कृपया पुन्हा बोला.", unavailable: "व्हॉइस सहाय्य तात्पुरते उपलब्ध नाही. कृपया थोड्या वेळाने पुन्हा प्रयत्न करा." },
+  "gu-IN": { retry: "બરાબર સંભળાયું નહીં. કૃપા કરીને ફરી બોલો.", unavailable: "વૉઇસ સહાય અત્યારે ઉપલબ્ધ નથી. થોડી વાર પછી ફરી પ્રયાસ કરો." },
+  "kn-IN": { retry: "ಸರಿಯಾಗಿ ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಹೇಳಿ.", unavailable: "ಧ್ವನಿ ಸಹಾಯ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ." },
+  "ml-IN": { retry: "വ്യക്തമായി കേൾക്കാനായില്ല. ദയവായി വീണ്ടും പറയൂ.", unavailable: "ശബ്ദസഹായം താൽക്കാലികമായി ലഭ്യമല്ല. കുറച്ച് കഴിഞ്ഞ് വീണ്ടും ശ്രമിക്കുക." },
+  "pa-IN": { retry: "ਮੈਨੂੰ ਠੀਕ ਤਰ੍ਹਾਂ ਸੁਣਾਈ ਨਹੀਂ ਦਿੱਤਾ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕਹੋ।", unavailable: "ਵੌਇਸ ਸਹਾਇਤਾ ਕੁਝ ਸਮੇਂ ਲਈ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਥੋੜ੍ਹੀ ਦੇਰ ਬਾਅਦ ਕੋਸ਼ਿਸ਼ ਕਰੋ।" },
+  "or-IN": { retry: "ମୁଁ ଠିକ୍ ଭାବେ ଶୁଣିପାରିଲି ନାହିଁ। ଦୟାକରି ପୁଣି କୁହନ୍ତୁ।", unavailable: "ଭଏସ୍ ସହାୟତା ସାମୟିକ ଭାବେ ଉପଲବ୍ଧ ନାହିଁ। କିଛି ସମୟ ପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।" },
+};
 const EMPTY_COUNTS: Record<Bucket, number> = {
   URGENT: 0,
   UNCERTAIN: 0,
@@ -368,6 +397,45 @@ async function responseError(response: Response): Promise<string> {
     return String(body.detail);
   }
   return `Request failed (${response.status})`;
+}
+
+class VoiceRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly diagnosticCode?: string,
+    readonly requestId?: string,
+  ) {
+    super(message);
+    this.name = "VoiceRequestError";
+  }
+}
+
+async function voiceResponseError(response: Response): Promise<VoiceRequestError> {
+  return new VoiceRequestError(
+    await responseError(response),
+    response.status,
+    response.headers.get("X-Voice-Diagnostic-Code") ?? undefined,
+    response.headers.get("X-Voice-Request-Id") ?? undefined,
+  );
+}
+
+function localizedVoiceUnavailableMessage(language: PlaybackLanguage, error?: unknown): string {
+  const message = VOICE_STATUS_COPY[language].unavailable;
+  if (process.env.NODE_ENV === "production" && process.env.NEXT_PUBLIC_APP_ENV !== "staging") return message;
+  const voiceError = error instanceof VoiceRequestError ? error : null;
+  const diagnosticCode = voiceError?.diagnosticCode
+    ?? (voiceError?.status ? `HTTP_${voiceError.status}` : (error as Error | undefined)?.name === "TimeoutError" ? "CLIENT_TIMEOUT" : "VOICE_REQUEST_FAILED");
+  const requestId = voiceError?.requestId;
+  return `${message} (${diagnosticCode}${requestId ? ` · ${requestId}` : ""})`;
+}
+
+function isVoiceUnavailableNotice(notice: string): boolean {
+  return Object.values(VOICE_STATUS_COPY).some(({ unavailable }) => notice.startsWith(unavailable));
+}
+
+function createVoiceRequestId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `voice-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 async function withRequestTimeout<T>(
@@ -587,6 +655,7 @@ export default function InboxPage() {
   const audioRequestControllerRef = useRef<AbortController | null>(null);
   const voiceTurnIdRef = useRef(0);
   const voiceCommandControllerRef = useRef<AbortController | null>(null);
+  const voiceSttControllerRef = useRef<AbortController | null>(null);
   const replyDictationRequestIdRef = useRef(0);
   const voiceTranscriptTimeoutRef = useRef<number | null>(null);
   const voiceOrbRef = useRef<HTMLDivElement | null>(null);
@@ -645,9 +714,48 @@ export default function InboxPage() {
     return fetch(input, { ...init, headers });
   }, []);
 
+  async function trackedVoiceFetch(
+    input: RequestInfo | URL,
+    init: RequestInit,
+    stage: "stt" | "agent" | "tts" | "dictate" | "cue",
+    turnId: number,
+    locale: string,
+  ): Promise<Response> {
+    const requestId = createVoiceRequestId();
+    const headers = new Headers(init.headers);
+    headers.set("X-Voice-Request-Id", requestId);
+    headers.set("X-Voice-Turn-Id", String(turnId));
+    headers.set("X-Voice-Language", locale);
+    headers.set("X-Voice-Stage", stage);
+    const startedAt = performance.now();
+    console.info("[voice] request start", { requestId, turnId, stage, locale });
+    try {
+      const response = await authorizedFetch(input, { ...init, headers });
+      console.info("[voice] request complete", {
+        requestId: response.headers.get("X-Voice-Request-Id") ?? requestId,
+        turnId,
+        stage,
+        locale,
+        status: response.status,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      });
+      return response;
+    } catch (requestError) {
+      console.warn("[voice] request failed", {
+        requestId,
+        turnId,
+        stage,
+        locale,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        error: requestError instanceof Error ? requestError.name : "unknown",
+      });
+      throw requestError;
+    }
+  }
+
   const clearVoiceUnavailableNotice = useCallback(() => {
-    setWakeWordNotice((notice) => notice === VOICE_UNAVAILABLE_MESSAGE ? "" : notice);
-    setError((currentError) => currentError === VOICE_UNAVAILABLE_MESSAGE ? "" : currentError);
+    setWakeWordNotice((notice) => isVoiceUnavailableNotice(notice) ? "" : notice);
+    setError((currentError) => isVoiceUnavailableNotice(currentError) ? "" : currentError);
   }, []);
 
   function clearVoiceTranscript() {
@@ -694,9 +802,18 @@ export default function InboxPage() {
         async (signal) => {
           const response = await authorizedFetch(
             `${API_BASE}/voice/cue/${encodeURIComponent(cueId)}?lang=${encodeURIComponent(language)}`,
-            { cache: "force-cache", signal },
+            {
+              cache: "force-cache",
+              signal,
+              headers: {
+                "X-Voice-Request-Id": createVoiceRequestId(),
+                "X-Voice-Turn-Id": String(voiceTurnIdRef.current),
+                "X-Voice-Language": language,
+                "X-Voice-Stage": "cue",
+              },
+            },
           );
-          if (!response.ok) throw new Error(await responseError(response));
+          if (!response.ok) throw await voiceResponseError(response);
           const blob = await response.blob();
           if (!blob.size) throw new Error("Bulbul returned an empty cue");
           return blob;
@@ -1080,6 +1197,8 @@ export default function InboxPage() {
       voiceTurnIdRef.current += 1;
       voiceCommandControllerRef.current?.abort();
       voiceCommandControllerRef.current = null;
+      voiceSttControllerRef.current?.abort();
+      voiceSttControllerRef.current = null;
       replyDictationRequestIdRef.current += 1;
       if (briefingAdvanceTimeoutRef.current !== null) {
         window.clearTimeout(briefingAdvanceTimeoutRef.current);
@@ -1333,25 +1452,29 @@ export default function InboxPage() {
         }
 
         if (!disposed && turnId === voiceTurnIdRef.current) setWakeWordStatus("transcribing");
+        voiceSttControllerRef.current?.abort();
         requestController = new AbortController();
+        voiceSttControllerRef.current = requestController;
         const file = new File([blob], `wake-command.${audioExtension(blob.type)}`, {
           type: blob.type || "audio/webm",
         });
         const form = new FormData();
         form.append("audio", file);
-        form.append("language_code", languageModeRef.current === "hi-IN" || languageModeRef.current === "hinglish" ? "hi-IN" : "en-IN");
+        form.append("language_code", languageModeRef.current);
         form.append("mode", "codemix");
         form.append("session_id", currentSessionId);
         const transcription = await withRequestTimeout(
           VOICE_REQUEST_TIMEOUT_MS,
           async (signal) => {
-            const response = await authorizedFetch(`${API_BASE}/voice/dictate`, {
-              method: "POST",
-              body: form,
-              signal,
-            });
+            const response = await trackedVoiceFetch(
+              `${API_BASE}/voice/dictate`,
+              { method: "POST", body: form, signal },
+              "stt",
+              turnId,
+              languageModeRef.current,
+            );
             if (!response.ok && response.status !== 422) {
-              throw new Error(await responseError(response));
+              throw await voiceResponseError(response);
             }
             return {
               status: response.status,
@@ -1415,12 +1538,12 @@ export default function InboxPage() {
 
         if (!transcript) {
           setLastSaarasTranscript("Didn't catch that");
-          setWakeWordNotice("Didn't catch that — try again?");
+          setWakeWordNotice(VOICE_STATUS_COPY[languageModeRef.current].retry);
           if (!wakeCommandRetryUsedRef.current) {
             wakeCommandRetryUsedRef.current = true;
             setWakeWordPhase("paused");
             await speakBrowserText(
-              localizedSpeechFallback("I didn't catch that. Please say your command once more.", "समझ नहीं आया। कृपया अपना आदेश एक बार फिर कहें।", languageModeRef.current),
+              VOICE_STATUS_COPY[languageModeRef.current].retry,
               languageModeRef.current,
             );
             if (!disposed && wakeWordEnabledRef.current && turnId === voiceTurnIdRef.current) {
@@ -1442,7 +1565,7 @@ export default function InboxPage() {
           } else {
             setWakeWordPhase("wake");
             setWakeWordStatus("listening");
-            setWakeWordNotice("Didn't catch that. Say 'Hey Mailbox' to try again.");
+            setWakeWordNotice(`${VOICE_STATUS_COPY[languageModeRef.current].retry} Say 'Hey Mailbox' to try again.`);
           }
           return;
         }
@@ -1458,7 +1581,7 @@ export default function InboxPage() {
         if (!disposed && (!wakeWordEnabledRef.current || turnId !== voiceTurnIdRef.current)) return;
         if (!disposed && (transcriptionError as Error)?.name !== "AbortError") {
           console.error("[wake-vad] transcription failed", transcriptionError);
-          setWakeWordNotice(VOICE_UNAVAILABLE_MESSAGE);
+          setWakeWordNotice(localizedVoiceUnavailableMessage(languageModeRef.current, transcriptionError));
           if (mode === "barge") {
             setWakeWordStatus("speaking");
           } else {
@@ -1467,6 +1590,7 @@ export default function InboxPage() {
           }
         }
       } finally {
+        if (voiceSttControllerRef.current === requestController) voiceSttControllerRef.current = null;
         requestController = null;
         processingAudio = false;
         if (!disposed && turnId === voiceTurnIdRef.current) setWakeVADBusy(false);
@@ -1498,6 +1622,8 @@ export default function InboxPage() {
         const turnId = ++voiceTurnIdRef.current;
         voiceCommandControllerRef.current?.abort();
         voiceCommandControllerRef.current = null;
+        voiceSttControllerRef.current?.abort();
+        voiceSttControllerRef.current = null;
         setWakeWordNotice("");
         clearVoiceUnavailableNotice();
         clearVoiceTranscript();
@@ -1913,6 +2039,8 @@ export default function InboxPage() {
       audioRequestControllerRef.current = null;
       voiceCommandControllerRef.current?.abort();
       voiceCommandControllerRef.current = null;
+      voiceSttControllerRef.current?.abort();
+      voiceSttControllerRef.current = null;
       voiceTurnIdRef.current += 1;
       if (voiceTranscriptTimeoutRef.current !== null) {
         window.clearTimeout(voiceTranscriptTimeoutRef.current);
@@ -2354,8 +2482,14 @@ export default function InboxPage() {
     return withRequestTimeout(
       VOICE_REQUEST_TIMEOUT_MS,
       async (signal) => {
-        const response = await authorizedFetch(getBriefingAudioUrl(email, language, position), { signal });
-        if (!response.ok) throw new Error(await responseError(response));
+        const response = await trackedVoiceFetch(
+          getBriefingAudioUrl(email, language, position),
+          { signal },
+          "tts",
+          voiceTurnIdRef.current,
+          language,
+        );
+        if (!response.ok) throw await voiceResponseError(response);
         const audio = await response.blob();
         if (!audio.size) throw new Error("Speech synthesis returned empty audio");
         clearVoiceUnavailableNotice();
@@ -2544,8 +2678,14 @@ export default function InboxPage() {
         audioBlob = await withRequestTimeout(
           VOICE_REQUEST_TIMEOUT_MS,
           async (signal) => {
-            const response = await authorizedFetch(getFullEmailAudioUrl(email, requestedLanguage), { signal });
-            if (!response.ok) throw new Error(await responseError(response));
+            const response = await trackedVoiceFetch(
+              getFullEmailAudioUrl(email, requestedLanguage),
+              { signal },
+              "tts",
+              voiceTurnIdRef.current,
+              requestedLanguage,
+            );
+            if (!response.ok) throw await voiceResponseError(response);
             const audio = await response.blob();
             if (!audio.size) throw new Error("Speech synthesis returned empty audio");
             clearVoiceUnavailableNotice();
@@ -2606,8 +2746,9 @@ export default function InboxPage() {
       player.onerror = () => {
         if (audioRef.current !== player || activePlaybackTurnRef.current.sequence !== playbackTurnId) return;
         setPlaybackPhase(playbackTurnId, "idle");
-        setWakeWordNotice(VOICE_UNAVAILABLE_MESSAGE);
-        setError("Could not load this email's audio. Please try again.");
+        const unavailable = localizedVoiceUnavailableMessage(requestedLanguage);
+        setWakeWordNotice(unavailable);
+        setError(unavailable);
         if (audioUrl.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
         if (audioUrlRef.current === audioUrl) audioUrlRef.current = null;
         audioRef.current = null;
@@ -2621,8 +2762,9 @@ export default function InboxPage() {
       if (requestId === audioRequestIdRef.current) {
         setPlaybackPhase(playbackTurnId, "idle");
         if ((playError as Error)?.name !== "AbortError") {
-          setWakeWordNotice(VOICE_UNAVAILABLE_MESSAGE);
-          setError(playError instanceof Error ? playError.message : "Could not play this email.");
+          const unavailable = localizedVoiceUnavailableMessage(requestedLanguage, playError);
+          setWakeWordNotice(unavailable);
+          setError(unavailable);
           if (briefingActiveRef.current && queuePosition !== undefined && playbackBriefingRunId !== null) {
             void awaitBriefingCheckpoint(email.id, playbackBriefingRunId, false);
           }
@@ -3226,36 +3368,51 @@ export default function InboxPage() {
         };
       } else {
         voiceCommandControllerRef.current?.abort();
+        voiceSttControllerRef.current?.abort();
+        voiceSttControllerRef.current = null;
         const commandController = new AbortController();
         voiceCommandControllerRef.current = commandController;
         try {
           result = await withRequestTimeout(
             VOICE_REQUEST_TIMEOUT_MS,
             async (signal) => {
-              const response = await authorizedFetch(`${API_BASE}/voice/command`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  session_id: sessionId,
-                  transcript,
-                  language: spokenLanguage,
-                  voice_vibe: voiceVibeRef.current,
-                  active_email_id: activeEmailId,
-                  pending_draft: pendingDraft,
-                }),
-                signal,
-              });
-              if (!response.ok) throw new Error(await responseError(response));
-              return await response.json() as VoiceAgentResponse;
+              const response = await trackedVoiceFetch(
+                `${API_BASE}/voice/command`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    session_id: sessionId,
+                    transcript,
+                    language: spokenLanguage,
+                    voice_vibe: voiceVibeRef.current,
+                    active_email_id: activeEmailId,
+                    pending_draft: pendingDraft,
+                  }),
+                  signal,
+                },
+                "agent",
+                turnId,
+                spokenLanguage,
+              );
+              if (!response.ok) throw await voiceResponseError(response);
+              const routed = await response.json() as VoiceAgentResponse;
+              if (routed.diagnostic_code) {
+                setWakeWordNotice(localizedVoiceUnavailableMessage(
+                  spokenLanguage,
+                  new VoiceRequestError("", response.status, routed.diagnostic_code, response.headers.get("X-Voice-Request-Id") ?? undefined),
+                ));
+              }
+              return routed;
             },
             commandController.signal,
           );
           if (turnId !== voiceTurnIdRef.current) return;
-          clearVoiceUnavailableNotice();
+          if (!result.diagnostic_code) clearVoiceUnavailableNotice();
         } catch (requestError) {
           voiceApiFailed = true;
           if (turnId === voiceTurnIdRef.current && (requestError as Error)?.name !== "AbortError") {
-            setWakeWordNotice(VOICE_UNAVAILABLE_MESSAGE);
+            setWakeWordNotice(localizedVoiceUnavailableMessage(spokenLanguage, requestError));
           }
           throw requestError;
         } finally {
@@ -3539,9 +3696,7 @@ export default function InboxPage() {
       console.log("[wake-vad] action executed", result.action);
     } catch (commandError) {
       if (turnId === voiceTurnIdRef.current && !voiceApiFailed && (commandError as Error)?.name !== "AbortError") {
-        setWakeWordNotice(commandError instanceof Error
-          ? commandError.message
-          : "Could not complete that voice command.");
+        setWakeWordNotice(VOICE_STATUS_COPY[spokenLanguage].retry);
       }
     } finally {
       if (turnId === voiceTurnIdRef.current) {
@@ -3560,6 +3715,8 @@ export default function InboxPage() {
       voiceTurnIdRef.current += 1;
       voiceCommandControllerRef.current?.abort();
       voiceCommandControllerRef.current = null;
+      voiceSttControllerRef.current?.abort();
+      voiceSttControllerRef.current = null;
       clearVoiceTranscript();
       setWakeVADRecording(false);
       setWakeVADBusy(false);
@@ -3599,6 +3756,7 @@ export default function InboxPage() {
   async function uploadDictateReply(email: EmailRecord, recording: Blob | File) {
     if (!sessionId) return;
     const requestId = ++replyDictationRequestIdRef.current;
+    const replyLanguage = (replyLanguages[email.id] ?? "hi-IN") as PlaybackLanguage;
     setDictatingIds((current) => ({ ...current, [email.id]: true }));
     setReplyError("");
     clearVoiceUnavailableNotice();
@@ -3610,25 +3768,31 @@ export default function InboxPage() {
           });
       const form = new FormData();
       form.append("audio", file);
-      form.append("language_code", replyLanguages[email.id] ?? "hi-IN");
+      form.append("language_code", replyLanguage);
       form.append("mode", "codemix");
       form.append("session_id", sessionId);
       const result = await withRequestTimeout(
         VOICE_REQUEST_TIMEOUT_MS,
         async (signal) => {
-          const response = await authorizedFetch(`${API_BASE}/voice/dictate`, {
-            method: "POST",
-            body: form,
-            signal,
-          });
-          if (!response.ok) throw new Error(await responseError(response));
-          return await response.json() as DictateResponse;
+          const response = await trackedVoiceFetch(
+            `${API_BASE}/voice/dictate`,
+            { method: "POST", body: form, signal },
+            "dictate",
+            voiceTurnIdRef.current,
+            replyLanguage,
+          );
+          if (!response.ok) throw await voiceResponseError(response);
+          const dictateResult = await response.json() as DictateResponse;
+          if (!dictateResult.text.trim() || (dictateResult.confidence !== undefined && dictateResult.confidence < 0.35)) {
+            throw new VoiceRequestError("", 422);
+          }
+          return dictateResult;
         },
       );
       if (requestId !== replyDictationRequestIdRef.current) return;
       clearVoiceUnavailableNotice();
-      setLastSaarasTranscript(result.text.trim() || "Didn't catch that");
-      setReplyTexts((current) => ({ ...current, [email.id]: result.text }));
+      setLastSaarasTranscript(result.text.trim());
+      setReplyTexts((current) => ({ ...current, [email.id]: result.text.trim() }));
       setReplyDrafts((current) => {
         const next = { ...current };
         delete next[email.id];
@@ -3636,7 +3800,9 @@ export default function InboxPage() {
       });
     } catch (dictateError) {
       if (requestId === replyDictationRequestIdRef.current) {
-        setReplyError(dictateError instanceof Error ? dictateError.message : "Could not clean this reply recording.");
+        setReplyError(dictateError instanceof VoiceRequestError && dictateError.status === 422
+          ? VOICE_STATUS_COPY[replyLanguage].retry
+          : localizedVoiceUnavailableMessage(replyLanguage, dictateError));
       }
     } finally {
       if (requestId === replyDictationRequestIdRef.current) {
@@ -3691,6 +3857,8 @@ export default function InboxPage() {
     const turnId = ++voiceTurnIdRef.current;
     let commandCallFailed = false;
     voiceCommandControllerRef.current?.abort();
+    voiceSttControllerRef.current?.abort();
+    voiceSttControllerRef.current = null;
     const commandController = new AbortController();
     voiceCommandControllerRef.current = commandController;
     setVoiceBusy(true);
@@ -3704,7 +3872,7 @@ export default function InboxPage() {
       });
       const form = new FormData();
       form.append("audio", audioFile);
-      form.append("language_code", spokenLanguage === "en-IN" ? "en-IN" : "hi-IN");
+      form.append("language_code", spokenLanguage);
       form.append("mode", "codemix");
       form.append("session_id", sessionId);
       let result: DictateResponse;
@@ -3712,13 +3880,19 @@ export default function InboxPage() {
         result = await withRequestTimeout(
           VOICE_REQUEST_TIMEOUT_MS,
           async (signal) => {
-            const response = await authorizedFetch(`${API_BASE}/voice/dictate`, {
-              method: "POST",
-              body: form,
-              signal,
-            });
-            if (!response.ok) throw new Error(await responseError(response));
-            return await response.json() as DictateResponse;
+            const response = await trackedVoiceFetch(
+              `${API_BASE}/voice/dictate`,
+              { method: "POST", body: form, signal },
+              "stt",
+              turnId,
+              spokenLanguage,
+            );
+            if (!response.ok) throw await voiceResponseError(response);
+            const dictateResult = await response.json() as DictateResponse;
+            if (dictateResult.confidence !== undefined && dictateResult.confidence < 0.35) {
+              throw new VoiceRequestError("", 422);
+            }
+            return dictateResult;
           },
           commandController.signal,
         );
@@ -3729,13 +3903,17 @@ export default function InboxPage() {
       if (turnId !== voiceTurnIdRef.current) return;
       clearVoiceUnavailableNotice();
       const transcript = result.text.trim();
-      if (!transcript) throw new Error("No speech could be recognized in the audio");
+      if (!transcript) throw new VoiceRequestError("", 422);
       setLastSaarasTranscript(transcript);
       await handleWakeWordInstruction(transcript, turnId);
     } catch (voiceError) {
       if (turnId === voiceTurnIdRef.current && (voiceError as Error)?.name !== "AbortError") {
-        if (commandCallFailed) setWakeWordNotice(VOICE_UNAVAILABLE_MESSAGE);
-        setError(voiceError instanceof Error ? voiceError.message : "Could not process the voice command.");
+        const isRetryableTranscript = voiceError instanceof VoiceRequestError && voiceError.status === 422;
+        const message = isRetryableTranscript
+          ? VOICE_STATUS_COPY[spokenLanguage].retry
+          : localizedVoiceUnavailableMessage(spokenLanguage, voiceError);
+        if (commandCallFailed || isRetryableTranscript) setWakeWordNotice(message);
+        setError(message);
       }
     } finally {
       if (voiceCommandControllerRef.current === commandController) {
