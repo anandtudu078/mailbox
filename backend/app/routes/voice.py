@@ -34,6 +34,7 @@ from ..services.sarvam_client import (
     normalize_summary_language,
     normalize_voice_vibe,
     prepare_spoken_summary,
+    reconcile_spoken_currency_amounts,
     _split_text_into_bulbul_sentences,
 )
 from .common import (
@@ -705,6 +706,8 @@ async def dictate_email(
 
     try:
         normalized_language = normalize_summary_language(lang)
+        normalized_vibe = normalize_voice_vibe(voice_vibe)
+        priority = str(document.get("bucket") or "FYI").strip().upper()
         if full:
             speech_text = normalize_full_email_text(str(document.get("body_clean") or ""))
             if not speech_text:
@@ -734,13 +737,33 @@ async def dictate_email(
                 sarvam_client,
                 getattr(request.app.state, "sarvam_http_client", None),
                 inspect_noise=inspect_noise and str(document.get("bucket") or "").upper() == "NOISE",
-                voice_vibe=normalize_voice_vibe(voice_vibe),
+                voice_vibe=normalized_vibe,
             )
             speech_text = normalize_spoken_text(
-                prepare_spoken_summary(str(briefing.get("spoken_summary") or ""))
+                prepare_spoken_summary(
+                    str(briefing.get("spoken_summary") or ""), normalized_vibe
+                )
             )
+            source_context = "\n".join(
+                str(value)
+                for value in (
+                    document.get("sender"),
+                    document.get("subject"),
+                    document.get("body_clean"),
+                    document.get("attachment_text"),
+                )
+                if value
+            )
+            extracted_entities = document.get("extracted_entities")
+            if isinstance(extracted_entities, dict):
+                source_context += "\n" + "\n".join(
+                    str(value) for value in extracted_entities.get("amounts", [])
+                ) if isinstance(extracted_entities.get("amounts"), list) else ""
+            speech_text = reconcile_spoken_currency_amounts(speech_text, source_context)
             if position is not None:
-                speech_text = add_briefing_transition(speech_text, position, normalized_language)
+                speech_text = add_briefing_transition(
+                    speech_text, position, normalized_language, normalized_vibe
+                )
             if not speech_text or len(speech_text) > 250:
                 logger.error("Refusing invalid Bulbul input from spoken_summary (chars=%d)", len(speech_text))
                 raise HTTPException(status_code=500, detail="Could not prepare a safe spoken summary")
@@ -773,7 +796,11 @@ async def dictate_email(
         raise HTTPException(status_code=502, detail="Briefing service failed") from exc
 
     audio_format = "mp3_stream" if stream else "wav"
-    cache_email_id = f"{email_id}:full:{audio_format}" if full else f"{email_id}:{audio_format}"
+    cache_email_id = (
+        f"{email_id}:full:{audio_format}:vibe:{normalized_vibe}:priority:{priority}"
+        if full
+        else f"{email_id}:{audio_format}:vibe:{normalized_vibe}:priority:{priority}"
+    )
     cache_key = _audio_cache_key(cache_email_id, normalized_language, speech_text)
     audio_cache = document.get("audio_cache")
     cached_audio_base64 = (
@@ -798,7 +825,11 @@ async def dictate_email(
         try:
             tts_started = time.perf_counter()
             first_response = await sarvam_client.open_bulbul_stream(
-                stream_chunks[0], normalized_language, http_client
+                stream_chunks[0],
+                normalized_language,
+                http_client,
+                voice_vibe=normalized_vibe,
+                priority=priority,
             )
             logger.info(
                 "voice timing user_id=%s tts_ms=%d provider=bulbul first_chunk_ready=true",
@@ -824,7 +855,11 @@ async def dictate_email(
 
             async def collect_sentence_audio(sentence: str) -> bytes:
                 response = await sarvam_client.open_bulbul_stream(
-                    sentence, normalized_language, http_client
+                    sentence,
+                    normalized_language,
+                    http_client,
+                    voice_vibe=normalized_vibe,
+                    priority=priority,
                 )
                 try:
                     return b"".join([chunk async for chunk in response.aiter_bytes() if chunk])
@@ -905,9 +940,21 @@ async def dictate_email(
                 if full
                 else sarvam_client.synthesize_speech_bulbul
             )
-            audio = await run_in_threadpool(sync_synthesize, speech_text, normalized_language)
+            audio = await run_in_threadpool(
+                sync_synthesize,
+                speech_text,
+                normalized_language,
+                voice_vibe=normalized_vibe,
+                priority=priority,
+            )
         else:
-            audio = await synthesize(speech_text, normalized_language, http_client)
+            audio = await synthesize(
+                speech_text,
+                normalized_language,
+                http_client,
+                voice_vibe=normalized_vibe,
+                priority=priority,
+            )
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:

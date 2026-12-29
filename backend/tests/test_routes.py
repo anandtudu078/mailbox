@@ -173,14 +173,14 @@ def api_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         inbox.sarvam_client,
         "summarize_email_105b",
-        lambda _sender, subject, _body, _language="en", _priority="FYI": {
+        lambda _sender, subject, _body, _language="en", _priority="FYI", **_kwargs: {
             "summary": f"Summary for {subject}.",
             "spoken_summary": f"Summary for {subject}.",
             "action_item": None,
             "deadline": None,
         },
     )
-    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", lambda *_: b"audio")
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", lambda *_, **__: b"audio")
     monkeypatch.setattr(
         voice.sarvam_client,
         "transcribe_command_saaras",
@@ -584,7 +584,7 @@ def test_full_email_audio_is_explicit_session_scoped_and_translated(
     monkeypatch.setattr(
         voice.sarvam_client,
         "synthesize_speech_bulbul",
-        lambda text, language: speech_calls.append((text, language)) or b"summary-audio",
+        lambda text, language, **_kwargs: speech_calls.append((text, language)) or b"summary-audio",
     )
     monkeypatch.setattr(
         voice.sarvam_client,
@@ -594,7 +594,7 @@ def test_full_email_audio_is_explicit_session_scoped_and_translated(
     monkeypatch.setattr(
         voice.sarvam_client,
         "synthesize_full_email_bulbul",
-        lambda text, language: speech_calls.append((text, language)) or b"full-audio",
+        lambda text, language, **_kwargs: speech_calls.append((text, language)) or b"full-audio",
     )
 
     summary_response = client.get(
@@ -728,7 +728,9 @@ def test_streamed_bulbul_route_returns_mp3_chunks_and_caches_audio(
         async def aclose(self) -> None:
             return None
 
-    async def open_stream(text: str, language: str, _http_client: Any) -> FakeAudioStream:
+    async def open_stream(
+        text: str, language: str, _http_client: Any, **_kwargs: Any
+    ) -> FakeAudioStream:
         requested.append((text, language))
         return FakeAudioStream()
 
@@ -806,7 +808,9 @@ def test_streamed_bulbul_synthesizes_each_summary_sentence_separately(
         async def aclose(self) -> None:
             return None
 
-    async def open_stream(text: str, _language: str, _http_client: Any) -> FakeAudioStream:
+    async def open_stream(
+        text: str, _language: str, _http_client: Any, **_kwargs: Any
+    ) -> FakeAudioStream:
         requested.append(text)
         return FakeAudioStream(text)
 
@@ -1595,7 +1599,7 @@ def test_translate_and_dictate_routes_return_explicit_errors_and_clean_text(
     )
     assert failed_translation.status_code == 502
 
-    def missing_api_key(*_args: Any) -> str:
+    def missing_api_key(*_args: Any, **_kwargs: Any) -> str:
         raise SarvamConfigurationError("SARVAM_API_KEY is missing")
 
     monkeypatch.setattr(voice.sarvam_client, "dictate_reply", missing_api_key)
@@ -1648,7 +1652,7 @@ def test_bulbul_ignores_client_text_and_speaks_only_a_server_summary(
     calls: list[tuple[str, str]] = []
     summary_calls: list[tuple[str, str, str, str, str]] = []
 
-    def synthesize(text: str, language: str) -> bytes:
+    def synthesize(text: str, language: str, **_kwargs: Any) -> bytes:
         calls.append((text, language))
         return b"translated audio"
 
@@ -1705,10 +1709,10 @@ def test_queue_position_cue_is_opt_in_for_briefing_audio(
     stored = ingest_test_email(client, message_id="position-cue-test")
     speech_inputs: list[tuple[str, str]] = []
 
-    async def get_summary(*_args) -> dict[str, str]:
+    async def get_summary(*_args, **_kwargs: Any) -> dict[str, str]:
         return {"spoken_summary": "Google sent an update today."}
 
-    def synthesize(text: str, language: str) -> bytes:
+    def synthesize(text: str, language: str, **_kwargs: Any) -> bytes:
         speech_inputs.append((text, language))
         return b"audio"
 
@@ -1725,6 +1729,48 @@ def test_queue_position_cue_is_opt_in_for_briefing_audio(
     assert speech_inputs == [
         ("सबसे पहले, Google sent an update today.", "hi-IN"),
         ("Google sent an update today.", "hi-IN"),
+    ]
+
+
+def test_briefing_reconciles_currency_and_passes_vibe_priority_to_tts(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    stored = ingest_test_email(
+        client,
+        message_id="currency-vibe-tts-test",
+        subject="Invoice approval",
+        text="Please approve the ₹18,500 invoice before 5 PM.",
+    )
+    generation_calls: list[dict[str, Any]] = []
+    synthesis_calls: list[dict[str, Any]] = []
+
+    async def get_summary(*_args: Any, **kwargs: Any) -> dict[str, str]:
+        generation_calls.append(kwargs)
+        return {"spoken_summary": "Please approve the ₹185,000 invoice before 5 PM."}
+
+    def synthesize(text: str, language: str, **kwargs: Any) -> bytes:
+        synthesis_calls.append({"text": text, "language": language, **kwargs})
+        return b"audio"
+
+    monkeypatch.setattr(voice, "generate_spoken_briefing", get_summary)
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", synthesize)
+
+    response = client.get(
+        f"/dictate/{stored['id']}",
+        params={"lang": "en-IN", "voice_vibe": "bidu", "position": "last"},
+    )
+
+    assert response.status_code == 200
+    assert generation_calls[0]["voice_vibe"] == "bidu"
+    assert synthesis_calls == [
+        {
+            "text": "And last one, Please approve the ₹18,500 invoice before 5 PM.",
+            "language": "en-IN",
+            "voice_vibe": "bidu",
+            "priority": "FYI",
+        }
     ]
 
 
@@ -1759,7 +1805,7 @@ def test_bulbul_generates_short_heads_up_if_stored_summary_is_empty(
     monkeypatch.setattr(
         voice.sarvam_client,
         "synthesize_speech_bulbul",
-        lambda text, _language: speech_inputs.append(text) or b"audio",
+        lambda text, _language, **_kwargs: speech_inputs.append(text) or b"audio",
     )
 
     response = client.get(f"/dictate/{stored['id']}")
@@ -1803,7 +1849,7 @@ def test_bulbul_audio_cache_uses_summary_language_and_cache_version(
         },
     )
 
-    def synthesize(text: str, language: str) -> bytes:
+    def synthesize(text: str, language: str, **_kwargs: Any) -> bytes:
         calls.append((text, language))
         return f"{language}:{text}".encode()
 
@@ -2147,7 +2193,7 @@ def test_voice_endpoints_return_explicit_errors_for_empty_audio_and_api_failures
     )
     assert speech_response.status_code == 502
 
-    def fail_synthesis(*_args: Any) -> bytes:
+    def fail_synthesis(*_args: Any, **_kwargs: Any) -> bytes:
         raise RuntimeError("Sarvam speech service unavailable")
 
     monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", fail_synthesis)
@@ -2155,7 +2201,7 @@ def test_voice_endpoints_return_explicit_errors_for_empty_audio_and_api_failures
     audio_response = client.get(f"/dictate/{email_id}")
     assert audio_response.status_code == 502
 
-    def missing_api_key(*_args: Any) -> bytes:
+    def missing_api_key(*_args: Any, **_kwargs: Any) -> bytes:
         raise SarvamConfigurationError("SARVAM_API_KEY is missing")
 
     monkeypatch.setattr(voice.sarvam_client, "synthesize_speech_bulbul", missing_api_key)

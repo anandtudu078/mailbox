@@ -26,11 +26,13 @@ from backend.app.services.sarvam_client import (
     normalize_spoken_text,
     normalize_vibe_spoken_text,
     normalize_voice_vibe,
+    reconcile_spoken_currency_amounts,
     noise_summary_result,
     _summary_messages,
     _split_full_email_for_bulbul,
     _split_text_into_bulbul_sentences,
     _voice_agent_system_prompt,
+    _bulbul_prosody,
 )
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
@@ -111,6 +113,45 @@ def test_vibe_tts_normalization_cleans_shorthand_without_erasing_buddy_tone() ->
         "Please send it tomorrow, thanks yaar!"
     )
     assert normalize_vibe_spoken_text("Plz send it tmrw", "executive") == "Plz send it tmrw"
+
+
+def test_currency_reconciliation_preserves_the_exact_email_amount() -> None:
+    source = "Please approve the ₹18,500 invoice before 5 PM."
+
+    assert reconcile_spoken_currency_amounts(
+        "Please approve the ₹185,000 invoice before 5 PM.", source
+    ) == "Please approve the ₹18,500 invoice before 5 PM."
+    assert reconcile_spoken_currency_amounts(
+        "Approve 185,000 rupees by 5 PM.", source
+    ) == "Approve ₹18,500 by 5 PM."
+    assert reconcile_spoken_currency_amounts(
+        "Approve ₹18,500 by 5 PM.", source
+    ) == "Approve ₹18,500 by 5 PM."
+
+
+def test_briefing_transition_varies_by_voice_vibe() -> None:
+    summary = "The recruiter needs confirmation by 2 PM."
+
+    assert add_briefing_transition(summary, "first", "en-IN", "warm") == (
+        "A quick heads-up, The recruiter needs confirmation by 2 PM."
+    )
+    assert add_briefing_transition(summary, "last", "en-IN", "bidu") == (
+        "And last one, The recruiter needs confirmation by 2 PM."
+    )
+    assert add_briefing_transition(summary, "first", "hi-IN", "hinglish") == (
+        "Sabse pehle, The recruiter needs confirmation by 2 PM."
+    )
+
+
+def test_bulbul_prosody_combines_vibe_and_triage_priority() -> None:
+    assert _bulbul_prosody("executive", "FYI") == {"pace": 1.0, "loudness": 1.0}
+    urgent = _bulbul_prosody("warm", "URGENT")
+    uncertain = _bulbul_prosody("warm", "UNCERTAIN")
+
+    assert urgent["pace"] > 1.0
+    assert urgent["loudness"] > 1.0
+    assert uncertain["pace"] < 1.0
+    assert uncertain["loudness"] < 1.0
 
 
 def test_email_new_since_uses_received_at_then_created_at() -> None:
@@ -1940,6 +1981,8 @@ def test_async_voice_router_and_bulbul_stream_use_shared_http_client() -> None:
         payload = json.loads(request.content)
         assert payload["model"] == "bulbul:v4-flash"
         assert payload["output_audio_codec"] == "mp3"
+        assert payload["pace"] == 1.009
+        assert payload["loudness"] == 1.019
         assert payload["text"] == "Short spoken summary."
         return httpx.Response(200, headers={"content-type": "audio/mpeg"}, content=b"mp3-chunk")
 
@@ -1954,7 +1997,11 @@ def test_async_voice_router_and_bulbul_stream_use_shared_http_client() -> None:
                 shared_client,
             )
             stream = await sarvam.open_bulbul_stream(
-                "Short spoken summary.", "en-IN", shared_client
+                "Short spoken summary.",
+                "en-IN",
+                shared_client,
+                voice_vibe="warm",
+                priority="URGENT",
             )
             audio = b"".join([chunk async for chunk in stream.aiter_bytes()])
             await stream.aclose()

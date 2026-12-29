@@ -10,10 +10,10 @@ const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop
 type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 type BriefingPosition = "first" | "middle" | "last";
 const VOICE_VIBE_PRESETS = [
-  { id: "executive", label: "Executive", pace: 1, description: "Crisp, neutral, and direct" },
-  { id: "warm", label: "Warm", pace: 0.96, description: "Friendly, calm, and conversational" },
-  { id: "bidu", label: "Bidu", pace: 1.03, description: "Casual buddy energy with light Mumbai flavor" },
-  { id: "hinglish", label: "Hinglish", pace: 0.99, description: "Natural English-Hindi mix" },
+  { id: "executive", label: "Executive", description: "Crisp, neutral, and direct" },
+  { id: "warm", label: "Warm", description: "Friendly, calm, and conversational" },
+  { id: "bidu", label: "Bidu", description: "Casual buddy energy with light Mumbai flavor" },
+  { id: "hinglish", label: "Hinglish", description: "Natural English-Hindi mix" },
 ] as const;
 type VoiceVibe = (typeof VOICE_VIBE_PRESETS)[number]["id"];
 type BulbulCueId = "acknowledgement" | "full-mail-prompt" | "next-mail-prompt" | "paused" | "skip-noise";
@@ -168,15 +168,8 @@ function getVoiceOutputLanguage(language: PlaybackLanguage, voiceVibe: VoiceVibe
   return voiceVibe === "hinglish" ? "hinglish" : language;
 }
 
-function getPriorityPace(bucket?: Bucket): number {
-  if (bucket === "URGENT") return 1.05;
-  if (bucket === "UNCERTAIN") return 0.97;
-  if (bucket === "NOISE") return 1.06;
-  return 1;
-}
-
-function getEffectivePlaybackRate(speed: number, voiceVibe: VoiceVibe, bucket?: Bucket): number {
-  return Math.min(2, Math.max(0.85, speed * getVoiceVibePreset(voiceVibe).pace * getPriorityPace(bucket)));
+function getEffectivePlaybackRate(speed: number): number {
+  return Math.min(2, Math.max(0.85, speed));
 }
 
 function getMatchingTranslation(
@@ -711,7 +704,7 @@ export default function InboxPage() {
   const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
   const spokenLanguage = getVoiceOutputLanguage(languageMode, voiceVibe);
-  const activePlaybackRate = getEffectivePlaybackRate(playbackSpeed, voiceVibe, activeEmail?.bucket);
+  const activePlaybackRate = getEffectivePlaybackRate(playbackSpeed);
   const focusEmail = activeEmail ?? emails[0] ?? null;
   const focusTranslation = getMatchingTranslation(translations, focusEmail?.id, spokenLanguage, voiceVibe);
   const replyModalEmail = emails.find((email) => email.id === replyModalEmailId) ?? null;
@@ -2513,7 +2506,7 @@ export default function InboxPage() {
       player.crossOrigin = "anonymous";
       player.preload = "auto";
       player.src = audioUrl;
-      player.playbackRate = getEffectivePlaybackRate(playbackSpeed, voiceVibe, email.bucket);
+      player.playbackRate = getEffectivePlaybackRate(playbackSpeed);
       audioRef.current = player;
       audioEmailIdRef.current = email.id;
       player.onplay = () => {
@@ -2585,9 +2578,16 @@ export default function InboxPage() {
     setBriefingClearedIds([...completedIds]);
 
     if (completedIds.size >= briefingIds.length) {
-      briefingActiveRef.current = false;
-      setBriefingActive(false);
-      setInboxZero(true);
+      const completedRunId = briefingRunIdRef.current;
+      briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
+        briefingAdvanceTimeoutRef.current = null;
+        if (!briefingActiveRef.current || briefingRunIdRef.current !== completedRunId) return;
+        briefingActiveRef.current = false;
+        setBriefingActive(false);
+        setPlaybackProgress(0);
+        setCurrentEmailId(null, "idle");
+        setInboxZero(true);
+      }, 240);
       return;
     }
 
@@ -2595,9 +2595,13 @@ export default function InboxPage() {
     const nextEmail = emailsRef.current.find((candidate) => candidate.id === briefingIds[nextIndex]);
     if (!nextEmail || nextIndex < 0) return;
     const nextPosition = getBriefingPosition(nextIndex, briefingIds.length);
+    const activeRunId = briefingRunIdRef.current;
+    setCurrentEmailId(nextEmail.id, "thinking");
     briefingAdvanceTimeoutRef.current = window.setTimeout(() => {
       briefingAdvanceTimeoutRef.current = null;
-      if (briefingActiveRef.current) void playEmailRef.current(nextEmail, nextPosition);
+      if (briefingActiveRef.current && briefingRunIdRef.current === activeRunId) {
+        void playEmailRef.current(nextEmail, nextPosition);
+      }
     }, 180);
   }
 

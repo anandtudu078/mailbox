@@ -7,6 +7,7 @@ import logging
 import re
 import wave
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from typing import Any
 
@@ -198,6 +199,42 @@ _BRIEFING_TRANSITIONS = {
     "ml-IN": ("ആദ്യം,", "അടുത്തത്,", "അവസാനമായി,"),
     "pa-IN": ("ਸਭ ਤੋਂ ਪਹਿਲਾਂ,", "ਅਗਲੀ ਈਮੇਲ,", "ਅਖੀਰ ਵਿੱਚ,"),
     "od-IN": ("ପ୍ରଥମେ,", "ପରେ,", "ଶେଷରେ,"),
+}
+_BRIEFING_VIBE_TRANSITIONS = {
+    ("en-IN", "warm"): ("A quick heads-up,", "Also,", "And one last thing,"),
+    ("en-IN", "bidu"): ("Okay, first up,", "Next one,", "And last one,"),
+    ("en-IN", "hinglish"): ("Sabse pehle,", "Agla update,", "Aur last mein,"),
+    ("hi-IN", "warm"): ("एक छोटी सी बात,", "इसके अलावा,", "और आख़िरी बात,"),
+    ("hi-IN", "bidu"): ("चलो, सबसे पहले,", "अब अगला,", "और आख़िरी में,"),
+    ("hi-IN", "hinglish"): ("Sabse pehle,", "Agla update,", "Aur last mein,"),
+    ("hinglish", "warm"): ("Ek chhoti si baat,", "Iske alawa,", "Aur ek aakhri baat,"),
+    ("hinglish", "bidu"): ("Okay, sabse pehle,", "Ab next,", "Aur last mein,"),
+    ("hinglish", "hinglish"): ("Sabse pehle,", "Agla update,", "Aur last mein,"),
+}
+_BULBUL_VIBE_PROSODY = {
+    "executive": (1.0, 1.0),
+    "warm": (0.97, 0.98),
+    "bidu": (1.03, 1.04),
+    "hinglish": (1.0, 1.02),
+}
+_BULBUL_PRIORITY_PROSODY = {
+    "URGENT": (1.04, 1.04),
+    "UNCERTAIN": (0.97, 0.98),
+    "FYI": (1.0, 1.0),
+    "NOISE": (0.98, 0.95),
+}
+_CURRENCY_AMOUNT_PATTERN = re.compile(
+    r"(?:(?P<prefix>₹|US\$|Rs\.?|INR|USD|\$|€|£)\s*"
+    r"(?P<prefixed_number>\d[\d,]*(?:\.\d{1,2})?)|"
+    r"(?P<suffixed_number>\d[\d,]*(?:\.\d{1,2})?)\s*"
+    r"(?P<suffix>(?:Indian\s+)?rupees?|dollars?|euros?|pounds?|INR|USD|EUR|GBP))",
+    re.IGNORECASE,
+)
+_CURRENCY_CODES = {
+    "₹": "INR", "rs": "INR", "inr": "INR", "rupee": "INR", "rupees": "INR",
+    "$": "USD", "us$": "USD", "usd": "USD", "dollar": "USD", "dollars": "USD",
+    "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR",
+    "£": "GBP", "gbp": "GBP", "pound": "GBP", "pounds": "GBP",
 }
 _BULBUL_PROFILES = {
     language: ("bulbul:v4-flash", language, "shubh_enhi_ads")
@@ -1039,18 +1076,30 @@ class SarvamClient:
             _log_api_failure("Sarvam pooled reply drafting", exc)
             raise SarvamAPIError("Sarvam reply drafting request failed") from exc
 
-    def synthesize_speech_bulbul(self, text: str, lang: str = "en") -> bytes:
+    def synthesize_speech_bulbul(
+        self,
+        text: str,
+        lang: str = "en",
+        *,
+        voice_vibe: str = "executive",
+        priority: str = "FYI",
+    ) -> bytes:
         """Synthesize a spoken summary and return decoded WAV bytes from Bulbul."""
-        spoken_summary = normalize_spoken_text(prepare_spoken_summary(text))
+        spoken_summary = normalize_spoken_text(prepare_spoken_summary(text, voice_vibe))
         if not spoken_summary:
             raise ValueError("Speech text cannot be empty")
-        return self._synthesize_bulbul_text(spoken_summary, lang)
+        return self._synthesize_bulbul_text(
+            spoken_summary, lang, voice_vibe=voice_vibe, priority=priority
+        )
 
     async def open_bulbul_stream(
         self,
         text: str,
         lang: str,
         http_client: httpx.AsyncClient,
+        *,
+        voice_vibe: str = "executive",
+        priority: str = "FYI",
     ) -> httpx.Response:
         """Open Sarvam's binary Bulbul stream through the shared HTTP pool."""
         speech_text = normalize_full_email_text(text)
@@ -1072,6 +1121,7 @@ class SarvamClient:
                 "model": "bulbul:v4-flash",
                 "speaker": speaker,
                 "output_audio_codec": "mp3",
+                **_bulbul_prosody(voice_vibe, priority),
             },
         )
         try:
@@ -1097,25 +1147,43 @@ class SarvamClient:
         text: str,
         lang: str,
         http_client: httpx.AsyncClient,
+        *,
+        voice_vibe: str = "executive",
+        priority: str = "FYI",
     ) -> bytes:
         """Synthesize a WAV summary using the shared HTTP connection pool."""
-        speech_text = normalize_spoken_text(prepare_spoken_summary(text))
+        speech_text = normalize_spoken_text(prepare_spoken_summary(text, voice_vibe))
         if not speech_text:
             raise ValueError("Speech text cannot be empty")
-        return await self._synthesize_bulbul_text_async(speech_text, lang, http_client)
+        return await self._synthesize_bulbul_text_async(
+            speech_text,
+            lang,
+            http_client,
+            voice_vibe=voice_vibe,
+            priority=priority,
+        )
 
     async def synthesize_full_email_bulbul_async(
         self,
         text: str,
         lang: str,
         http_client: httpx.AsyncClient,
+        *,
+        voice_vibe: str = "executive",
+        priority: str = "FYI",
     ) -> bytes:
         """Synthesize a requested full email as joined WAV segments via the pool."""
         full_text = normalize_full_email_text(text)
         if not full_text:
             raise ValueError("Email body cannot be empty")
         audio_chunks = [
-            await self._synthesize_bulbul_text_async(chunk, lang, http_client)
+            await self._synthesize_bulbul_text_async(
+                chunk,
+                lang,
+                http_client,
+                voice_vibe=voice_vibe,
+                priority=priority,
+            )
             for chunk in _split_full_email_for_bulbul(full_text)
         ]
         return _join_wav_segments(audio_chunks)
@@ -1125,6 +1193,9 @@ class SarvamClient:
         text: str,
         lang: str,
         http_client: httpx.AsyncClient,
+        *,
+        voice_vibe: str = "executive",
+        priority: str = "FYI",
     ) -> bytes:
         """Synthesize one WAV segment using the shared HTTP connection pool."""
         if not self.api_key:
@@ -1140,6 +1211,7 @@ class SarvamClient:
                     "model": "bulbul:v4-flash",
                     "speaker": speaker,
                     "output_audio_codec": "wav",
+                    **_bulbul_prosody(voice_vibe, priority),
                 },
             )
             response.raise_for_status()
@@ -1158,16 +1230,35 @@ class SarvamClient:
             _log_api_failure("Sarvam pooled Bulbul synthesis", exc)
             raise SarvamAPIError("Sarvam text-to-speech request failed") from exc
 
-    def synthesize_full_email_bulbul(self, text: str, lang: str = "en") -> bytes:
+    def synthesize_full_email_bulbul(
+        self,
+        text: str,
+        lang: str = "en",
+        *,
+        voice_vibe: str = "executive",
+        priority: str = "FYI",
+    ) -> bytes:
         """Synthesize a user-requested full email body into a continuous WAV response."""
         full_text = normalize_full_email_text(text)
         if not full_text:
             raise ValueError("Email body cannot be empty")
         chunks = _split_full_email_for_bulbul(full_text)
-        audio_chunks = [self._synthesize_bulbul_text(chunk, lang) for chunk in chunks]
+        audio_chunks = [
+            self._synthesize_bulbul_text(
+                chunk, lang, voice_vibe=voice_vibe, priority=priority
+            )
+            for chunk in chunks
+        ]
         return _join_wav_segments(audio_chunks)
 
-    def _synthesize_bulbul_text(self, text: str, lang: str) -> bytes:
+    def _synthesize_bulbul_text(
+        self,
+        text: str,
+        lang: str,
+        *,
+        voice_vibe: str = "executive",
+        priority: str = "FYI",
+    ) -> bytes:
         """Synthesize normalized text without applying the short-summary limiter."""
         _, language_code, speaker = _bulbul_profile(lang)
         client = self._speech_client()
@@ -1178,6 +1269,7 @@ class SarvamClient:
                 model="bulbul:v4-flash",
                 speaker=speaker,
                 output_audio_codec="wav",
+                **_bulbul_prosody(voice_vibe, priority),
             )
             encoded_audio = _field(response, "audios")
             if isinstance(encoded_audio, str):
@@ -1433,6 +1525,18 @@ def normalize_voice_vibe(voice_vibe: str | None) -> str:
     return normalized_vibe if normalized_vibe in VOICE_VIBE_IDS else "executive"
 
 
+def _bulbul_prosody(voice_vibe: str, priority: str) -> dict[str, float]:
+    """Resolve subtle, bounded Bulbul pace and energy deltas for tone and priority."""
+    vibe_pace, vibe_loudness = _BULBUL_VIBE_PROSODY[normalize_voice_vibe(voice_vibe)]
+    priority_pace, priority_loudness = _BULBUL_PRIORITY_PROSODY.get(
+        priority.strip().upper(), _BULBUL_PRIORITY_PROSODY["FYI"]
+    )
+    return {
+        "pace": round(min(2.0, max(0.5, vibe_pace * priority_pace)), 3),
+        "loudness": round(min(2.5, max(0.1, vibe_loudness * priority_loudness)), 3),
+    }
+
+
 def _voice_agent_system_prompt(voice_vibe: str) -> str:
     """Add the selected, allowlisted tone guidance to the voice-agent prompt."""
     normalized_vibe = normalize_voice_vibe(voice_vibe)
@@ -1447,17 +1551,32 @@ def _summary_matches_language(text: str, language_key: str) -> bool:
     return bool(pattern and re.search(pattern, text))
 
 
-def add_briefing_transition(text: str, position: str, language: str) -> str:
-    """Add a short, localized position cue to a full-queue spoken summary."""
+def add_briefing_transition(
+    text: str,
+    position: str,
+    language: str,
+    voice_vibe: str = "executive",
+) -> str:
+    """Add a localized, vibe-specific position cue to a queued email summary."""
     normalized_text = normalize_spoken_text(text)
     normalized_language = normalize_summary_language(language)
-    transitions = _BRIEFING_TRANSITIONS.get(normalized_language)
+    normalized_vibe = normalize_voice_vibe(voice_vibe)
+    transitions = _BRIEFING_VIBE_TRANSITIONS.get((normalized_language, normalized_vibe))
+    if transitions is None:
+        transitions = _BRIEFING_TRANSITIONS.get(normalized_language)
     if transitions is None:
         return normalized_text
     transition_index = {"first": 0, "middle": 1, "last": 2}.get(position)
     if transition_index is None:
         return normalized_text
-    return normalize_spoken_text(f"{transitions[transition_index]} {normalized_text}")
+    transitioned_text = normalize_spoken_text(f"{transitions[transition_index]} {normalized_text}")
+    original_text = text.rstrip().rstrip("\"' “”‘’")
+    terminal_punctuation = original_text[-1:] if original_text[-1:] in {".", "!", "?", "।"} else ""
+    if not terminal_punctuation:
+        terminal_punctuation = "।" if normalized_language in {"hi-IN", "bn-IN", "mr-IN", "pa-IN", "od-IN"} else "."
+    if not transitioned_text.endswith((".", "!", "?", "।")):
+        transitioned_text += terminal_punctuation
+    return transitioned_text
 
 
 def _normalize_mayura_language(language: str) -> str:
@@ -1735,7 +1854,8 @@ def _summary_messages(
         f"Priority: {normalized_priority}. {tone}\n"
         "Do not read headers, raw email addresses, greetings, or signatures/sign-offs. Do not "
         "speak URLs, markdown, or nonessential IDs. Do not invent details; preserve explicit "
-        "dates, times, and amounts. "
+        "dates, times, and amounts. Never spell out or reformat currency figures: preserve the "
+        "source digits and grouping exactly (for example, ₹18,500 must remain ₹18,500). "
         "Do not emit or spend tokens on analysis or chain-of-thought; return only the final JSON. "
         "For NOISE, give one short skip note and set action_item and deadline to null.\n"
         "Return only a JSON object with string fields spoken_summary, action_item, and deadline; "
@@ -2023,6 +2143,53 @@ def fallback_spoken_summary(sender: str, subject: str, body_clean: str = "") -> 
 def prepare_spoken_summary(text: str, voice_vibe: str = "executive") -> str:
     """Normalize a spoken summary and common informal shorthand for TTS."""
     return normalize_vibe_spoken_text(_crisp_text(text), voice_vibe)
+
+
+def reconcile_spoken_currency_amounts(text: str, source_text: str) -> str:
+    """Correct a generated currency figure when the source has one unambiguous amount."""
+    source_amounts = _currency_amounts(source_text)
+    spoken_amounts = _currency_amounts(text)
+    if not source_amounts or not spoken_amounts:
+        return text
+
+    unique_source_values = {(amount, currency) for _, _, amount, currency, _ in source_amounts}
+    if len(unique_source_values) == 1:
+        source_amount = source_amounts[0]
+        if all((amount, currency) == (source_amount[2], source_amount[3]) for _, _, amount, currency, _ in spoken_amounts):
+            return text
+        corrected = text
+        for start, end, amount, currency, _ in reversed(spoken_amounts):
+            if (amount, currency) != (source_amount[2], source_amount[3]):
+                corrected = corrected[:start] + source_amount[4] + corrected[end:]
+        return corrected
+
+    known_source_values = unique_source_values
+    if any((amount, currency) not in known_source_values for _, _, amount, currency, _ in spoken_amounts):
+        logger.warning("Removing unverifiable generated currency amount before Bulbul synthesis")
+        for start, end, _, _, _ in reversed(spoken_amounts):
+            text = text[:start] + "the stated amount" + text[end:]
+    return text
+
+
+def _currency_amounts(text: str) -> list[tuple[int, int, Decimal, str, str]]:
+    """Extract explicit currency amounts using Decimal, never binary float parsing."""
+    amounts: list[tuple[int, int, Decimal, str, str]] = []
+    for match in _CURRENCY_AMOUNT_PATTERN.finditer(text):
+        number = match.group("prefixed_number") or match.group("suffixed_number")
+        marker = match.group("prefix") or match.group("suffix") or ""
+        normalized_marker = re.sub(r"\s+", " ", marker).strip().casefold()
+        if normalized_marker.startswith("indian "):
+            normalized_marker = normalized_marker[len("indian "):]
+        normalized_marker = normalized_marker.rstrip(".")
+        currency = _CURRENCY_CODES.get(normalized_marker)
+        if not number or currency is None:
+            continue
+        try:
+            value = Decimal(number.replace(",", ""))
+        except InvalidOperation:
+            continue
+        amounts.append((match.start(), match.end(), value, currency, match.group(0).strip()))
+    return amounts
 
 
 def normalize_spoken_text(text: str) -> str:
