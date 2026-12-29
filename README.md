@@ -1,69 +1,41 @@
-# Mailbox — AI Voice Cockpit for Email
+# Mailbox
 
-Mailbox turns an inbox into a signal-aware, voice-first cockpit for email triage. It provides locale-locked English (`en-IN`) and Hindi (`hi-IN`) briefings, selectable narration vibes, and interactive per-email checkpoints so you choose whether to hear the full message, move on, repeat, draft a reply, or stop. Mailbox also offers `URGENT`, `CHECK_MANUALLY`, `FYI`, and `NOISE` triage, a Skip Noise control, yellow-black and white themes, and guarded reply drafting.
+Mailbox is a hands-free AI voice cockpit for email triage, with locale-locked English and Hindi briefings that replace inbox fatigue and robotic summaries. Single-voice playback pauses at each email for an interactive command checkpoint.
 
-**Live guest app:** [https://mailbox-rho.vercel.app](https://mailbox-rho.vercel.app) · **Backend API:** [https://mailbox-p352.onrender.com](https://mailbox-p352.onrender.com) · **API docs:** [https://mailbox-p352.onrender.com/docs](https://mailbox-p352.onrender.com/docs)
+[![Live Demo | Open App](https://img.shields.io/badge/Live%20Demo-Open%20App-2ea44f?style=flat)](https://mailbox-rho.vercel.app) ![Frontend | React + Next.js](https://img.shields.io/badge/Frontend-React%20%2B%20Next.js-3776ab?style=flat) ![Backend | FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat) ![TTS/STT | Sarvam AI](https://img.shields.io/badge/TTS%2FSTT-Sarvam%20AI-6f42c1?style=flat) ![Deploy | Vercel + Render](https://img.shields.io/badge/Deploy-Vercel%20%2B%20Render-black?style=flat)<br>
+![Hackathon | Sarvam Year-End Hackathon](https://img.shields.io/badge/Hackathon-Sarvam%20Year--End%20Hackathon-orange?style=flat) ![Track | Open Initiative / Resolution / Beta Testers](https://img.shields.io/badge/Track-Open%20Initiative%20%2F%20Resolution%20%2F%20Beta%20Testers-blue?style=flat)
 
-> **Hackathon track (confirm one before submission):** [ ] Open Initiative &nbsp; [ ] Resolution &nbsp; [ ] Beta Testers
+**Live demo:** [mailbox-rho.vercel.app](https://mailbox-rho.vercel.app) · **API:** [mailbox-p352.onrender.com](https://mailbox-p352.onrender.com) · **Repository:** `<repo-url>` · **Demo video:** `<video-url>`
 
-## Hackathon Submission Links
+## The problem—and how Mailbox fixes it
 
-- **GitHub repository:** `[ADD_GITHUB_REPOSITORY_URL]`
-- **Demo video (~2 minutes):** `[ADD_DEMO_VIDEO_URL]`
+Manual inbox triage is tiring, and robotic summaries flatten what matters. Mailbox gives you hands-free, signal-aware email summaries tagged `URGENT`, `CHECK_MANUALLY`, `FYI`, or `NOISE`, then pauses at each message: `PLAYING_SUMMARY` → `AWAITING_COMMAND` → `READING_FULL` / `NEXT` / `DRAFT` / `STOP`.
 
-Replace both placeholders and select the confirmed track before submitting.
+## Sarvam AI Products Used
 
-## What Mailbox Does
+- **Bulbul TTS:** One canonical speaker per locale (`en-IN`, `hi-IN`) and a shared audio player for all assistant playback.
+- **Speech-to-Text:** Transcribes voice input through `/voice/dictate`.
+- **Voice Agent:** `/voice/command` uses strict JSON validation, deterministic recovery for clear commands, and localized fallbacks.
 
-- **Guest-first testing:** Visit the live app with no login or Google OAuth required. Each browser gets an isolated guest session and a small sample inbox; the app also provides a private forwarding address for real inbound email.
-- **Interactive briefings:** Mailbox summarizes one email at a time and pauses at a command checkpoint instead of automatically advancing. Use voice/dictation or the on-screen controls to read the full email, go to the next email, repeat, draft a reply, or stop.
-- **Locale and vibe controls:** Keep a briefing in English or Hindi and choose a narration vibe (`executive`, `warm`, `hinglish`, or `bidu`).
-- **Signal-aware triage:** Surface urgent and uncertain messages, keep routine updates visible, and skip promotional noise when desired.
-- **Two themes:** Switch between the yellow-black and white visual themes.
-- **Reply guardrails:** The assistant confirms the reply before saving it as an unsent draft; Undo is available for 10 seconds.
+## Key Features & Guardrails
 
-## Architecture and Sarvam AI Stack
+- Single-voice playback; selectable `Executive`, `Warm`, `Hinglish`, and `Bidu` narration vibes.
+- Accurate currency and number handling, including `₹18,500`; `Skip Noise`; and `yellow-black` / `white` themes.
+- `AbortController` timeouts, monotonic turn IDs, two-step send confirmation, and 10-second Undo Send.
 
-```text
-Email → session-scoped inbox → sanitize and classify → summarize/translate
-     → locale-locked briefing → per-email command checkpoint → guarded reply draft
-```
+## How to Run Locally
 
-- **Sarvam Bulbul TTS (`bulbul:v4-flash`):** Synthesizes briefings, full-email reads, prompts, and spoken replies. English and Hindi use the configured canonical speaker; the frontend routes assistant playback through a single shared audio player to prevent overlapping or fallback voices.
-- **Sarvam Saaras STT (`saaras:v4`):** Transcribes uploaded voice-command/reply audio.
-- **Sarvam Voice Agent / command orchestration (`sarvam-105b`):** Interprets transcript and session-scoped email context into validated actions such as next, read full, repeat, draft, confirm, and stop. Exact low-risk commands also have deterministic recovery handling.
-- **Other Sarvam models:** Prism classifies email signals; `sarvam-105b` also summarizes and drafts replies; Mayura translates localized content.
-- **Frontend:** React with the Next.js App Router, deployed on Vercel. This repository uses Next.js, not Vite.
-- **Backend:** FastAPI on Render at [https://mailbox-p352.onrender.com](https://mailbox-p352.onrender.com); API reference at `/docs`.
-- **Data and inbound email:** MongoDB Atlas stores session-scoped inbox and rate-limit data. Resend inbound email uses Svix signature verification.
-- **Guest-session flow:** The frontend creates an isolated guest session through the backend; no account or login is needed for the live sample-inbox test.
-
-## Local Setup and Verification
-
-Requirements: Python 3.14 or newer, Node.js 20.9 or newer, and npm. Commands below use PowerShell from the repository root. Start the backend and frontend in separate terminals.
-
-### 1. Prepare local environment files
+Copy the empty-value templates; keep real credentials in local, ignored env files only.
 
 ```powershell
 Copy-Item backend\.env.example backend\.env
 Copy-Item frontend\.env.local.example frontend\.env.local
-```
-
-Fill in only the values you need in the local files. `SARVAM_API_KEY` enables Sarvam AI features; configure `MONGO_URI` for persistent database-backed inbox data. Resend credentials and the webhook secret are for inbound email integration. The frontend template points to the local API at `http://127.0.0.1:8000`.
-
-### 2. Install and start the backend
-
-```powershell
-py -3.14 -m venv .venv
+py -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
 ```
 
-The API is available at `http://127.0.0.1:8000`; interactive API documentation is at `http://127.0.0.1:8000/docs`.
-
-### 3. Install and start the frontend
-
-In a second terminal at the repository root:
+In a second terminal:
 
 ```powershell
 Set-Location frontend
@@ -71,10 +43,10 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000`. To verify the deployed guest flow without local setup, visit [https://mailbox-rho.vercel.app](https://mailbox-rho.vercel.app); no login is required.
+## Testing & Guest Access
 
-## Security and Repository Hygiene
+Opening the [live app](https://mailbox-rho.vercel.app) automatically starts an isolated Guest Session—no login required.
 
-- **No secrets in Git:** Do not commit API keys, access tokens, webhook secrets, database credentials, or passwords. The repository's tracked environment files are templates with empty values; put real credentials only in your ignored local `.env` files or deployment secret settings.
-- **Ignore rules:** `.env` and `.env.*` are ignored, with explicit exceptions for `backend/.env.example` and `frontend/.env.local.example`. Python environments/caches, `frontend/node_modules`, and `frontend/.next` are also ignored.
-- **Pre-submission check:** Keep local environment files and build artifacts untracked; review `git status` before publishing. Replace the repository and demo placeholders above, and confirm the selected hackathon track.
+## Repo Hygiene
+
+`.env` files are gitignored, and the tracked env files are templates with empty secret values. No live API keys, tokens, or passwords are committed; real credentials belong in ignored local env files or deployment secrets.
