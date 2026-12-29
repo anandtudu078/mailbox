@@ -1223,3 +1223,35 @@ async def flag_email(
         raise HTTPException(status_code=404, detail="Email not found")
     email, session = result
     return {"email": email, "session": session}
+
+
+@router.post("/inbox/{email_id}/archive")
+async def archive_email(
+    email_id: str,
+    request: Request,
+    session_id: str | None = Query(default=None, min_length=1),
+) -> dict[str, Any]:
+    """Persistently archive one email belonging to the caller's inbox."""
+    owned_session = session_id_from_request(request)
+    if session_id and session_id != owned_session:
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
+    user_id = user_id_from_request(request)
+    email_filter = {"id": email_id, "session_id": owned_session, "user_id": user_id}
+    archived_at = datetime.now(timezone.utc).isoformat()
+    try:
+        emails = db.get_emails_collection()
+        if await emails.find_one(email_filter) is None:
+            raise HTTPException(status_code=404, detail="Email not found")
+        await emails.update_one(
+            email_filter,
+            {"$set": {"is_archived": True, "archived_at": archived_at}},
+        )
+        document = await emails.find_one(email_filter)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Could not archive email (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Email storage is unavailable") from exc
+    if document is None or document.get("is_archived") is not True:
+        raise HTTPException(status_code=503, detail="Email archive could not be confirmed")
+    return {"email_id": email_id, "is_archived": True, "archived_at": archived_at}

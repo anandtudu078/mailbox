@@ -122,7 +122,12 @@ async def mark_session_briefed(session_id: str, user_id: str) -> str:
 async def list_email_documents(session_id: str, user_id: str) -> list[dict[str, Any]]:
     """Return one session's raw emails in stable triage-priority and queue order."""
     cursor = db.get_emails_collection().find(
-        {"session_id": session_id, "user_id": user_id, "status": {"$ne": "processing"}}
+        {
+            "session_id": session_id,
+            "user_id": user_id,
+            "status": {"$ne": "processing"},
+            "is_archived": {"$ne": True},
+        }
     )
     documents: list[dict[str, Any]] = await cursor.to_list(length=None)
     return sorted(

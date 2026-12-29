@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -144,6 +145,7 @@ class VoiceAgentCommandRequest(BaseModel):
     active_email_id: str | None = Field(default=None, max_length=512)
     pending_draft: PendingVoiceDraft | None = None
     briefing_followup: bool = False
+    last_prompt_type: Literal["awaiting_command"] | None = None
 
 
 class VoiceSpeechRequest(BaseModel):
@@ -183,10 +185,14 @@ def _spoken_details(email: EmailRecord) -> str:
 def _fast_voice_action(payload: VoiceAgentCommandRequest) -> str | None:
     """Resolve only unambiguous exact playback commands without an LLM call."""
     normalized = " ".join(
-        re.sub(r"[^\w\s]", " ", payload.transcript.casefold()).split()
+        re.sub(
+            r"[^\w\s\u0900-\u097f]",
+            " ",
+            unicodedata.normalize("NFKC", payload.transcript).casefold(),
+        ).split()
     )
     normalized = re.sub(r"\bestede\b", "instead", normalized)
-    if normalized in {"stop", "pause", "hold on"}:
+    if normalized in {"stop", "pause", "hold on", "end playback", "रुको", "रुकें", "रोकें", "बंद करो"}:
         return "stop"
     if normalized in {
         "next",
@@ -199,20 +205,32 @@ def _fast_voice_action(payload: VoiceAgentCommandRequest) -> str | None:
         "move to the next email",
         "move to next email",
         "go to the next one",
+        "go next",
+        "move on",
+        "continue",
+        "अगला",
+        "अगली",
+        "अगला ईमेल",
+        "अगली ईमेल",
+        "आगे",
+        "आगे बढ़ो",
     }:
         return "next_email"
     if payload.pending_draft is not None:
         return None
+    if normalized in {"draft", "draft reply", "reply", "compose reply"}:
+        return "open_reply_composer"
     if (
         payload.active_email_id
-        and payload.briefing_followup
-        and normalized in {"yes", "yeah", "yep", "okay", "ok", "sure"}
+        and (payload.briefing_followup or payload.last_prompt_type == "awaiting_command")
+        and normalized in {"yes", "yeah", "yep", "sure", "okay", "ok", "haan", "ha", "ji", "हाँ"}
     ):
         return "read_full"
-    if normalized in {"repeat", "say that again"}:
+    if normalized in {"repeat", "say that again", "again", "replay", "दोबारा", "फिर से", "फिर से सुनाओ"}:
         return "repeat"
     explicit_full_mail_request = normalized in {
         "full",
+        "full email",
         "read full",
         "read the full mail",
         "read full mail",
@@ -227,11 +245,28 @@ def _fast_voice_action(payload: VoiceAgentCommandRequest) -> str | None:
         "read it instead",
         "yes read it instead",
         "yes read it",
+        "read it",
+        "read more",
+        "yes read the full email",
+        "yes read full email",
+        "yeah read the full email",
+        "yep read the full email",
+        "sure read the full email",
         "okay read it",
         "ok read it",
         "please read it",
+        "haan padho",
+        "poora padho",
+        "pura padho",
+        "full padho",
+        "पूरा पढ़ो",
+        "पूरा",
+        "पूरा ईमेल",
+        "पूरा मेल",
+        "पूरा ईमेल पढ़ो",
+        "पूरा मेल पढ़ो",
     }
-    if payload.active_email_id and explicit_full_mail_request:
+    if explicit_full_mail_request:
         return "read_full"
     return None
 
@@ -458,10 +493,17 @@ async def _route_voice_agent_command(
     shared_http_client = getattr(request.app.state, "sarvam_http_client", None)
     normalized_vibe = normalize_voice_vibe(payload.voice_vibe)
     vibe_options = {"voice_vibe": normalized_vibe} if normalized_vibe != "executive" else {}
+    prompt_options = (
+        {"last_prompt_type": payload.last_prompt_type}
+        if payload.last_prompt_type is not None
+        else {}
+    )
     if fast_action:
         routed = {
             "action": fast_action,
-            "email_ids": [active_email_id] if fast_action in {"read_full", "repeat"} and active_email_id else [],
+            "email_ids": [active_email_id]
+            if fast_action in {"read_full", "repeat", "open_reply_composer"} and active_email_id
+            else [],
             "draft_body": None,
             "language": None,
             "spoken_reply": "",
@@ -481,6 +523,7 @@ async def _route_voice_agent_command(
                 delta_emails=len(delta_documents),
                 last_briefed_at=session.last_briefed_at,
                 request_id=_voice_request_id(request),
+                **prompt_options,
                 **vibe_options,
             )
         else:
@@ -496,6 +539,7 @@ async def _route_voice_agent_command(
                 delta_emails=len(delta_documents),
                 last_briefed_at=session.last_briefed_at,
                 request_id=_voice_request_id(request),
+                **prompt_options,
                 **vibe_options,
             )
         diagnostic_code = routed.get("diagnostic_code")

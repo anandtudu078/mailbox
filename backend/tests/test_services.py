@@ -191,6 +191,16 @@ def test_voice_agent_parser_repairs_fences_embedded_blocks_and_trailing_commas(c
     assert _valid_voice_agent_response(parsed)
 
 
+def test_voice_agent_parser_normalizes_action_case_and_punctuation() -> None:
+    parsed = _parse_voice_agent_response(
+        '```json\n{"action":"READ-FULL!","email_ids":[],"draft_body":null,"language":null,"spoken_reply":""}\n```'
+    )
+
+    assert parsed is not None
+    assert parsed["action"] == "read_full"
+    assert _valid_voice_agent_response(parsed)
+
+
 def test_voice_agent_invalid_json_logs_request_id_and_truncated_raw_output(caplog: pytest.LogCaptureFixture) -> None:
     raw_output = "not-json " + "|".join(f"field-{index:04d}" for index in range(300))
     completion = SimpleNamespace(
@@ -220,6 +230,7 @@ def test_voice_agent_invalid_json_logs_request_id_and_truncated_raw_output(caplo
     [
         ("next", "en-IN", "next_email", []),
         ("read full", "en-IN", "read_full", ["active-email"]),
+        ("yes read the full email", "en-IN", "read_full", ["active-email"]),
         ("repeat", "en-IN", "repeat", ["active-email"]),
         ("अगला", "hi-IN", "next_email", []),
     ],
@@ -252,6 +263,38 @@ def test_voice_agent_invalid_json_recovers_clear_commands(
     assert result["email_ids"] == expected_email_ids
     assert result["recovered"] is True
     assert result["diagnostic_code"] == "SARVAM_INVALID_JSON"
+
+
+def test_voice_agent_invalid_json_maps_yes_to_full_only_at_checkpoint() -> None:
+    completion = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="not JSON"))],
+    )
+    sarvam = SarvamClient(api_key="test-key")
+    active_email = {"id": "active-email", "body_clean": "The complete email body.", "confidence": 0.9}
+
+    checkpoint_result = sarvam.route_voice_command(
+        "yes",
+        "en-IN",
+        [],
+        0,
+        active_email_id="active-email",
+        active_email=active_email,
+        last_prompt_type="awaiting_command",
+        _completion_response=completion,
+    )
+    unrelated_yes_result = sarvam.route_voice_command(
+        "yes",
+        "en-IN",
+        [],
+        0,
+        active_email_id="active-email",
+        active_email=active_email,
+        _completion_response=completion,
+    )
+
+    assert checkpoint_result["action"] == "read_full"
+    assert checkpoint_result["email_ids"] == ["active-email"]
+    assert unrelated_yes_result["action"] == "speak_reply"
 
 
 def test_voice_agent_invalid_json_returns_active_language_retry_for_ambiguous_command() -> None:

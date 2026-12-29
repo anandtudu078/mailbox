@@ -300,12 +300,28 @@ def test_voice_request_id_is_returned_for_followup_turns(api_client) -> None:
         ("full", "read_full"),
         ("read full", "read_full"),
         ("yes, read it", "read_full"),
+        ("yes read the full email", "read_full"),
+        ("yeah", "read_full"),
+        ("yep", "read_full"),
+        ("sure", "read_full"),
+        ("okay", "read_full"),
+        ("read it", "read_full"),
+        ("read more", "read_full"),
+        ("haan", "read_full"),
+        ("ji", "read_full"),
+        ("haan padho", "read_full"),
+        ("poora padho", "read_full"),
+        ("pura padho", "read_full"),
+        ("full padho", "read_full"),
+        ("पूरा पढ़ो", "read_full"),
+        ("हाँ", "read_full"),
         ("read the full mail estede", "read_full"),
         ("next", "next_email"),
         ("move to the next one", "next_email"),
         ("skip", "next_email"),
         ("pause", "stop"),
         ("stop", "stop"),
+        ("draft", "open_reply_composer"),
     ],
 )
 def test_voice_command_shortcuts_route_common_transcripts(
@@ -353,6 +369,60 @@ def test_bare_yes_only_reads_full_mail_when_checkpoint_offer_is_active() -> None
 
     assert voice._fast_voice_action(without_prompt) is None
     assert voice._fast_voice_action(with_prompt) == "read_full"
+
+
+@pytest.mark.parametrize("transcript", ["yes read the full email", "yes"])
+def test_voice_command_checkpoint_affirmatives_read_active_email(
+    api_client,
+    transcript: str,
+) -> None:
+    client, _, _ = api_client
+    email = ingest_test_email(
+        client,
+        message_id=f"checkpoint-{transcript.replace(' ', '-')}",
+    )
+
+    response = client.post(
+        "/voice/command",
+        json={
+            "session_id": "default",
+            "transcript": transcript,
+            "language": "en-IN",
+            "active_email_id": email["id"],
+            "last_prompt_type": "awaiting_command",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["action"] == "read_full"
+    assert response.json()["email_ids"] == [email["id"]]
+
+
+def test_archived_email_is_persistently_excluded_from_queue(api_client) -> None:
+    client, emails, _ = api_client
+    email = ingest_test_email(client, message_id="archive-queue-email")
+    first_queue = client.get("/inbox/queue?session_id=default")
+    assert any(
+        record["id"] == email["id"]
+        for records in first_queue.json()["groups"].values()
+        for record in records
+    )
+
+    archived = client.post(
+        f"/inbox/{email['id']}/archive?session_id=default"
+    )
+
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["is_archived"] is True
+    stored_email = next(record for record in emails.documents if record["id"] == email["id"])
+    assert stored_email["is_archived"] is True
+    refreshed_queue = client.get("/inbox/queue?session_id=default")
+    assert refreshed_queue.status_code == 200
+    assert all(
+        record["id"] != email["id"]
+        for records in refreshed_queue.json()["groups"].values()
+        for record in records
+    )
 
 
 def test_demo_endpoint_is_removed_and_new_inbox_is_empty(api_client) -> None:

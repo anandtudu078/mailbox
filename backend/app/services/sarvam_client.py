@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import re
+import unicodedata
 import wave
 from collections.abc import Awaitable, Callable, Mapping
 from decimal import Decimal, InvalidOperation
@@ -28,7 +29,10 @@ _VOICE_AGENT_SYSTEM_PROMPT = (
     "next_email, repeat, draft_reply, confirm_send, discard_draft, change_language, or stop. "
     "When the user explicitly asks to hear the current email in full, use read_full "
     "and select only the active email ID; examples include 'read it' and 'full mail'. "
-    "A bare 'yes' or 'okay' is not consent to read the full email because no offer is pending. "
+    "A bare 'yes' or 'okay' is not consent to read the full email unless "
+    "last_prompt_type is awaiting_command and an active email exists; otherwise no offer is pending. "
+    "The same checkpoint rule applies to 'yeah', 'yep', 'sure', and Hindi affirmatives. "
+    "If pending_draft exists, a clear yes confirms saving that local draft instead. "
     "When the user asks to move on, use next_email; "
     "examples include 'no', 'skip', 'next', and 'next mail'. Use repeat to replay "
     "the active email summary. Use play_all for requests to read the full inbox; "
@@ -368,6 +372,7 @@ class SarvamClient:
         delta_emails: int = 0,
         last_briefed_at: str | None = None,
         voice_vibe: str = "executive",
+        last_prompt_type: str | None = None,
         request_id: str | None = None,
         _completion_response: Any | None = None,
     ) -> dict[str, Any]:
@@ -448,6 +453,7 @@ class SarvamClient:
                         "inbox_count_received_today_india": max(0, today_count),
                         "delta_emails": max(0, delta_emails),
                         "last_briefed_at": last_briefed_at,
+                        "last_prompt_type": last_prompt_type,
                         "emails": safe_emails,
                         "active_email": safe_active_email,
                         "pending_draft": safe_pending_draft,
@@ -478,6 +484,7 @@ class SarvamClient:
                     requested_language,
                     safe_active_email["id"] if safe_active_email else None,
                     safe_pending_draft,
+                    last_prompt_type,
                 ) or {
                     "action": "speak_reply",
                     "email_ids": [],
@@ -628,6 +635,7 @@ class SarvamClient:
         delta_emails: int = 0,
         last_briefed_at: str | None = None,
         voice_vibe: str = "executive",
+        last_prompt_type: str | None = None,
         request_id: str | None = None,
     ) -> dict[str, Any]:
         """Route voice commands through the application's pooled async HTTP client."""
@@ -697,6 +705,7 @@ class SarvamClient:
                         "inbox_count_received_today_india": max(0, today_count),
                         "delta_emails": max(0, delta_emails),
                         "last_briefed_at": last_briefed_at,
+                        "last_prompt_type": last_prompt_type,
                         "emails": safe_emails,
                         "active_email": safe_active_email,
                         "pending_draft": safe_pending_draft,
@@ -728,6 +737,7 @@ class SarvamClient:
                 delta_emails=delta_emails,
                 last_briefed_at=last_briefed_at,
                 voice_vibe=requested_vibe,
+                last_prompt_type=last_prompt_type,
                 request_id=request_id,
                 _completion_response=response.json(),
             )
@@ -1944,7 +1954,20 @@ def _parse_voice_agent_response(content: str) -> dict[str, Any] | None:
             value = json.loads("".join(repaired))
         except json.JSONDecodeError:
             return None
-    return value if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    action = value.get("action")
+    if isinstance(action, str):
+        normalized_action = re.sub(r"[^a-z0-9]+", "_", action.casefold()).strip("_")
+        normalized_action = {
+            "readfull": "read_full",
+            "read_full_email": "read_full",
+            "full_email": "read_full",
+            "next": "next_email",
+            "draft": "draft_reply",
+        }.get(normalized_action, normalized_action)
+        value["action"] = normalized_action
+    return value
 
 
 def _valid_voice_agent_response(value: dict[str, Any]) -> bool:
@@ -1979,9 +2002,14 @@ def _parse_deterministic_voice_command(
     language: str,
     active_email_id: str | None,
     pending_draft: dict[str, str] | None,
+    last_prompt_type: str | None = None,
 ) -> dict[str, Any] | None:
     """Recover only explicit, low-risk commands when the model response is unusable."""
-    command = " ".join(re.sub(r"[^\w\s\u0900-\u097f]", " ", transcript.casefold()).split())
+    command = " ".join(re.sub(
+        r"[^\w\s\u0900-\u097f]",
+        " ",
+        unicodedata.normalize("NFKC", transcript).casefold(),
+    ).split())
     action: str | None = None
     if command in {"stop", "pause", "hold on", "end playback", "रुको", "रुकें", "रोकें", "बंद करो", "बस"}:
         action = "stop"
@@ -1994,22 +2022,30 @@ def _parse_deterministic_voice_command(
         "repeat", "again", "replay", "say that again", "दोबारा", "फिर से", "फिर से सुनाओ",
     }:
         action = "repeat"
-    elif active_email_id and command in {
-        "full", "read full", "read full email", "read full mail", "read the full email", "read the full mail",
-        "read whole email", "read whole mail", "पूरा", "पूरा ईमेल", "पूरा मेल", "पूरा पढ़ो", "पूरा ईमेल पढ़ो",
-        "पूरा मेल पढ़ो", "पूरा पढ़कर सुनाओ",
-    }:
-        action = "read_full"
     elif pending_draft and command in {"yes", "yes send", "send", "send it", "confirm", "हाँ", "हाँ भेजो", "भेजो"}:
         action = "confirm_send"
     elif pending_draft and command in {
         "discard", "discard it", "never mind", "cancel", "don't send", "don t send", "do not send", "हटा दो", "रद्द करो",
     }:
         action = "discard_draft"
+    elif active_email_id and command in {
+        "full", "full email", "read full", "read full email", "read full mail", "read the full email", "read the full mail",
+        "read whole email", "read whole mail", "पूरा", "पूरा ईमेल", "पूरा मेल", "पूरा पढ़ो", "पूरा ईमेल पढ़ो",
+        "पूरा मेल पढ़ो", "पूरा पढ़कर सुनाओ", "read it", "read more", "yes read it", "yes read full email",
+        "yes read the full email", "yes read the full mail", "yeah read the full email", "yep read the full email",
+        "sure read the full email", "haan padho", "poora padho", "pura padho", "full padho",
+    } or (
+        active_email_id
+        and command in {"yes", "yeah", "yep", "sure", "okay", "ok", "haan", "ha", "ji", "हाँ"}
+        and last_prompt_type == "awaiting_command"
+    ):
+        action = "read_full"
+    elif command in {"draft", "draft reply", "reply", "compose reply"}:
+        action = "open_reply_composer"
     if action is None:
         return None
 
-    email_ids = [active_email_id] if action in {"read_full", "repeat"} and active_email_id else []
+    email_ids = [active_email_id] if action in {"read_full", "repeat", "open_reply_composer"} and active_email_id else []
     if action in {"confirm_send", "discard_draft"} and pending_draft:
         email_ids = [pending_draft["email_id"]]
     spoken_reply = _voice_action_fallback(action, language) if action in {"confirm_send", "discard_draft"} else ""

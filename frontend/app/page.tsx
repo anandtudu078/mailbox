@@ -290,7 +290,7 @@ function getBriefingPosition(index: number, total: number): BriefingPosition {
 
 function normalizeWakeTranscript(transcript: string): string {
   return transcript.toLocaleLowerCase().normalize("NFKC")
-    .replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").replace(/\s+/g, " ").trim();
 }
 
 function normalizePlaybackCommand(transcript: string): string {
@@ -301,27 +301,35 @@ function getInstantVoiceAction(
   transcript: string,
   hasPendingDraft: boolean,
   hasActiveEmail: boolean,
+  awaitingCommand = false,
 ): VoiceAgentAction | null {
   const command = normalizePlaybackCommand(transcript);
-  if (["stop", "pause", "hold on"].includes(command)) return "stop";
+  if (["stop", "pause", "hold on", "end playback", "रुको", "रुकें", "रोकें", "बंद करो"].includes(command)) return "stop";
   if ([
     "next", "skip", "next mail", "next email", "next one", "move to the next one",
     "move to next one", "move to the next email", "move to next email", "go to the next one",
+    "go next", "move on", "continue", "अगला", "अगली", "अगला ईमेल", "अगली ईमेल", "आगे", "आगे बढ़ो",
   ].includes(command)) return "next_email";
   if (hasPendingDraft) return null;
   if (["previous", "prev", "back", "go back", "earlier"].includes(command)) return "previous_email";
-  if (hasActiveEmail && ["draft", "draft reply", "reply", "compose reply"].includes(command)) {
+  if (["draft", "draft reply", "reply", "compose reply"].includes(command)) {
     return "open_reply_composer";
   }
   if (["repeat", "say that again"].includes(command)) return "repeat";
+  if (hasActiveEmail && awaitingCommand && ["yes", "yeah", "yep", "sure", "okay", "ok", "haan", "ha", "ji", "हाँ"].includes(command)) {
+    return "read_full";
+  }
   const explicitFullMailRequest = [
-    "full", "read full",
+    "full", "full email", "read full", "read it", "read more",
     "read the full mail", "read full mail", "read full email", "read the full email",
     "read the whole mail", "read whole mail", "read the entire mail", "read entire mail",
     "read the full mail instead", "read full mail instead", "read it instead", "yes read it instead",
-    "yes read it", "okay read it", "ok read it", "please read it",
+    "yes read it", "yes read the full email", "yes read full email", "okay read it", "ok read it", "please read it",
+    "yeah read the full email", "yep read the full email", "sure read the full email",
+    "haan padho", "poora padho", "pura padho", "full padho", "पूरा पढ़ो", "पूरा", "पूरा ईमेल",
+    "पूरा मेल", "पूरा ईमेल पढ़ो", "पूरा मेल पढ़ो",
   ].includes(command);
-  if (hasActiveEmail && explicitFullMailRequest) {
+  if (explicitFullMailRequest) {
     return "read_full";
   }
   return null;
@@ -3506,11 +3514,16 @@ export default function InboxPage() {
     });
     try {
       if (!sessionId) throw new Error("Your private inbox session is not ready yet.");
-      const activeEmailId = activeEmail?.id ?? focusEmail?.id ?? null;
+      const awaitingBriefingCommand = briefingActiveRef.current
+        && briefingCheckpointRef.current === "awaiting-command";
+      const activeEmailId = awaitingBriefingCommand
+        ? activePlaybackTurnRef.current.emailId
+        : activeEmail?.id ?? focusEmail?.id ?? null;
       const instantAction = getInstantVoiceAction(
         transcript,
         Boolean(pendingDraft),
         Boolean(activeEmailId),
+        awaitingBriefingCommand,
       );
       let result: VoiceAgentResponse;
       if (instantAction) {
@@ -3546,8 +3559,8 @@ export default function InboxPage() {
                     voice_vibe: voiceVibeRef.current,
                     active_email_id: activeEmailId,
                     pending_draft: pendingDraft,
-                    briefing_followup: briefingActiveRef.current
-                      && briefingCheckpointRef.current === "awaiting-command",
+                    briefing_followup: awaitingBriefingCommand,
+                    last_prompt_type: awaitingBriefingCommand ? "awaiting_command" : null,
                   }),
                   signal,
                 },
@@ -4138,11 +4151,29 @@ export default function InboxPage() {
     setActiveFilter(filter);
   }
 
-  function archiveEmail(email: EmailRecord) {
-    setArchivedEmailIds((current) => current.includes(email.id) ? current : [...current, email.id]);
-    if (email.id === currentEmailId) {
-      audioRef.current?.pause();
-      setCurrentEmailId(filteredDashboardEmails.find((candidate) => candidate.id !== email.id)?.id ?? null);
+  async function archiveEmail(email: EmailRecord) {
+    if (!sessionId) {
+      setError("Your private inbox session is not ready yet.");
+      return;
+    }
+    try {
+      const response = await authorizedFetch(
+        `${API_BASE}/inbox/${encodeURIComponent(email.id)}/archive?session_id=${encodeURIComponent(sessionId)}`,
+        { method: "POST" },
+      );
+      if (!response.ok) throw new Error(await responseError(response));
+      setArchivedEmailIds((current) => current.includes(email.id) ? current : [...current, email.id]);
+      setCounts((current) => ({
+        ...current,
+        [email.bucket]: Math.max(0, current[email.bucket] - 1),
+      }));
+      setError("");
+      if (email.id === currentEmailId) {
+        audioRef.current?.pause();
+        setCurrentEmailId(filteredDashboardEmails.find((candidate) => candidate.id !== email.id)?.id ?? null);
+      }
+    } catch (archiveError) {
+      setError(archiveError instanceof Error ? archiveError.message : "Could not archive this email.");
     }
   }
 
@@ -4174,7 +4205,7 @@ export default function InboxPage() {
     if (!activeEmail) return;
     if (command === "draft") openReplyComposer(activeEmail);
     else if (command === "next") void runVoiceCommandChip("next");
-    else archiveEmail(activeEmail);
+    else void archiveEmail(activeEmail);
   }
 
   return (
