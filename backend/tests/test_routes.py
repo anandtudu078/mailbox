@@ -2040,6 +2040,47 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
     assert captured["last_briefed_at"] is None
 
 
+def test_dynamic_voice_speech_is_session_scoped_and_uses_bounded_bulbul_settings(
+    api_client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = api_client
+    captured: dict[str, Any] = {}
+
+    def synthesize(text: str, language: str, *, voice_vibe: str, priority: str) -> bytes:
+        captured.update(text=text, language=language, voice_vibe=voice_vibe, priority=priority)
+        return b"voice-speech-audio"
+
+    monkeypatch.setattr(voice.sarvam_client, "synthesize_full_email_bulbul", synthesize)
+    response = client.post(
+        "/voice/speech",
+        json={
+            "session_id": "default",
+            "text": "Would you like the full email?",
+            "language": "en-IN",
+            "voice_vibe": "warm",
+            "priority": "URGENT",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "audio/wav"
+    assert response.content == b"voice-speech-audio"
+    assert captured["language"] == "en-IN"
+    assert captured["voice_vibe"] == "warm"
+    assert captured["priority"] == "URGENT"
+
+    denied = client.post(
+        "/voice/speech",
+        json={
+            "session_id": "other-session",
+            "text": "Would you like the full email?",
+            "language": "en-IN",
+        },
+    )
+    assert denied.status_code == 403
+
+
 def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
     api_client,
     monkeypatch: pytest.MonkeyPatch,

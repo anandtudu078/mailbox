@@ -34,6 +34,9 @@ from backend.app.services.sarvam_client import (
     _voice_agent_system_prompt,
     _bulbul_prosody,
     _transcription_confidence,
+    _bulbul_profile,
+    _parse_voice_agent_response,
+    _valid_voice_agent_response,
 )
 from backend.app.services.triage import assign_bucket, bucket_priority_rank
 
@@ -130,6 +133,95 @@ def test_currency_reconciliation_preserves_the_exact_email_amount() -> None:
     ) == "Approve ₹18,500 by 5 PM."
 
 
+@pytest.mark.parametrize(
+    ("spoken", "source", "expected"),
+    [
+        (
+            "The total is ₹0.00.",
+            "The invoice total is ₹18,500.75.",
+            "The total is ₹18,500.75.",
+        ),
+        (
+            "Please pay 123,456 rupees.",
+            "Please pay ₹1,23,456.78.",
+            "Please pay ₹1,23,456.78.",
+        ),
+        (
+            "The payment is 0 rupees.",
+            "The amount was not included.",
+            "The payment is the stated amount.",
+        ),
+        (
+            "The payment is 0 rupees.",
+            None,
+            "The payment is the stated amount.",
+        ),
+        (
+            "कुल 0 रुपये देय हैं।",
+            None,
+            "कुल बताई गई राशि देय हैं।",
+        ),
+    ],
+)
+def test_currency_reconciliation_keeps_exact_values_and_never_invents_zero(
+    spoken: str,
+    source: str | None,
+    expected: str,
+) -> None:
+    assert reconcile_spoken_currency_amounts(spoken, source) == expected
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '```json\n{"action":"next_email","email_ids":[],"draft_body":null,"language":null,"spoken_reply":"",}\n```',
+        'Result: {"action":"next_email","email_ids":[],"draft_body":null,"language":null,"spoken_reply":""} Done.',
+    ],
+)
+def test_voice_agent_parser_repairs_fences_embedded_blocks_and_trailing_commas(content: str) -> None:
+    parsed = _parse_voice_agent_response(content)
+
+    assert parsed == {
+        "action": "next_email",
+        "email_ids": [],
+        "draft_body": None,
+        "language": None,
+        "spoken_reply": "",
+    }
+    assert _valid_voice_agent_response(parsed)
+
+
+def test_voice_agent_invalid_json_logs_request_id_and_truncated_raw_output(caplog: pytest.LogCaptureFixture) -> None:
+    raw_output = "not-json " + "|".join(f"field-{index:04d}" for index in range(300))
+    completion = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=raw_output))],
+    )
+    sarvam = SarvamClient(api_key="test-key")
+
+    with caplog.at_level(logging.WARNING):
+        result = sarvam.route_voice_command(
+            "next",
+            "en-IN",
+            [],
+            0,
+            request_id="voice-turn-42",
+            _completion_response=completion,
+        )
+
+    assert result["diagnostic_code"] == "SARVAM_INVALID_JSON"
+    assert len(result["_upstream_error_body"]) == 1000
+    assert "voice-turn-42" in caplog.text
+    assert raw_output[:1000] in caplog.text
+    assert "field-0299" not in caplog.text
+
+
+def test_bulbul_uses_one_canonical_speaker_for_each_locked_locale() -> None:
+    english_speaker = _bulbul_profile("en-IN")[2]
+    hindi_speaker = _bulbul_profile("hi-IN")[2]
+
+    assert english_speaker == hindi_speaker == _bulbul_profile("hinglish")[2]
+
+
 def test_briefing_transition_varies_by_voice_vibe() -> None:
     summary = "The recruiter needs confirmation by 2 PM."
 
@@ -145,14 +237,23 @@ def test_briefing_transition_varies_by_voice_vibe() -> None:
 
 
 def test_bulbul_prosody_combines_vibe_and_triage_priority() -> None:
-    assert _bulbul_prosody("executive", "FYI") == {"pace": 1.0, "loudness": 1.0}
+    assert _bulbul_prosody("executive", "FYI") == {"pace": 1.0, "pitch": 0.0, "loudness": 1.0}
     urgent = _bulbul_prosody("warm", "URGENT")
     uncertain = _bulbul_prosody("warm", "UNCERTAIN")
 
     assert urgent["pace"] > 1.0
     assert urgent["loudness"] > 1.0
     assert uncertain["pace"] < 1.0
+    assert urgent["pitch"] > 0.0
+    assert uncertain["pitch"] < 0.0
     assert uncertain["loudness"] < 1.0
+    assert _bulbul_prosody("warm", "CHECK_MANUALLY") == uncertain
+    for vibe in ("executive", "warm", "bidu", "hinglish"):
+        for priority in ("URGENT", "CHECK_MANUALLY", "FYI", "NOISE"):
+            prosody = _bulbul_prosody(vibe, priority)
+            assert 0.5 <= prosody["pace"] <= 2.0
+            assert -0.5 <= prosody["pitch"] <= 0.5
+            assert 0.1 <= prosody["loudness"] <= 2.5
 
 
 def test_email_new_since_uses_received_at_then_created_at() -> None:

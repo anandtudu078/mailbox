@@ -220,24 +220,48 @@ _BULBUL_VIBE_PROSODY = {
 _BULBUL_PRIORITY_PROSODY = {
     "URGENT": (1.04, 1.04),
     "UNCERTAIN": (0.97, 0.98),
+    "CHECK_MANUALLY": (0.97, 0.98),
     "FYI": (1.0, 1.0),
     "NOISE": (0.98, 0.95),
+}
+_BULBUL_VIBE_PITCH = {
+    "executive": 0.0,
+    "warm": 0.025,
+    "bidu": 0.04,
+    "hinglish": 0.02,
+}
+_BULBUL_PRIORITY_PITCH = {
+    "URGENT": 0.025,
+    "UNCERTAIN": -0.05,
+    "CHECK_MANUALLY": -0.05,
+    "FYI": 0.0,
+    "NOISE": -0.04,
 }
 _CURRENCY_AMOUNT_PATTERN = re.compile(
     r"(?:(?P<prefix>₹|US\$|Rs\.?|INR|USD|\$|€|£)\s*"
     r"(?P<prefixed_number>\d[\d,]*(?:\.\d{1,2})?)|"
     r"(?P<suffixed_number>\d[\d,]*(?:\.\d{1,2})?)\s*"
-    r"(?P<suffix>(?:Indian\s+)?rupees?|dollars?|euros?|pounds?|INR|USD|EUR|GBP))",
+    r"(?P<suffix>(?:Indian\s+)?rupees?|रुपये|रुपया|रुपए|dollars?|euros?|pounds?|INR|USD|EUR|GBP))",
     re.IGNORECASE,
 )
 _CURRENCY_CODES = {
     "₹": "INR", "rs": "INR", "inr": "INR", "rupee": "INR", "rupees": "INR",
+    "रुपये": "INR", "रुपया": "INR", "रुपए": "INR",
     "$": "USD", "us$": "USD", "usd": "USD", "dollar": "USD", "dollars": "USD",
     "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR",
     "£": "GBP", "gbp": "GBP", "pound": "GBP", "pounds": "GBP",
 }
+_BULBUL_CANONICAL_SPEAKER_BY_LANGUAGE = {
+    "en-IN": "shubh_enhi_ads",
+    "hi-IN": "shubh_enhi_ads",
+}
+_BULBUL_DEFAULT_SPEAKER = "shubh_enhi_ads"
 _BULBUL_PROFILES = {
-    language: ("bulbul:v4-flash", language, "shubh_enhi_ads")
+    language: (
+        "bulbul:v4-flash",
+        language,
+        _BULBUL_CANONICAL_SPEAKER_BY_LANGUAGE.get(language, _BULBUL_DEFAULT_SPEAKER),
+    )
     for language in (
         "en-IN",
         "hi-IN",
@@ -344,6 +368,7 @@ class SarvamClient:
         delta_emails: int = 0,
         last_briefed_at: str | None = None,
         voice_vibe: str = "executive",
+        request_id: str | None = None,
         _completion_response: Any | None = None,
     ) -> dict[str, Any]:
         """Interpret a spoken request against the caller's inbox metadata.
@@ -440,10 +465,20 @@ class SarvamClient:
                     temperature=0.1,
                     max_tokens=250,
                 )
-            parsed = _parse_voice_agent_response(_completion_content(response))
-            if parsed is None:
-                logger.warning("Sarvam Voice Agent returned invalid JSON; using safe command fallback")
-                return _voice_agent_fallback(language=requested_language)
+            raw_output = _completion_content(response)
+            parsed = _parse_voice_agent_response(raw_output)
+            if parsed is None or not _valid_voice_agent_response(parsed):
+                logger.warning(
+                    "Sarvam Voice Agent returned invalid JSON/schema request_id=%s raw_output=%s",
+                    request_id or "not-set",
+                    raw_output[:1000],
+                )
+                return _voice_agent_fallback(
+                    language=requested_language,
+                    diagnostic_code="SARVAM_INVALID_JSON",
+                    upstream_status_code=502,
+                    upstream_error_body=raw_output[:1000],
+                )
 
             action = parsed.get("action")
             if action not in {
@@ -580,6 +615,7 @@ class SarvamClient:
         delta_emails: int = 0,
         last_briefed_at: str | None = None,
         voice_vibe: str = "executive",
+        request_id: str | None = None,
     ) -> dict[str, Any]:
         """Route voice commands through the application's pooled async HTTP client."""
         try:
@@ -679,6 +715,7 @@ class SarvamClient:
                 delta_emails=delta_emails,
                 last_briefed_at=last_briefed_at,
                 voice_vibe=requested_vibe,
+                request_id=request_id,
                 _completion_response=response.json(),
             )
         except Exception as exc:
@@ -1589,8 +1626,12 @@ def _bulbul_prosody(voice_vibe: str, priority: str) -> dict[str, float]:
     priority_pace, priority_loudness = _BULBUL_PRIORITY_PROSODY.get(
         priority.strip().upper(), _BULBUL_PRIORITY_PROSODY["FYI"]
     )
+    normalized_priority = priority.strip().upper()
+    vibe_pitch = _BULBUL_VIBE_PITCH[normalize_voice_vibe(voice_vibe)]
+    priority_pitch = _BULBUL_PRIORITY_PITCH.get(normalized_priority, 0.0)
     return {
         "pace": round(min(2.0, max(0.5, vibe_pace * priority_pace)), 3),
+        "pitch": round(min(0.5, max(-0.5, vibe_pitch + priority_pitch)), 3),
         "loudness": round(min(2.5, max(0.1, vibe_loudness * priority_loudness)), 3),
     }
 
@@ -1825,17 +1866,99 @@ def _completion_content(response: Any) -> str:
 
 
 def _parse_voice_agent_response(content: str) -> dict[str, Any] | None:
-    """Extract a JSON object from the model's visible completion text."""
-    candidate = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.IGNORECASE)
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start < 0 or end <= start:
+    """Extract and minimally repair a JSON object from visible model output."""
+    candidate_text = re.sub(r"```(?:json)?|```", "", content.strip(), flags=re.IGNORECASE)
+    start = candidate_text.find("{")
+    if start < 0:
         return None
+    depth = 0
+    in_string = False
+    escaped = False
+    end = -1
+    for index in range(start, len(candidate_text)):
+        character = candidate_text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                end = index
+                break
+    if end <= start:
+        return None
+    candidate = candidate_text[start : end + 1]
     try:
-        value = json.loads(candidate[start : end + 1])
+        value = json.loads(candidate)
     except json.JSONDecodeError:
-        return None
+        repaired: list[str] = []
+        in_string = False
+        escaped = False
+        index = 0
+        while index < len(candidate):
+            character = candidate[index]
+            if in_string:
+                repaired.append(character)
+                if escaped:
+                    escaped = False
+                elif character == "\\":
+                    escaped = True
+                elif character == '"':
+                    in_string = False
+                index += 1
+                continue
+            if character == '"':
+                in_string = True
+            elif character == ",":
+                next_index = index + 1
+                while next_index < len(candidate) and candidate[next_index].isspace():
+                    next_index += 1
+                if next_index < len(candidate) and candidate[next_index] in "}]":
+                    index += 1
+                    continue
+            repaired.append(character)
+            index += 1
+        try:
+            value = json.loads("".join(repaired))
+        except json.JSONDecodeError:
+            return None
     return value if isinstance(value, dict) else None
+
+
+def _valid_voice_agent_response(value: dict[str, Any]) -> bool:
+    """Check the complete public JSON contract before applying an agent action."""
+    required_fields = {"action", "email_ids", "language", "spoken_reply"}
+    allowed_fields = required_fields | {"draft_body"}
+    return (
+        required_fields <= set(value) <= allowed_fields
+        and value.get("action") in {
+            "play_all",
+            "play_filtered",
+            "speak_reply",
+            "read_full",
+            "next_email",
+            "repeat",
+            "draft_reply",
+            "confirm_send",
+            "discard_draft",
+            "change_language",
+            "stop",
+        }
+        and isinstance(value.get("email_ids"), list)
+        and all(isinstance(email_id, str) for email_id in value["email_ids"])
+        and (value.get("draft_body") is None or isinstance(value.get("draft_body"), str))
+        and (value.get("language") is None or isinstance(value.get("language"), str))
+        and isinstance(value.get("spoken_reply"), str)
+    )
 
 
 def _voice_agent_fallback(
@@ -2308,11 +2431,19 @@ def prepare_spoken_summary(text: str, voice_vibe: str = "executive") -> str:
     return normalize_vibe_spoken_text(_crisp_text(text), voice_vibe)
 
 
-def reconcile_spoken_currency_amounts(text: str, source_text: str) -> str:
+def reconcile_spoken_currency_amounts(text: str, source_text: str | None) -> str:
     """Correct a generated currency figure when the source has one unambiguous amount."""
-    source_amounts = _currency_amounts(source_text)
+    source_amounts = _currency_amounts(source_text or "")
     spoken_amounts = _currency_amounts(text)
-    if not source_amounts or not spoken_amounts:
+    if not spoken_amounts:
+        return text
+
+    if not source_amounts:
+        logger.warning("Removing unverifiable generated currency amount before Bulbul synthesis")
+        for start, end, _, _, _ in reversed(spoken_amounts):
+            matched_amount = text[start:end]
+            replacement = "बताई गई राशि" if any("\u0900" <= char <= "\u097f" for char in matched_amount) else "the stated amount"
+            text = text[:start] + replacement + text[end:]
         return text
 
     unique_source_values = {(amount, currency) for _, _, amount, currency, _ in source_amounts}
@@ -2577,7 +2708,7 @@ def _bulbul_profile(language: str) -> tuple[str, str, str]:
     """Resolve a language alias to a supported locale and matching Bulbul persona."""
     normalized = language.strip().casefold()
     if normalized == "hinglish":
-        return "bulbul:v4-flash", "hi-IN", "shubh_enhi_ads"
+        return _BULBUL_PROFILES["hi-IN"]
     aliases = {
         "en": "en-IN",
         "english": "en-IN",

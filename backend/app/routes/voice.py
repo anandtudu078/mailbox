@@ -81,7 +81,7 @@ _VOICE_CUES = {
     "paused": {"en-IN": "Paused.", "hi-IN": "रोक दिया।"},
     "skip-noise": {"en-IN": "Skipping a promotional email.", "hi-IN": "प्रचार वाला ईमेल छोड़ रहा हूँ।"},
 }
-_VOICE_CUE_AUDIO_CACHE: dict[tuple[str, str, str], bytes] = {}
+_VOICE_CUE_AUDIO_CACHE: dict[tuple[str, str, str, str, str], bytes] = {}
 
 
 def _voice_request_id(request: Request) -> str:
@@ -94,6 +94,7 @@ def _diagnostic_status(diagnostic_code: str | None) -> int | None:
         "SARVAM_UNAVAILABLE": 503,
         "SARVAM_TIMEOUT": 504,
         "SARVAM_NOT_CONFIGURED": 503,
+        "SARVAM_INVALID_JSON": 502,
     }.get(diagnostic_code or "")
 
 
@@ -143,6 +144,16 @@ class VoiceAgentCommandRequest(BaseModel):
     active_email_id: str | None = Field(default=None, max_length=512)
     pending_draft: PendingVoiceDraft | None = None
     briefing_followup: bool = False
+
+
+class VoiceSpeechRequest(BaseModel):
+    """Session-scoped dynamic speech rendered with the canonical Bulbul voice."""
+
+    session_id: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=2500)
+    language: str = Field(default="en-IN", min_length=2, max_length=12)
+    voice_vibe: str = Field(default="executive", max_length=32)
+    priority: str = Field(default="FYI", max_length=32)
 
 
 def _parse_intent(transcript: str) -> str:
@@ -461,6 +472,7 @@ async def _route_voice_agent_command(
                 pending_draft,
                 delta_emails=len(delta_documents),
                 last_briefed_at=session.last_briefed_at,
+                request_id=_voice_request_id(request),
                 **vibe_options,
             )
         else:
@@ -475,6 +487,7 @@ async def _route_voice_agent_command(
                 pending_draft,
                 delta_emails=len(delta_documents),
                 last_briefed_at=session.last_briefed_at,
+                request_id=_voice_request_id(request),
                 **vibe_options,
             )
         diagnostic_code = routed.get("diagnostic_code")
@@ -687,6 +700,15 @@ async def _route_voice_agent_command(
             normalized_language,
             shared_http_client,
             localized_fallback,
+        )
+    if routed.get("action") == "speak_reply" and active_document is not None:
+        source_text = " ".join(
+            str(active_document.get(field) or "")
+            for field in ("body_clean", "summary", "subject")
+        )
+        routed["spoken_reply"] = reconcile_spoken_currency_amounts(
+            str(routed.get("spoken_reply") or ""),
+            source_text,
         )
     if routed.get("action") == "play_all" or (
         is_delta_request and routed.get("action") == "play_filtered"
@@ -1075,6 +1097,8 @@ async def stream_voice_cue(
     cue_id: str,
     request: Request,
     lang: str = Query(default="en-IN", min_length=2),
+    voice_vibe: str = Query(default="executive", max_length=32),
+    priority: str = Query(default="FYI", max_length=32),
 ) -> Response:
     """Stream a fixed UI cue with the same Bulbul profile and MP3 codec as replies."""
     cue_texts = _VOICE_CUES.get(cue_id)
@@ -1082,8 +1106,14 @@ async def stream_voice_cue(
         raise HTTPException(status_code=404, detail="Voice cue not found")
     try:
         normalized_language = normalize_summary_language(lang)
+        normalized_vibe = normalize_voice_vibe(voice_vibe)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Unsupported speech language") from exc
+    normalized_priority = priority.strip().upper()
+    if normalized_priority == "CHECK_MANUALLY":
+        normalized_priority = "UNCERTAIN"
+    if normalized_priority not in {"URGENT", "UNCERTAIN", "FYI", "NOISE"}:
+        raise HTTPException(status_code=422, detail="Unsupported speech priority")
 
     cue_text = cue_texts.get(normalized_language)
     http_client = getattr(request.app.state, "sarvam_http_client", None)
@@ -1103,10 +1133,16 @@ async def stream_voice_cue(
         if not cue_text or not _summary_matches_language(cue_text, normalized_language):
             raise HTTPException(status_code=502, detail="Speech cue translation was empty or in the wrong language")
 
-    cache_key = (SPOKEN_SUMMARY_VERSION, cue_id, normalized_language)
+    cache_key = (SPOKEN_SUMMARY_VERSION, cue_id, normalized_language, normalized_vibe, normalized_priority)
     cached_audio = _VOICE_CUE_AUDIO_CACHE.get(cache_key)
     if cached_audio:
-        logger.info("audio_cache_hit cue_id=%s language=%s", cue_id, normalized_language)
+        logger.info(
+            "audio_cache_hit cue_id=%s language=%s voice_vibe=%s priority=%s",
+            cue_id,
+            normalized_language,
+            normalized_vibe,
+            normalized_priority,
+        )
         return Response(
             content=cached_audio,
             media_type="audio/mpeg",
@@ -1121,15 +1157,23 @@ async def stream_voice_cue(
         raise HTTPException(status_code=503, detail="Speech service is not ready")
     try:
         provider_response = await sarvam_client.open_bulbul_stream(
-            normalize_spoken_text(cue_text), normalized_language, http_client
+            normalize_spoken_text(cue_text),
+            normalized_language,
+            http_client,
+            voice_vibe=normalized_vibe,
+            priority=normalized_priority,
         )
     except SarvamConfigurationError as exc:
         raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
     except SarvamAPIError as exc:
         logger.exception(
-            "Bulbul fixed cue stream failed cue_id=%s language=%s response_body=%s",
+            "Bulbul fixed cue stream failed request_id=%s cue_id=%s language=%s voice_vibe=%s priority=%s upstream_status=%s response_body=%s",
+            _voice_request_id(request),
             cue_id,
             normalized_language,
+            normalized_vibe,
+            normalized_priority,
+            _provider_status_code(exc) or "unknown",
             _provider_response_body(exc),
         )
         raise HTTPException(status_code=502, detail="Speech synthesis service failed") from exc
@@ -1157,6 +1201,77 @@ async def stream_voice_cue(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.post("/voice/speech")
+async def synthesize_voice_speech(payload: VoiceSpeechRequest, request: Request) -> Response:
+    """Render dynamic assistant prompts with the same locale-locked Bulbul speaker."""
+    if payload.session_id != session_id_from_request(request):
+        raise HTTPException(status_code=403, detail="The requested inbox is not owned by this user")
+    try:
+        language = normalize_summary_language(payload.language)
+        voice_vibe = normalize_voice_vibe(payload.voice_vibe)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Unsupported speech language or voice vibe") from exc
+    priority = payload.priority.strip().upper()
+    if priority == "CHECK_MANUALLY":
+        priority = "UNCERTAIN"
+    if priority not in {"URGENT", "UNCERTAIN", "FYI", "NOISE"}:
+        raise HTTPException(status_code=422, detail="Unsupported speech priority")
+    speech_text = normalize_full_email_text(payload.text)
+    if not speech_text:
+        raise HTTPException(status_code=422, detail="Speech text cannot be empty")
+
+    started_at = time.perf_counter()
+    http_client = getattr(request.app.state, "sarvam_http_client", None)
+    try:
+        if http_client is None:
+            audio = await run_in_threadpool(
+                sarvam_client.synthesize_full_email_bulbul,
+                speech_text,
+                language,
+                voice_vibe=voice_vibe,
+                priority=priority,
+            )
+        else:
+            audio = await sarvam_client.synthesize_full_email_bulbul_async(
+                speech_text,
+                language,
+                http_client,
+                voice_vibe=voice_vibe,
+                priority=priority,
+            )
+    except SarvamConfigurationError as exc:
+        request.state.voice_diagnostic_code = "SARVAM_NOT_CONFIGURED"
+        raise HTTPException(status_code=503, detail="SARVAM_API_KEY is not configured") from exc
+    except SarvamAPIError as exc:
+        diagnostic_code = _voice_diagnostic_code(exc)
+        request.state.voice_diagnostic_code = diagnostic_code
+        logger.warning(
+            "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=%s elapsed_ms=%d diagnostic_code=%s response_body=%s",
+            _voice_request_id(request),
+            request.headers.get("x-voice-turn-id", "unknown")[:64],
+            language,
+            _provider_status_code(exc) or "unknown",
+            int((time.perf_counter() - started_at) * 1000),
+            diagnostic_code,
+            _provider_response_body(exc),
+        )
+        raise HTTPException(
+            status_code=_diagnostic_status(diagnostic_code) or 502,
+            detail="Speech synthesis service failed",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Speech text cannot be synthesized") from exc
+
+    logger.info(
+        "voice upstream request_id=%s turn_id=%s stage=tts locale=%s provider=bulbul upstream_status=200 elapsed_ms=%d",
+        _voice_request_id(request),
+        request.headers.get("x-voice-turn-id", "unknown")[:64],
+        language,
+        int((time.perf_counter() - started_at) * 1000),
+    )
+    return _audio_response("voice-reply", audio)
 
 
 @router.post("/voice/dictate")
