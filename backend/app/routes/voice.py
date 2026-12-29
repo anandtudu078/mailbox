@@ -203,9 +203,17 @@ def _fast_voice_action(payload: VoiceAgentCommandRequest) -> str | None:
         return "next_email"
     if payload.pending_draft is not None:
         return None
+    if (
+        payload.active_email_id
+        and payload.briefing_followup
+        and normalized in {"yes", "yeah", "yep", "okay", "ok", "sure"}
+    ):
+        return "read_full"
     if normalized in {"repeat", "say that again"}:
         return "repeat"
     explicit_full_mail_request = normalized in {
+        "full",
+        "read full",
         "read the full mail",
         "read full mail",
         "read the full email",

@@ -3486,6 +3486,8 @@ export default function InboxPage() {
                     voice_vibe: voiceVibeRef.current,
                     active_email_id: activeEmailId,
                     pending_draft: pendingDraft,
+                    briefing_followup: briefingActiveRef.current
+                      && briefingCheckpointRef.current === "awaiting-command",
                   }),
                   signal,
                 },

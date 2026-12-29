@@ -297,6 +297,8 @@ def test_voice_request_id_is_returned_for_followup_turns(api_client) -> None:
     ("transcript", "expected_action"),
     [
         ("read the full mail", "read_full"),
+        ("full", "read_full"),
+        ("read full", "read_full"),
         ("yes, read it", "read_full"),
         ("read the full mail estede", "read_full"),
         ("next", "next_email"),
@@ -336,15 +338,21 @@ def test_voice_command_near_miss_normalization_is_limited_to_explicit_full_mail_
     assert voice._fast_voice_action(unrelated_instead) is None
 
 
-def test_bare_yes_does_not_read_full_mail_without_a_prompt() -> None:
-    payload = voice.VoiceAgentCommandRequest(
+def test_bare_yes_only_reads_full_mail_when_checkpoint_offer_is_active() -> None:
+    without_prompt = voice.VoiceAgentCommandRequest(
+        session_id="command-session",
+        transcript="yes",
+        active_email_id="active-email",
+    )
+    with_prompt = voice.VoiceAgentCommandRequest(
         session_id="command-session",
         transcript="yes",
         active_email_id="active-email",
         briefing_followup=True,
     )
 
-    assert voice._fast_voice_action(payload) is None
+    assert voice._fast_voice_action(without_prompt) is None
+    assert voice._fast_voice_action(with_prompt) == "read_full"
 
 
 def test_demo_endpoint_is_removed_and_new_inbox_is_empty(api_client) -> None:
@@ -428,6 +436,7 @@ def test_voice_catch_up_routes_only_delta_and_updates_timestamp(api_client, monk
         *,
         delta_emails=0,
         last_briefed_at=None,
+        request_id=None,
     ):
         captured.update(
             transcript=transcript,
@@ -780,7 +789,9 @@ def test_fixed_voice_cues_use_the_streamed_bulbul_profile(
         async def aclose(self) -> None:
             return None
 
-    async def open_stream(text: str, language: str, _http_client: Any) -> FakeAudioStream:
+    async def open_stream(
+        text: str, language: str, _http_client: Any, **_kwargs: Any
+    ) -> FakeAudioStream:
         requested.append((text, language))
         return FakeAudioStream()
 
@@ -915,9 +926,7 @@ def test_inbound_webhook_extracts_session_and_deduplicates_html_email(api_client
     assert len(emails.documents) == 1
     assert emails.documents[0]["status"] == "ready"
     assert emails.documents[0]["body_clean"] == "Read this update"
-    assert emails.documents[0]["spoken_summaries"][
-        "v11_voice_vibe:en-IN:executive"
-    ] == emails.documents[0]["spoken_summary"]
+    assert emails.documents[0]["spoken_summary"] == "Summary for Forwarded update."
     assert client.get("/inbox/queue?session_id=ab12cd34").json()["groups"]["FYI"][0]["id"] == "provider-message-123"
     assert client.get("/inbox/queue?session_id=otheruser").json()["groups"]["FYI"] == []
 
@@ -1989,6 +1998,7 @@ def test_json_voice_agent_command_uses_only_the_requesting_session_inbox(
         delta_emails=0,
         last_briefed_at=None,
         voice_vibe="executive",
+        request_id=None,
     ):
         captured.update(
             transcript=transcript,
@@ -2070,6 +2080,7 @@ def test_dynamic_voice_speech_is_session_scoped_and_uses_bounded_bulbul_settings
     assert captured["voice_vibe"] == "warm"
     assert captured["priority"] == "URGENT"
 
+    register_test_alias("other-session", "different-user")
     denied = client.post(
         "/voice/speech",
         json={
@@ -2113,6 +2124,7 @@ def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
         *,
         delta_emails=0,
         last_briefed_at=None,
+        request_id=None,
     ):
         calls.append({
             "transcript": transcript,
@@ -2208,6 +2220,38 @@ def test_json_voice_agent_drafts_and_confirms_session_scoped_draft(
     assert saved is not None
     assert saved["body"] == pending["body"]
     assert saved["status"] == "draft"
+    undo_expires_at = datetime.fromisoformat(saved["undo_expires_at"])
+    updated_at = datetime.fromisoformat(saved["updated_at"])
+    assert 9.9 <= (undo_expires_at - updated_at).total_seconds() <= 10.1
+
+    undo_response = client.post(
+        "/inbox/draft-reply/undo",
+        json={"session_id": "voice-draft-session", "email_id": stored["id"]},
+    )
+    assert undo_response.status_code == 200, undo_response.text
+    assert undo_response.json() == {"undone": True}
+    assert asyncio.run(db.get_reply_drafts_collection().find_one({
+        "session_id": "voice-draft-session",
+        "email_id": stored["id"],
+    })) is None
+
+    expired_draft = {
+        "user_id": "test-user",
+        "session_id": "voice-draft-session",
+        "email_id": "expired-undo-email",
+        "status": "draft",
+        "undo_expires_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+    }
+    db.get_reply_drafts_collection().documents.append(expired_draft)
+    expired_response = client.post(
+        "/inbox/draft-reply/undo",
+        json={"session_id": "voice-draft-session", "email_id": expired_draft["email_id"]},
+    )
+    assert expired_response.status_code == 409
+    assert asyncio.run(db.get_reply_drafts_collection().find_one({
+        "session_id": "voice-draft-session",
+        "email_id": expired_draft["email_id"],
+    })) is not None
 
 
 def test_json_voice_agent_draft_context_is_session_scoped(api_client) -> None:
