@@ -6,6 +6,7 @@ const BUCKETS = ["URGENT", "UNCERTAIN", "FYI", "NOISE"] as const;
 type Bucket = (typeof BUCKETS)[number];
 const QUEUE_FILTERS = ["ALL", ...BUCKETS] as const;
 type QueueFilter = (typeof QUEUE_FILTERS)[number];
+const WAKE_VAD_DEBUG = process.env.NEXT_PUBLIC_WAKE_VAD_DEBUG === "true";
 const VOICE_COMMANDS = ["next", "previous", "repeat", "flag", "summarize", "stop"] as const;
 type VoiceCommand = (typeof VOICE_COMMANDS)[number];
 type BriefingPosition = "first" | "middle" | "last";
@@ -1760,7 +1761,7 @@ export default function InboxPage() {
 
       if (wakeWordPhaseRef.current === "wake") {
         peakRms = Math.max(peakRms, rms);
-        if (now - lastPeakLogAt >= 1000) {
+        if (WAKE_VAD_DEBUG && now - lastPeakLogAt >= 5000) {
           console.debug("[wake-vad] peak rms:", peakRms.toFixed(4));
           peakRms = 0;
           lastPeakLogAt = now;

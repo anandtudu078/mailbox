@@ -255,10 +255,12 @@
   .triage-live-note { display: none; }
   .triage-nav-item { width: auto; min-width: max-content; min-height: 44px; gap: 7px; padding: 0 10px; font-size: 14px !important; }
   .triage-nav-item b { margin-left: 1px; font-size: 12px; }
-  .triage-private-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; margin: 10px 0 0; padding: 12px; }
-  .triage-private-heading { grid-column: 1 / -1; }
+  .triage-private-card { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin: 10px 0 0; padding: 12px; }
   .triage-private-address { min-width: 0; margin: 3px 0; font-size: 12px; }
   .triage-private-card button { width: auto; min-height: 44px; padding: 8px 12px; }
+  .triage-bucket-pill { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; flex-wrap: wrap; gap: 4px; white-space: normal; overflow-wrap: anywhere; }
+  .triage-bucket-icon { width: 14px; height: 14px; flex: 0 0 14px; }
+  .triage-private-actions { min-width: 0; }
   .triage-center,
   .triage-assistant { grid-column: 1; grid-row: auto; min-width: 0; }
   .triage-center-heading { align-items: center; gap: 10px; margin-bottom: 16px; }
@@ -360,6 +362,15 @@
   border-color: #a5b4fc;
   color: #4338ca !important;
   background: var(--bg-surface);
+}
+
+@media (max-width: 767px) {
+  .triage-private-card .triage-private-actions button {
+    min-width: 0;
+    padding: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .setup-modal {
