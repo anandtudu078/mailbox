@@ -81,6 +81,26 @@ const emails = [
   },
 ];
 
+const forwardingConfirmationEmail = {
+  id: "gmail-forwarding-confirmation",
+  session_id: sessionId,
+  user_id: "e2e-user",
+  sender: "Gmail Team <forwarding-noreply@google.com>",
+  subject: "Gmail Forwarding Confirmation",
+  body_clean: "Confirm forwarding by opening https://mail.google.com/mail/u/0/#settings/fwdandpop?c=confirm-123.",
+  summary: "Confirm forwarding for your Mailbox address.",
+  spoken_summary: "Confirm forwarding for your Mailbox address.",
+  bucket: "URGENT",
+  confidence: 0.99,
+  action_item: "Confirm forwarding",
+  deadline: null,
+  queue_rank: 0,
+  flagged: false,
+  is_read: false,
+  status: "ready",
+  received_at: "2026-12-29T11:00:00Z",
+} as const;
+
 const corsHeaders = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
@@ -95,14 +115,17 @@ function jsonResponse(data: unknown, status = 200) {
   };
 }
 
-async function installApiMocks(page: Page) {
+async function installApiMocks(page: Page, queueItems: typeof emails = emails) {
   let queueRequests = 0;
   let fullAudioRequests = 0;
   const briefingPrefetches: string[] = [];
 
   await page.addInitScript(() => {
-    localStorage.clear();
-    sessionStorage.clear();
+    if (sessionStorage.getItem("mailbox-e2e-initialized") !== "true") {
+      localStorage.clear();
+      sessionStorage.clear();
+      sessionStorage.setItem("mailbox-e2e-initialized", "true");
+    }
     const testWindow = window as Window & {
       __e2eAudioCreations?: number;
       __e2eAudioPlayCalls?: number;
@@ -183,10 +206,10 @@ async function installApiMocks(page: Page) {
     if (route.request().method() === "GET") queueRequests += 1;
     await route.fulfill(jsonResponse({
       groups: {
-        URGENT: [emails[0]],
-        UNCERTAIN: [emails[1]],
-        FYI: [emails[2]],
-        NOISE: [emails[3]],
+        URGENT: queueItems.filter((email) => email.bucket === "URGENT"),
+        UNCERTAIN: queueItems.filter((email) => email.bucket === "UNCERTAIN"),
+        FYI: queueItems.filter((email) => email.bucket === "FYI"),
+        NOISE: queueItems.filter((email) => email.bucket === "NOISE"),
       },
       cursor: { cursor_index: 0, current_email_id: null },
       session: { last_briefed_at: null },
@@ -223,7 +246,7 @@ async function installApiMocks(page: Page) {
   })));
 
   await page.goto("/");
-  await expect(page.locator(".triage-email-card")).toHaveCount(4);
+  await expect(page.locator(".triage-email-card")).toHaveCount(queueItems.length);
 
   return {
     queueRequests: () => queueRequests,
@@ -357,4 +380,44 @@ test("reply composer creates a draft without sending mail", async ({ page }) => 
   await expect(page.getByRole("region", { name: "Generated reply" })).toContainText(
     "Thanks, I’ll confirm the interview slot by noon.",
   );
+});
+
+test("Gmail forwarding confirmation stays dismissed after confirming and refreshing", async ({ page }) => {
+  await installApiMocks(page, [...emails, forwardingConfirmationEmail]);
+  await page.context().route("https://mail.google.com/**", (route) => route.fulfill({
+    status: 200,
+    contentType: "text/html",
+    body: "<title>Gmail forwarding confirmed</title>",
+  }));
+
+  const banner = page.getByRole("region", { name: "Gmail forwarding confirmation" }).first();
+  await expect(banner).toBeVisible();
+  const popupPromise = page.waitForEvent("popup");
+  await banner.getByRole("link", { name: "Confirm Forwarding" }).click();
+  const popup = await popupPromise;
+  await expect.poll(() => popup.url()).toContain("mail.google.com");
+  await popup.close();
+
+  await expect(page.getByRole("region", { name: "Gmail forwarding confirmation" })).toHaveCount(0);
+  await page.locator(".triage-dashboard").getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("region", { name: "Gmail forwarding confirmation" })).toHaveCount(0);
+  await expect(page.locator(".triage-nav-item").filter({ hasText: "Urgent" }).locator("b").last()).toHaveText("1");
+
+  await page.reload();
+  await expect(page.locator(".triage-email-card")).toHaveCount(5);
+  await expect(page.getByRole("region", { name: "Gmail forwarding confirmation" })).toHaveCount(0);
+  await page.locator(".triage-nav-item").filter({ hasText: "Urgent" }).last().click();
+  await expect(page.locator(".triage-email-card")).toHaveCount(1);
+  await expect(page.locator(".triage-email-card")).not.toContainText("Gmail Forwarding Confirmation");
+});
+
+test("Gmail forwarding confirmation can be manually dismissed across refresh", async ({ page }) => {
+  await installApiMocks(page, [...emails, forwardingConfirmationEmail]);
+
+  await page.getByRole("region", { name: "Gmail forwarding confirmation" }).first()
+    .getByRole("button", { name: "Dismiss forwarding confirmation" }).click();
+  await expect(page.getByRole("region", { name: "Gmail forwarding confirmation" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".triage-email-card")).toHaveCount(5);
+  await expect(page.getByRole("region", { name: "Gmail forwarding confirmation" })).toHaveCount(0);
 });

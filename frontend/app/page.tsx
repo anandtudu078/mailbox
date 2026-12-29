@@ -20,6 +20,7 @@ type VoiceVibe = (typeof VOICE_VIBE_PRESETS)[number]["id"];
 type BulbulCueId = "acknowledgement" | "full-mail-prompt" | "next-mail-prompt" | "paused" | "skip-noise";
 type QuickAction = { kind: "otp" | "amount" | "deadline"; label: string; value?: string };
 type ForwardingGuide = "gmail" | "outlook";
+type ForwardingConfirmationStatus = "confirmed" | "dismissed";
 type WakeWordStatus = "idle" | "listening" | "acknowledging" | "transcribing" | "thinking" | "speaking";
 
 interface EmailRecord {
@@ -245,6 +246,7 @@ const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000
 const SESSION_STORAGE_KEY = "mailbox_session_id";
 const AUTH_TOKEN_STORAGE_KEY = "mailbox_guest_token";
 const THEME_STORAGE_KEY = "mailbox_theme";
+const FORWARDING_CONFIRMATION_STORAGE_PREFIX = "mailbox_forwarding_confirmation";
 const PLAYBACK_SPEED_STORAGE_KEY = "mailbox_playback_speed";
 const VOICE_VIBE_STORAGE_KEY = "mailbox_voice_vibe";
 const SENSITIVE_PREVIEW_STORAGE_KEY = "mailbox_auto_blur_sensitive_previews";
@@ -524,12 +526,27 @@ function getPersistentSessionId(): string {
   return sessionId;
 }
 
+function isForwardingConfirmationEmail(email: EmailRecord): boolean {
+  const sender = email.sender.match(/<([^>]+)>/)?.[1] ?? email.sender;
+  return sender.trim().toLowerCase() === "forwarding-noreply@google.com"
+    || email.subject.toLowerCase().includes("gmail forwarding confirmation");
+}
+
+function forwardingConfirmationStorageKey(sessionId: string, emailId: string): string {
+  return `${FORWARDING_CONFIRMATION_STORAGE_PREFIX}:${sessionId}:${emailId}`;
+}
+
+function readForwardingConfirmationStatus(sessionId: string, emailId: string): ForwardingConfirmationStatus | null {
+  try {
+    const savedStatus = window.localStorage.getItem(forwardingConfirmationStorageKey(sessionId, emailId));
+    return savedStatus === "confirmed" || savedStatus === "dismissed" ? savedStatus : null;
+  } catch {
+    return null;
+  }
+}
+
 function getForwardingConfirmation(emails: EmailRecord[]) {
-  const email = emails.find((candidate) => {
-    const sender = candidate.sender.match(/<([^>]+)>/)?.[1] ?? candidate.sender;
-    return sender.trim().toLowerCase() === "forwarding-noreply@google.com"
-      || candidate.subject.toLowerCase().includes("gmail forwarding confirmation");
-  });
+  const email = emails.find(isForwardingConfirmationEmail);
   if (!email) return null;
 
   const body = `${email.body_clean ?? ""}\n${email.summary}`;
@@ -583,6 +600,9 @@ export default function InboxPage() {
   const [theme, setTheme] = useState<"holiday" | "obsidian">("obsidian");
   const [themeReady, setThemeReady] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [forwardingConfirmationStatuses, setForwardingConfirmationStatuses] = useState<
+    Record<string, Record<string, ForwardingConfirmationStatus>>
+  >({});
   const [guestSessionReady, setGuestSessionReady] = useState(false);
   const [inboundEmailDomain, setInboundEmailDomain] = useState(DEFAULT_INBOUND_EMAIL_DOMAIN);
   const [addressCopied, setAddressCopied] = useState(false);
@@ -911,7 +931,11 @@ export default function InboxPage() {
     setActivePlaybackTurn(nextTurn);
   }
 
-  const forwardingConfirmation = useMemo(() => getForwardingConfirmation(emails), [emails]);
+  const forwardingConfirmation = useMemo(() => {
+    const confirmation = getForwardingConfirmation(emails);
+    if (!confirmation || !sessionId) return confirmation;
+    return forwardingConfirmationStatuses[sessionId]?.[confirmation.email.id] ? null : confirmation;
+  }, [emails, forwardingConfirmationStatuses, sessionId]);
   const activeEmail = emails.find((email) => email.id === currentEmailId) ?? null;
   const spokenLanguage = getVoiceOutputLanguage(languageMode, voiceVibe);
   const activePlaybackRate = getEffectivePlaybackRate(playbackSpeed);
@@ -1187,8 +1211,22 @@ export default function InboxPage() {
           if (requestVersion !== queueRequestVersionRef.current) return;
           clearVoiceUnavailableNotice();
           setInboundEmailDomain(payload.inbound_email_domain || DEFAULT_INBOUND_EMAIL_DOMAIN);
+          const storedConfirmationStatuses: Record<string, ForwardingConfirmationStatus> = {};
+          const queueEmails = BUCKETS.flatMap((bucket) => payload.groups?.[bucket] ?? [])
+            .map((email) => {
+              if (!isForwardingConfirmationEmail(email)) return email;
+              const status = readForwardingConfirmationStatus(sessionId, email.id);
+              if (status) storedConfirmationStatuses[email.id] = status;
+              return status === "confirmed" && email.bucket === "URGENT"
+                ? { ...email, bucket: "FYI" as const }
+                : email;
+            });
+          setForwardingConfirmationStatuses((current) => ({
+            ...current,
+            [sessionId]: { ...current[sessionId], ...storedConfirmationStatuses },
+          }));
           const grouped = Object.fromEntries(
-            BUCKETS.map((bucket) => [bucket, payload.groups?.[bucket] ?? []]),
+            BUCKETS.map((bucket) => [bucket, queueEmails.filter((email) => email.bucket === bucket)]),
           ) as Record<Bucket, EmailRecord[]>;
           const nextEmails = BUCKETS.flatMap((bucket) => grouped[bucket]);
           const nextIds = new Set(nextEmails.map((email) => email.id));
@@ -2340,6 +2378,28 @@ export default function InboxPage() {
       setTestEmailError(testError instanceof Error ? testError.message : "Could not add the test email. Please try again.");
     } finally {
       setSendingTestEmail(false);
+    }
+  }
+
+  function markForwardingConfirmation(status: ForwardingConfirmationStatus) {
+    if (!sessionId || !forwardingConfirmation) return;
+    const { email } = forwardingConfirmation;
+    try {
+      window.localStorage.setItem(forwardingConfirmationStorageKey(sessionId, email.id), status);
+    } catch {
+      // Keep the banner dismissed for this page session even when storage is unavailable.
+    }
+    setForwardingConfirmationStatuses((current) => ({
+      ...current,
+      [sessionId]: { ...current[sessionId], [email.id]: status },
+    }));
+    if (status === "confirmed" && email.bucket === "URGENT") {
+      setEmails((current) => current.map((item) => item.id === email.id ? { ...item, bucket: "FYI" } : item));
+      setCounts((current) => ({
+        ...current,
+        URGENT: Math.max(0, current.URGENT - 1),
+        FYI: current.FYI + 1,
+      }));
     }
   }
 
@@ -4676,6 +4736,7 @@ export default function InboxPage() {
                 <a
                   className="rounded-lg bg-[#8b6a20] px-3 py-2 text-sm font-semibold text-white transition hover:bg-[#735719]"
                   href={forwardingConfirmation.confirmationUrl}
+                  onClick={() => markForwardingConfirmation("confirmed")}
                   rel="noopener noreferrer"
                   target="_blank"
                 >
@@ -4693,6 +4754,14 @@ export default function InboxPage() {
                   {confirmationCodeCopied ? "Copied!" : `Copy code ${forwardingConfirmation.code}`}
                 </button>
               )}
+              <button
+                aria-label="Dismiss forwarding confirmation"
+                className="rounded-lg border border-[#e5d6ad] bg-white/80 px-3 py-2 text-sm font-semibold text-[#6c5728] transition hover:bg-white"
+                onClick={() => markForwardingConfirmation("dismissed")}
+                type="button"
+              >
+                ×
+              </button>
             </div>
           </section>
         )}
@@ -5186,8 +5255,9 @@ export default function InboxPage() {
           <section className="triage-forwarding-alert" aria-label="Gmail forwarding confirmation">
             <div><strong>Gmail forwarding confirmation</strong><span>{forwardingConfirmation.email.subject}</span></div>
             <div className="triage-forwarding-actions">
-              {forwardingConfirmation.confirmationUrl && <a href={forwardingConfirmation.confirmationUrl} rel="noopener noreferrer" target="_blank">Confirm Forwarding</a>}
+              {forwardingConfirmation.confirmationUrl && <a href={forwardingConfirmation.confirmationUrl} onClick={() => markForwardingConfirmation("confirmed")} rel="noopener noreferrer" target="_blank">Confirm Forwarding</a>}
               {forwardingConfirmation.code && <button onClick={() => void copyConfirmationCode()} type="button">{confirmationCodeCopied ? "Copied" : `Copy code ${forwardingConfirmation.code}`}</button>}
+              <button aria-label="Dismiss forwarding confirmation" onClick={() => markForwardingConfirmation("dismissed")} type="button">×</button>
             </div>
           </section>
         )}
